@@ -345,20 +345,122 @@ Applied after the Operator's approval on 2026-11-28 (Decisions 11 and 14). The r
 After Gate A, the executable pack adds:
 - the suite `tests/acceptance/test_derive_heart_rate_summary_1.py`: 64 tests, one per proposed name in R1–R14, grouped by requirement;
 - the runner `tests/acceptance/run_derive_heart_rate_summary_1.sh`, which runs only this suite;
-- no fixture files;
+- no fixture files. The suite builds every revision body through the published processor while it runs;
 - the Interface stub `src/activity_tracker_portal/derive_heart_rate_summary.py`:
   - the real constants;
-  - the real frozen dataclasses `Outcome`, `RecordEvidence`, and `SelectionPolicy`, with the R14 representations, and the real `HeartRateSummaryFailure`;
-  - `derive_heart_rate_summary` and `evidence_window`, each raising `NotImplementedError("derive-heart-rate-summary@1")`.
+  - the real frozen dataclasses `Outcome`, `RecordEvidence`, and `SelectionPolicy`, with every field required and the R14 representations: `Outcome.body_bytes`, `RecordEvidence.source_system_kind` and `origin`, and `SelectionPolicy.origins` have `repr=False`. The values do not check their fields; the operations do;
+  - the real `HeartRateSummaryFailure`, which also keeps its name as `failure`, as `SummaryContractFailure` does;
+  - the imports of the Interface: `summary_contract`, `duplicate_observation_contract`, and `interpret_heart_rate`'s `BPM_MIN` and `BPM_MAX`;
+  - `derive_heart_rate_summary` and `evidence_window`, with keyword-only arguments, each raising `NotImplementedError("derive-heart-rate-summary@1")`.
 
 **RED, against the stub.**
 - 6 tests pass, because they read only the contract, the effects declaration, the scope map, and the constants, or build the dataclasses directly: the three R1 tests, `test_constants_are_exact`, `test_values_are_frozen`, and `test_reprs_carry_no_bodies_or_origins`.
-- The other 58 fail. Every failure is the stub's `NotImplementedError`, including `test_upstream_defect_is_invariant_violated`, because the stub never reaches `build_summary` or `resolve`.
+- The other 58 fail, with 531 failing entries, counting subtests. Every failure is the stub's `NotImplementedError`. That includes `test_upstream_defect_is_invariant_violated`, because the stub never reaches `build_summary` or `resolve`, and the two subprocess tests, which compute their expected text in the test process first.
 - `tests/unit`, `tests/governance`, and the bound runners of the three dependencies still pass.
 
-**Purity test.** As in `duplicate-observation-contract@1`: a subprocess with an audit hook; `os.stat`, `os.lstat`, `os.fstat`, and `os.access` wrapped directly; file-system activity and environment reads (`os.environ` and `os.environb`) allowed only while the import system is importing; clock guards that record each read before raising; and no log record or stderr write. It runs every scenario twice, including refusals.
+**How the suite builds its inputs.** Every Canonical Revision body comes from the published `interpret_source_projection.interpret` with `interpret_heart_rate.PROCESSOR`. Its inputs are synthetic `projection/v1` Heart Rate records built on the `heart-rate-maximal` positive vector. R5 also derives each of the four Heart Rate positive vectors end to end; `heart-rate-minimal`, which has no offsets, goes through a UTC Fallback Timezone Policy. An `Outcome`'s dates are the revision's endpoint local dates, and its policy identity is the revision's. Outcomes of the other kinds are built by hand, since the store holds no body for them. Only the malformed bodies that R5 refuses are written by hand.
 
-**Failure test.** As in `duplicate-observation-contract@1` R12: no `__cause__` or `__context__`, checked in a normal call and while the caller handles another exception; and no frame after the caller's own holds an input object or shows a marker in `TracebackException(capture_locals=True)`, using that suite's walker.
+**How the suite checks results.** Most tests compare the whole summary with a model of R6–R11 written in the suite, in plain tuples. The suite's own RFC 8785 encoder writes the `summary-contract@1` header and manifest from the model's facts. Each test then compares the header, manifest, and body bytes and the summary digest, and checks that `decode_summary` of the bytes gives an equal summary. Most tests also state their expected standings, conditions, and values directly. The model also runs on 90 seeded windows:
+- each window has one to four origins, five offsets from −10:00 to +13:00, endpoint offsets that disagree on a date, intervals across midnight, and instants shared across records and dates;
+- each window has policies that select one origin, combine two, or are open-ended, and every processing fact;
+- across the windows the model sees 45 contributing and 91 unresolved records, 14 in conflict, 43 failed, 31 quarantined, and 9 Policy-Pending; 19 counted Duplicate Groups; 8 ties on D; 23 resolutions that cannot be placed but touch D; 7 resolutions across dates; 62 undated samples; 23 dates D that are selection-unresolved; and 5 windows with pending evidence.
+
+**Refinements the tests pin beyond the approved text.** These are the drafter's choices, for the approver to confirm or escalate. No test needed a change to approved semantics.
+- **Values** (*settles*): every field is required. The dataclasses do not check their fields, so the suite can build invalid values; `derive_heart_rate_summary` and `evidence_window` check them.
+- **Types** (*settles*):
+  - `local_date`, `first_date`, and `last_date` must be a `date`, not a `datetime`;
+  - `body_bytes` must be `bytes`, not `str` or `bytearray`;
+  - `policy_id` is a positive `int`, as `build_summary` requires;
+  - `origins` is a non-empty `tuple` of 2-tuples of non-empty `str`. A list is refused;
+  - a `bool` is refused wherever an `int` is required, and `job_failed` must be a `bool`.
+- **Domains reach every value.** The domain checks apply to outcomes and last revisions whose bodies are never read: a last revision whose body is a `str` is refused, although it is never parsed.
+- **Arguments** (*settles*):
+  - `evidence`, `policies`, and `positions` may be any iterable, including a one-shot iterator, a generator, or a `frozenset`;
+  - positions "passed to `build_summary` unchanged" means the same positions, not the same object. A one-shot iterator of positions must work, so a unit that checks the positions first and builds the summary later reads them once;
+  - an argument that is not an iterable of its values is `heart-rate-summary-input-invalid`.
+- **Processor version** (*settles*, in part): any `str` not in `PROCESSOR_VERSIONS` is `heart-rate-summary-processor-unsupported`, including `"interpret-heart-rate@2"`, upper case, and a trailing space. A processor version that is not a `str` is refused under input-invalid or processor-unsupported; which one is not pinned.
+- **Several faults at once:** not pinned. Each refusal test has a single fault, so which name wins when the input holds, for example, both a pending record and a malformed one is open. The one combination pinned: when every processor version in the evidence equals an unsupported argument, the failure is processor-unsupported, not a mix of versions.
+- **Pending evidence**, as the text gives it: any pending record passed is `heart-rate-summary-evidence-pending`. That includes one excluded on D, one placed only on D − 2 or D + 2, and one on a date that is selection-unresolved or under a combining policy. A pending record's last revision is not read.
+- **Bodies** (*settles*):
+  - every usable revision record's body is read and checked, even a record excluded on every date of the window, as R5 says "for each usable revision record";
+  - "canonical" means the bytes equal the RFC 8785 encoding of the parsed value. So whitespace, keys out of order, escaped text, a byte order mark, a trailing newline, and a repeated key are refused. A number with a fraction or an exponent is refused, `72.0` included;
+  - `time` must be a valid calendar instant: month 13, 30 February, hour 24, minute 60, and second 60 are refused, as are one or four fraction digits;
+  - `local_date` must be exactly `YYYY-MM-DD` and a valid date;
+  - an empty `samples` list is valid.
+- **Instants:** a 3- or 6-digit fraction is padded to nanoseconds, so `12:00:00.500Z`, `12:00:00.500000Z`, and `12:00:00.500000000Z` are one instant.
+- **Origins** (*settles*): an origin is the pair of source-system kind and origin. One origin text under two kinds is two origins, both for admission and for the count of available origins.
+- **Dates outside the window:** not pinned. Admission is defined only on the window's dates. Two readings stay open: whether a sample dated outside the window is passed to `resolve`, and whether an undated sample is, when its record's span leaves the window and the record is admitted on no window date. The generated windows give such samples instants no other sample has, so either reading gives the same summary. The model passes neither.
+- **Selection-unresolved D:** every usable revision record placed on D and not excluded is `unresolved`, even one with no sample on D (R6), and not only those R9 would attribute.
+- **Resolutions that cannot be placed:** a record admitted on one of the candidate dates in its span is `unresolved` there, even with no sample on that date (R8, R9). The suite shows this with one origin whose offset changes between two series.
+- **Upstream stand-ins** (R14):
+  - the `build_summary` stand-in passes through a call that builds an empty summary with no body, as a check of the positions through the date's `missing` summary would, and refuses the first other call. So the unit may check positions that way or another;
+  - the `resolve` stand-in refuses its first call;
+  - each stand-in must be called, so the unit calls both through their modules;
+  - the refusals tried are `summary-input-invalid`, `summary-state-inconsistent`, and `summary-bytes-invalid` from `build_summary`, and `duplicate-observation-input-invalid` from `resolve`.
+- **`build_summary`:** the summary returned is the very object the last call to `summary_contract.build_summary` returned. That call names `MEASURE`, `RECORD_TYPE`, the date, `DERIVATION_VERSION`, the processor version, and D's policy, and passes the caller's positions.
+- **`resolve`:** when the window has observations, it is called exactly once, with exactly the model's observations. Each is an `Observation` with an `int` instant and an `int` value. Whether `resolve` is called when there are none is not pinned.
+- **The span of a failed record:** the Terms place a record by its outcome's span when that outcome is a revision, but R7 places every record that is not a usable revision record by its `last_revision`. The two disagree only for a failed record whose earlier outcome is a revision other than its last revision. The suite never builds one: a failed record with an earlier revision has that revision as its last revision. The approver should settle which reading holds.
+- **The ends of the calendar:** `evidence_window` clips at 0001-01-01 and 9999-12-31, and `derive_heart_rate_summary` derives dates at both ends.
+- **`evidence_window`'s checks** (*settles*): it refuses a `local_date` that is not a `date` (a `datetime` included), an `evidence` that is not iterable, an element that is not a `RecordEvidence`, and a field outside its domain. Not pinned: whether it refuses repeated records, records outside the window, or pending records.
+- **Overlapping policies:** two policies that both meet the window and share any date also share a date inside the window, so a check made only inside the window and the text agree. No test needs a policy pair that overlaps only outside it.
+- **Failures** (*settles*, as in `duplicate-observation-contract@1` R12):
+  - no `__cause__` and no `__context__`, checked in a normal call, while the caller handles a `ValueError`, and while it handles a `JSONDecodeError`;
+  - the suite checks 21 kinds of refused call among marker arguments: 17 input-invalid, one processor-unsupported, one evidence-pending, and two invariant-violated through the stand-ins. It also checks the refusals of `evidence_window`;
+  - markers sit in record, selection, outcome, and policy identities, and in the kind, origin, policy identity, installation, sample instant, and processor version;
+  - the walker is that suite's, unchanged, with its itertools residual. Strings that the unit's own constants may share with the input by interning are not counted as input objects: the outcome and selection kinds, `"none"`, `"health-connect"`, and the processor version. The processor version argument counts only in the processor-unsupported case, where it carries a marker.
+- **Representations:** the suite checks that no kind of source system, origin, sample instant, or body text appears in a value's `repr`, and that a failure's `repr` is exactly its class and name.
+- **Scope map:** the R1 test requires the row to say "without interpolation", "exact aggregate sum", "usable sample count", "minimum, and maximum", and "selection-unresolved" (Decisions 11 and 14). It bans no other wording.
+- **R13:**
+  - the window has two origins, each with 120 hourly series, one sample per second from D − 2 to D + 2: 864,000 samples, all built through the published processor;
+  - every 97th sample repeats the instant and value before it, a group inside the series, and every eleventh series has one tie;
+  - policies select origin A on D − 2, D, and D + 2, and B on D − 1 and D + 1. So 432,000 samples are resolved, and every body is read and checked;
+  - the limit is 240 s of wall time for one call, in the test process. Where the platform has `SIGALRM`, a timer stops a call that runs past it;
+  - a reference implementation took 9.9 to 16.8 s on the drafting machine (Apple M2, shared with other work), so the limit is about 14 times its slowest run. Building the window (about 22 s) and the model (about 6 s) are outside the limit;
+  - "linear work apart from sorting" is not checked directly. A quadratic resolution fails the limit.
+- **The purity test** is `duplicate-observation-contract@1`'s, unchanged, with these differences:
+  - it preloads `summary_contract`, `duplicate_observation_contract`, `interpret_heart_rate`, and `interpret_source_projection`;
+  - it builds its scenarios through the published processor before the calls begin. They use explicit offsets only, so building them reads no time-zone data;
+  - it runs every scenario twice and checks both runs. The scenarios are 16 valid windows and seven refusals, plus one invariant-violated call through a refusing `resolve` stand-in.
+
+**Passability.** A throwaway reference implementation, kept outside the repository, passes all 64 tests. Each of 55 incorrect implementations fails at least one test. The full suite was also run on 17 of them, without stopping at the first failure, to confirm that the tests aimed at each rule kill it. Two more pass, as expected:
+- one lazily imports `email.utils` during a call, as a correct implementation may;
+- one passes samples dated outside the window to `resolve`, which is not pinned (above).
+
+Two candidate mutants were found to be equivalent and were replaced:
+- a manifest built in input order, which `build_summary` sorts;
+- a `datetime` accepted by the derivation's own check, which the positions check through `build_summary` still refuses as input-invalid.
+
+The 55 are:
+- **Operator decisions:**
+  - a tied sample withholding only itself, with the record left `contributing` (Decision 2);
+  - an Unmodeled outcome read as `quarantined`, or reported with a condition (Decision 7);
+  - a combining policy admitting every origin it lists, or left unnamed in the header (Decision 14).
+- **Shared conventions:**
+  - pending evidence refused as input-invalid, left out, or pending only when placed on D;
+  - a refusal of the positions reported as a defect; a defect reported as input-invalid; no positions check before deriving;
+  - `resolve` imported by name, so the stand-in is bypassed;
+  - every record counting as an available origin, or only records with a sample that day;
+  - a failed job using its earlier revision; the outcome's kind ranked before the failed job;
+  - records without a usable revision attributed only when their last revision has a sample on D.
+- **This unit's rules:**
+  - an undated sample counted on its record's first date, unallocatable only on dates with dated samples, or left out of `resolve` (Decisions 3 and 9);
+  - a group across dates counted on its earliest date, or by each date (Decision 8);
+  - a mean stored in the body (Decision 11);
+  - a window of one date either side, `resolve` called per date, or a window not clipped at the calendar's ends (Decision 10);
+  - each member of a group counted; extremes taken over withheld samples too; a time-weighted sum;
+  - a tie anywhere in the window withholding the record on D; a group counting only when every member record contributes; a record attributed only by a sample dated D;
+  - `duplicate-grouped` reported for a group inside one record;
+  - an excluded record given an entry;
+  - with no policy, the first usable record's origin winning;
+  - a sample's date taken from its UTC instant.
+- **Reading and validation:**
+  - no canonical-form check; a sample date outside its span accepted; a fraction not padded to nanoseconds; bodies of excluded records not read;
+  - positions read twice from a one-shot iterator; records outside the window accepted; an unsupported processor reported as input-invalid; `evidence_window` accepting a `datetime`.
+- **Failures:** a caller's exception kept as context; `raise ... from None` inside the handler; the input kept in the raising frame in a lambda default, a list iterator, or a generator; the inner refusal kept.
+- **Purity and input:**
+  - a clock read on the refusal path behind a broad boundary;
+  - `os.environb.get`, `os.getenv`, and `os.stat` during a call;
+  - the input list sorted in place.
 
 The implementer reviews the pack read-only for tests that a correct implementation could not pass, and those findings are resolved before freeze. The approver then confirms at Gate B that the pack carries this draft, that RED is genuine, that the effects declaration is empty as the contract says, and that the residuals below are complete.
 

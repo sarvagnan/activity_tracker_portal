@@ -326,20 +326,81 @@ The inputs cell and the dependencies are unchanged.
 After Gate A, the executable pack adds:
 - the suite `tests/acceptance/test_derive_daily_steps_1.py`: 57 tests, one per proposed name in R1–R16, grouped by requirement;
 - the runner `tests/acceptance/run_derive_daily_steps_1.sh`, which runs only this suite;
-- no fixture files;
+- no fixture files. The suite reads the four Steps vectors in `projection/v1/vectors/positive.json` and builds every other projection by hand;
 - the Interface stub `src/activity_tracker_portal/derive_daily_steps.py`:
   - the real constants, with `PROCESSOR_VERSION` read from `interpret_steps.PROCESSOR`;
-  - the real frozen dataclasses `StepsRevision`, `StepsOutcome`, `StepsEvidence`, and `SelectionPolicy`, with the R15 representations, and the real `DailyStepsFailure`;
+  - the real frozen dataclasses `StepsRevision`, `StepsOutcome`, `StepsEvidence`, and `SelectionPolicy`, with the R15 representations: `StepsRevision`'s two byte fields, `StepsEvidence`'s source-system kind and origin, and `SelectionPolicy`'s origins and both dates have `repr=False`;
+  - the real `DailyStepsFailure`, which also keeps its name as `failure`, as `SummaryContractFailure` does;
   - `derive_daily_steps` and `evidence_window`, each raising `NotImplementedError("derive-daily-steps@1")`.
 
 **RED, against the stub.**
 - 6 tests pass, because they read only the contract, the effects declaration, the scope map, and the constants, or build the dataclasses directly: the three R1 tests, `test_constants_are_exact`, `test_values_are_frozen`, and `test_reprs_carry_no_values_times_or_origins`.
-- The other 51 fail. Every failure is the stub's `NotImplementedError`, including the refusal tests, which expect a `DailyStepsFailure`, and `test_upstream_defect_is_invariant_violated`, because the stub never reaches `build_summary`.
+- The other 51 fail, with 539 failing entries, counting subtests. Every failure is the stub's `NotImplementedError`. That includes the refusal tests, which expect a `DailyStepsFailure`, and `test_upstream_defect_is_invariant_violated`, because the stub never reaches `build_summary`.
 - `tests/unit`, `tests/governance`, and the bound runners of `summary-contract@1` and `interpret-steps@1` still pass.
 
-**Purity test.** As in `summary-contract@1` R2, with its Gate B lessons: a subprocess with audit hooks and wrapped `stat`, `lstat`, `fstat`, and `access`; file-system activity allowed only while the import system's import routine is on the stack, with no path exemption and no warm-up; Python-level clock guards; and no environment read, log record, or stderr write. Importing the unit may import `operational_store` through `summary_contract` (its Decision 16), but no store is opened.
+**How the suite checks results.** Most tests compare the whole summary with a model of R7–R13 written in the suite. The model works from each fixture's own facts: its instants, offsets or fallback zone, count, origin, and store state. It computes local dates, midnight ends, crossings, and overlaps itself, applies summary-contract@1's state rule, and writes the header, evidence manifest, and body with the suite's own RFC 8785 encoder. The test compares the header, manifest, and body bytes, and the summary digest, with the model's. It never reads the unit's output to build an expectation. The model also runs on 70 seeded generated days of up to 90 records, each derived for three dates. These days have shared, touching, and identical quarter hours, ends at local midnight, offset changes, inferred offsets, several origins, and policies. The model finds every primary state and all four conditions in them, and an evidence-pending refusal.
 
-**Failure hygiene.** As in `summary-contract@1` R14 and `duplicate-observation-contract@1` R12: each failure is raised outside any `except` block, so it has no `__context__`. The test walks every traceback frame and checks that no local holds a marker count, origin, instant text, or input bytes.
+**Fixtures.** Every revision comes from the published `interpret` with `interpret_steps.PROCESSOR`, through a `ProcessingInput` the suite builds from the projection bytes. Absent offsets use a synthetic Fallback Timezone Policy for `Asia/Kolkata`, `Pacific/Chatham`, or `UTC`. Bad bytes are real bytes, decoded, changed in one place, and re-encoded canonically. A body change also updates the header's `body_sha256`, so each case has exactly one fault. A second source-system kind cannot come from the processor, which always writes `health-connect`. It is made the same way.
+
+**Refinements the tests pin beyond the approved text.** These are the drafter's choices, for the approver to confirm or escalate. No test needed a change to approved semantics.
+- **Origins** (*settles*): an origin is the `(source_system_kind, origin)` pair, both for counting origins under R7 and for a policy's membership. The same origin text under two kinds is two origins.
+- **Several origins with no policy** (*settles*): R10 applies only to records that pass R7, so overlaps among several unselected origins are not judged. Such a day reports `selection-unresolved`, and `unallocatable-interval` only when one of its records crosses a date (R9 applies on its own).
+- **Validation of every item** (*settles*): field domains, repeats, contradictions, processor versions (R5), and the R6 byte checks apply to every evidence item and policy given, on the date or not. "Ignored" in R4 means only "not attributed". The one exception is the text's own rule: two policies conflict only when both include the date.
+- **Contradictions** (*settles*): beyond R4's list, a `revision` outcome whose policy identity differs from `last_revision`'s is refused. `last_revision` is required, so `None` is refused.
+- **Processor version** (*settles*): a `processor_version` that is not a non-empty `str` is `daily-steps-input-invalid`. Any other value except `interpret-steps@1` is `daily-steps-processor-unsupported`, with no evidence, with evidence under `interpret-steps@1`, and with evidence consistently under that other version. Not pinned: which of the two wins when the input also has some other fault.
+- **Caller faults before pending evidence** (*settles*): refused positions, a malformed or repeated item, or two applicable policies are `daily-steps-input-invalid` even when an attributed record is pending. A retry cannot fix a caller fault. `evidence_window` never raises `daily-steps-evidence-pending`.
+- **Iterables** (*settles*): `evidence`, `policies`, and `positions` refuse a `str`, `bytes`, any mapping (including an empty `dict` and an `OrderedDict`), `None`, an `int`, and a bare element. Lists, tuples, one-shot iterators, generators, and frozensets are accepted.
+- **Types** (*settles*): `local_date`, `first_date`, and `last_date` must be exactly `date`, so a `datetime` is refused. Policy origins must be a `tuple` of 2-tuples of non-empty `str`. A list, a frozenset, a list pair, and a repeated pair are refused. Identities refuse `bool`, `float`, and text. Byte fields refuse `bytearray`, `memoryview`, and `str`.
+- **Reading revisions (R6)** (*settles*):
+  - `record_id` and `selection_id` are compared as exact decimal text, so a leading zero or a JSON number is refused;
+  - `body_schema` has exactly its two keys;
+  - the body has exactly the one key `count`, holding a JSON integer, so `4321.0` and `4.321e3` are refused;
+  - a missing `time`, `start`, `end`, `instant`, `applied_offset`, or `local_date` is refused, as are an unparseable instant and either endpoint's wrong local date;
+  - re-encoding a real header unchanged is accepted, so the unit may not require the processor's exact byte form beyond what R6 lists. Not pinned: canonical form of header bytes, duplicate keys, or other offset spellings.
+- **Count bound** (*settles*): the unit reads `interpret_steps.COUNT_MIN` and `COUNT_MAX` through that module when it reads a body. A real day cannot reach 2^53, so R13's refusal is provoked by widening `COUNT_MAX` to 2^53 − 1 for the processor and the unit together. Totals of exactly 2^53 − 1 are accepted. 2^53 is refused, although `summary-contract@1` alone would accept it. Counts that do not contribute never reach the limit.
+- **Placement (R8):** midnight is judged under the end's applied offset, to the nanosecond, and spelled in any of the four instant precisions. An end at local midnight on the start's own date, after an offset change, stays on that one date. The `steps-zero-and-negative-offsets` vector is such a case. A backward offset jump spans every date from the end's to the start's. A whole day from midnight to midnight is on one date.
+- **Records without a usable revision (R11):** a failed, quarantined, Policy-Pending, Unmodeled, or conflicting record whose last revision crosses a date is listed on each date it touches. It reports no condition, because R9 speaks of a current revision. A failed record's entry carries its latest selection. An Unmodeled record alone gives `unresolved` with no condition.
+- **Watermark (R14):** the header's watermark equals what `summary_contract.build_summary` builds from the same positions, which are given in any order and as any iterable. Refused positions include none at all, a repeated installation, sequence 0, `True`, or text, naive times, a `date` for a time, and processing before receipt. Each is refused on a measured, missing, unresolved, and pending day.
+- **Upstream stand-in (R14)** (*settles*): the suite runs the call once to count its calls to `summary_contract.build_summary`, then again with a stand-in that refuses the last of them. The unit may call it more than once, for example for the positions check. A refusal of that last call named `summary-state-inconsistent`, `summary-input-invalid`, or `summary-bytes-invalid` is `daily-steps-invariant-violated`. The stand-in raises from inside a handler for an exception carrying markers. The unit must call `build_summary` through the module, as R14 says.
+- **`evidence_window`** (*settles*): it checks `local_date` and every evidence item as `derive_daily_steps` does, except the processor version, which it is not given. That covers domains, repeats, contradictions, and bytes. It returns a `tuple` of two `date`s.
+- **Failures** (*settles*): R15 says no `__cause__` and no `__context__`. The suite requires both to be `None`, also when the caller is handling an exception. It checks 19 failures among marker records, covering all five names and `evidence_window`. Markers sit in record identities, origins, a nanosecond instant, counts, a large widened count and its total, and a policy date. Each case is checked three ways: in a normal call, while the caller handles a `ValueError`, and while it handles a `JSONDecodeError`. Each frame in the failure's traceback after the caller's own frames is checked:
+  - no local is, or holds, an input object;
+  - `TracebackException(capture_locals=True)` output from those frames carries no marker.
+
+  "Holds" means what the walker of `duplicate-observation-contract@1` can reach, which the suite reuses unchanged. It cannot open itertools iterators, which lost `__reduce__` in Python 3.14, or other C-level objects that expose nothing. Those are a residual. The suite does not count shared vocabulary strings as input, such as `"none"`, `"revision"`, `"projection"`, and the processor version. An implementation's own constants may be those same objects.
+- **Representations:** the suite checks that no origin, source-system kind (*settles*: it is treated like the origin), count, instant, offset, date, or byte content appears. Identities, kinds, versions, and flags remain. The stub also shows each revision's policy identity, which is an identity.
+- **R16:**
+  - the day has 200,000 records under a three-origin combination policy: 170,000 disjoint 300 ms intervals, 20,000 that each overlap two of them, 6,000 crossings at both midnights, 2,000 from an excluded origin, and 2,000 without a usable revision, 20 of which end at the next midnight;
+  - the limit is 150 s of wall time for one call, in the test process. Where the platform has `SIGALRM`, a timer stops a call that runs past it;
+  - the reference implementation took 6.9 to 11.1 s on the drafting machine (Apple M2), so the limit is about 14 times its slowest run;
+  - the 200,000 revisions are built by the published processor in up to eight parallel processes, about 18 s, before the timed call;
+  - "sorts once and is otherwise linear" is not checked directly. A quadratic overlap search fails the limit.
+- **Scope map:** the R1 test requires the row to say "any summary-contract primary state" (Decision 14), "day-crossing", "overlapping", "unresolved", and "exact Steps total". It bans no wording.
+- **The purity test** is `duplicate-observation-contract@1`'s, unchanged in its guards:
+  - it runs in a subprocess with an audit hook;
+  - `os.stat`, `os.lstat`, `os.fstat`, and `os.access` are wrapped directly, with a reentrancy flag;
+  - file-system activity and environment reads are allowed only while `_find_and_load` or `_load` in `<frozen importlib._bootstrap>` is on the stack;
+  - the only write allowed is a `.pyc` written by the loader;
+  - each clock guard records the read before it raises, and the record must be empty;
+  - `os.environ` and `os.environb` are both guarded and restored;
+  - any log record or stderr output is flagged.
+
+  It preloads `summary_contract`, `interpret_steps`, `interpret_source_projection`, and `unittest.mock`, and builds every input through the processor before the calls begin. It then runs the scenario twice and checks both runs. The scenario holds 18 calls: eight derivations that give summaries, eight refusals covering every failure name (including the upstream stand-in and a widened total), and two `evidence_window` calls, one of them refused. Both runs must be equal.
+
+**Passability.** A throwaway reference implementation, kept outside the repository, passes all 57 tests. Each of 75 incorrect implementations fails at least one test. Two more pass:
+- one totals the counts as floats. It is equivalent here: a float sum of positive integers is exact for every total up to 2^53 − 1, and anything larger is refused either way;
+- one keeps the input in an `itertools.chain` in the raising frame. The walker cannot open it, so this is a residual.
+
+The 75 are:
+- **Decisions 1 and 2, crossings and midnight:** a crossing count given whole to the start date or to the end date; a crossing placed only on its start date; a crossing split in proportion to its time on each date; ends at midnight not half-open; midnight judged under the start's offset or in UTC; instants truncated to microseconds.
+- **Decisions 3–6, origins and overlaps:** overlaps deduplicated, summed, or settled by keeping the longest; touching intervals treated as overlapping; overlap judged only against the previous interval; a combination policy treated as unresolved; overlaps judged across several unselected origins; only cross-origin overlaps unresolved; crossings blocking overlapping contributors; a crossing not counted as an origin; origins counted by text only, from every attributed record, or across all dates; a policy matched by origin text only; excluded records listed; inclusive policy bounds made exclusive; the first of two applicable policies used.
+- **Decision 7, standings:** a failed job using its older revision or keeping its quarantine; a failed entry keeping its outcome; Unmodeled quarantined or left out; Policy-Pending unresolved.
+- **Decisions 8 and 13, pending and upstream:** a pending record refused as input-invalid, or left out; pending checked before caller faults; an upstream defect refused as input-invalid; a `SummaryContractFailure` reaching the caller; no positions check before deriving; `build_summary` imported directly.
+- **Decisions 10–12, the body and versions:** the total written as a JSON float; unresolved counts included; no out-of-range check, or one off by one; the count bound read at import or not at all; processor support checked after the evidence's versions, or refused as input-invalid; versions not checked.
+- **Validation:** no local-date check; no body-digest check; a revision outcome with another policy identity accepted; contradictions checked only on the date; mappings accepted; `evidence_window` unchecked, or reaching a day either side.
+- **State and input:** mutating the input list; a result cache shared between calls; a quadratic overlap search, stopped by R16's timer.
+- **Failures:** raising inside the handler; raising `from None`; keeping the caller's exception as context; keeping the input in the raising frame, in a closure cell, a lambda default, a list iterator, a generator, or a `functools.partial`; keeping a parsed total in the raising frame; raising from a deeper frame that holds the input.
+- **Purity:** reading the clock; reading the clock only on a refusal path; reading `os.environb`; calling `os.getenv`; calling `os.stat` on the module's own file; reading the host timezone database; logging.
 
 The implementer reviews the pack read-only for tests that a correct implementation could not pass, and those findings are resolved before freeze. The approver then confirms at Gate B that the pack carries this draft, that RED is genuine, that the effects declaration is empty as the contract says, and that the residuals below are complete.
 
@@ -347,6 +408,7 @@ The implementer reviews the pack read-only for tests that a correct implementati
 
 Not mechanically provable here; the approver confirms these in implementation review:
 - no clock, I/O, environment, or logging. A C-level clock read cannot be intercepted;
+- no input held in the raising frame through an itertools iterator or another C-level object the suite's walker cannot open;
 - the module opens no store, and reads revision bytes only as R6 describes;
 - the overlap search sorts once and is otherwise linear.
 

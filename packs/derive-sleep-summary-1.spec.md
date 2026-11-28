@@ -362,18 +362,163 @@ Each item is a recommendation for the Operator to approve or change.
 After Gate A, the executable pack adds:
 - the suite `tests/acceptance/test_derive_sleep_summary_1.py`: 69 tests, one per proposed name in R1–R15, grouped by requirement;
 - the runner `tests/acceptance/run_derive_sleep_summary_1.sh`, which runs only this suite;
-- no fixture files;
+- no fixture files. The suite builds every Canonical Revision as it runs, with the published `interpret_source_projection.interpret` and `interpret_sleep_session.PROCESSOR`, from synthetic projection/v1 Sleep Session projections, so the header and body bytes are the ones the processor emits;
 - the Interface stub `src/activity_tracker_portal/derive_sleep_summary.py`:
   - the real constants;
-  - the real frozen dataclasses `SleepOutcome`, `SleepEvidence`, and `SelectionPolicy`, with the R15 representations, and the real `SleepSummaryFailure`;
-  - `evidence_window` and `derive_sleep_summary`, each raising `NotImplementedError("derive-sleep-summary@1")`.
+  - the real frozen dataclasses `SleepOutcome`, `SleepEvidence`, and `SelectionPolicy`, with the R15 representations: `SleepOutcome`'s `header_bytes` and `body_bytes`, `SleepEvidence`'s `source_system_kind` and `origin`, and `SelectionPolicy`'s `origins`, `first_date`, and `last_date` have `repr=False`;
+  - the real `SleepSummaryFailure`, which also keeps its name as `failure`;
+  - `evidence_window` and `derive_sleep_summary`, with the Interface's keyword-only signatures, each raising `NotImplementedError("derive-sleep-summary@1")`.
 
 **RED, against the stub.**
-- 7 tests pass, because they read only the contract, the effects declaration, the scope map, and the constants, or build the dataclasses directly: the three R1 tests, the two R3 tests, `test_values_are_frozen`, and `test_reprs_carry_no_times_values_or_origins`.
-- The other 62 fail. Every failure is the stub's `NotImplementedError`, including `test_upstream_defect_is_invariant_violated`, because the stub never reaches `build_summary`.
-- `tests/unit`, `tests/governance`, and the bound runners of `summary-contract@1` and `interpret-sleep-session@1` still pass.
+- 7 tests pass, because they read only the contract, the effects declaration, the scope map, the projection/v1 model, and the constants, or build the dataclasses directly: the three R1 tests, the two R3 tests, `test_values_are_frozen`, and `test_reprs_carry_no_times_values_or_origins`.
+- The other 62 fail, with 544 failing entries, counting subtests:
+  - 543 are the stub's `NotImplementedError`, including in `test_upstream_defect_is_invariant_violated`, because the stub never reaches `build_summary`;
+  - one is the closing count of `test_cross_date_overlap_never_double_counts_in_a_range`, which requires more than 10 of its days to report `unallocatable-interval`. Every subtest before it raised the stub's `NotImplementedError`, so the count is 0.
+- `tests/unit` (156 tests), `tests/governance` (112), and the bound runners of `summary-contract@1` (60) and `interpret-sleep-session@1` (27) still pass.
 
-**Purity and failure tests.** As in `summary-contract@1` and `duplicate-observation-contract@1`: a subprocess with audit hooks and wrapped `stat` calls; file-system activity allowed only while the import system is importing; clock guards that record each read; no environment read through `os.environ` or `os.environb`, no log record, and no stderr write. Failures are checked in a normal call and while the caller handles another exception, and the traceback walker of `duplicate-observation-contract@1` checks every frame after the caller's.
+**How the suite checks results.**
+- Each fixture is a set of facts: the session's and stages' instants in nanoseconds, the offsets or a fallback zone, the origin, and the evidence facts. The suite's model of R6–R13 computes from these:
+  - every standing;
+  - the reported conditions;
+  - the body;
+  - the header and manifest.
+- The suite encodes the header, manifest, and body as RFC 8785 bytes with its own encoder. It compares those bytes, the body digest, the evidence-set digest, and `summary_sha256` with the unit's result.
+- Wake dates come from the offset by integer arithmetic, or from the published `tzdata` through `zoneinfo` for a fallback zone. As each fixture is built, the suite checks that the processor attributed the same start and end dates and the same policy identity.
+- The model also runs on generated histories:
+  - 40 seeded histories, each derived on seven dates, so 280 derivations;
+  - up to 28 sessions each, with overlaps, touching sessions, sessions across midnight and across offsets, every standing, and random policies;
+  - the test requires more than 60 days with a body, more than 100 contributing sessions, and more than 10 days with each reported condition and each standing that does not contribute.
+
+  R5, R11, and R13 use further seeds.
+- The Interface's body example is reproduced byte for byte.
+- The three projection/v1 positive Sleep Session vectors are derived.
+
+**Refinements the tests pin beyond the approved text.** These are the drafter's choices, for the approver to confirm or escalate. No test needed a change to approved semantics.
+- **Unsupported processor first** (*settles*): an unsupported `processor_version` is `sleep-summary-processor-unsupported` before the evidence is read. That holds whether the evidence is empty, recorded under that version, recorded under another version, or holds a pending record. Not pinned: an unsupported version together with malformed evidence, policies, positions, or `local_date`, and a `processor_version` that is not a `str`.
+- **Input faults before pending** (*settles*): any fault that is `sleep-summary-input-invalid`, including refused positions, wins over `sleep-summary-evidence-pending`. Retrying cannot fix the input.
+- **Version consistency covers every item**: an outcome or last revision under another processor version is refused even when its record is placed on another date.
+- **Revision bytes** (*settles*). For a placing revision, each of these is `sleep-summary-input-invalid`:
+  - the header or body is not strict RFC 8785: spaces, reordered keys, an escaped character, a trailing newline, a duplicate key, bytes that are not UTF-8, not JSON, or not an object;
+  - the header's `record_type` or its `body_schema.record_type` is not `sleep-session`;
+  - its `record_id` is not the record's identity in the decimal form the processor writes. `"01"` is refused for record 1;
+  - `time.shape` is not `interval`, or `time.end` is missing;
+  - the body digest differs from `body_sha256`, or `body_schema.body_version` is not 1.
+
+  Not pinned:
+  - the bytes of a `last_revision` when the record's outcome is itself a revision. The suite always passes the same revision for both;
+  - a header whose processor version, origin, selection, or policy identity differs from the evidence fields;
+  - stage validity, and stage codes outside 0–7.
+- **Domains** (*settles*):
+  - identities are positive `int`s of any size, never `bool`;
+  - bytes are exactly `bytes`. A `str` or a `bytearray` is refused, and so is a non-revision outcome with any bytes, even `b""`;
+  - `job_failed` is exactly a `bool`, and `selection_kind` and `kind` are exactly the Interface's strings;
+  - `local_date`, `first_date`, and `last_date` are `date` and never `datetime`;
+  - a policy's `origins` is a non-empty `tuple` of distinct 2-tuples of non-empty `str`. A list is refused;
+  - a policy whose `first_date` follows its `last_date` is refused.
+- **Arguments** (*settles*):
+  - `None`, an `int`, `bytes`, or a bare value object where an iterable is expected is `sleep-summary-input-invalid`, for each of `evidence`, `policies`, and `positions`;
+  - any iterable is accepted for each, including a one-shot iterator, a generator, a `frozenset`, and a `dict`, read by its keys;
+  - one-shot positions give the same bytes as the same positions in a list.
+- **Overlapping policies** are refused wherever the shared day lies, even far from `local_date`, and so is the same policy given twice. Adjacent policies are accepted.
+- **`evidence_window`** (*settles*):
+  - it counts every record placed on `local_date`, whatever its standing. It has no policies argument, so it also counts records the date's policy would exclude;
+  - it never raises `sleep-summary-evidence-pending`;
+  - it checks the evidence as R4 does, except against a processor version, which it does not take;
+  - it returns a `tuple` of two `date`s.
+
+  The R5 test also shows that deriving from the window's read gives the same summary as deriving from the whole history.
+- **Conditions accumulate** (*settles*): R7, R10, and R11 apply independently. A day can report `selection-unresolved` and `classification-conflict` together. Under R11, a session of `local_date` reports `classification-conflict` when one of its asleep stages overlaps an awake or out-of-bed stage of the overlapping session of the other date, or the reverse.
+- **Pending neighbours**: a pending record of another date stops the derivation only when:
+  - its last revision overlaps an eligible session of `local_date`, not merely touches it;
+  - its own date's policy admits it.
+- **Ineligible neighbours**: a neighbour that is in conflict, failed (including with an older revision), quarantined, Policy-Pending, Unmodeled, or excluded by its own date's policy never affects the day.
+- **Body** (*settles*):
+  - `stage_ns` keys are the codes as decimal strings, and codes with no time are omitted;
+  - two identical stages of one code count as that code, not as mixed;
+  - sessions sort by start, end, and record identity as numbers;
+  - `start_time` and `end_time` keep the header's text and fraction width.
+- **Header**: the header names the policy of `local_date` even on a `missing` day.
+- **Representations** (*settles*): R15 says no `repr` shows a date, so `SelectionPolicy`'s `first_date` and `last_date` have `repr=False` as well as `origins`. The Interface named only `origins`.
+- **Failures** (*settles*): as in `duplicate-observation-contract@1`, `__context__` is `None` as well as `__cause__`. The suite checks 31 failure cases among marker evidence: 29 are `sleep-summary-input-invalid`, 12 of them through `evidence_window`; one is `sleep-summary-processor-unsupported`; and one is `sleep-summary-evidence-pending`. Each is checked three ways: in a normal call, while the caller handles a `ValueError`, and while it handles a `JSONDecodeError`. The markers are in record identities, origins, titles, notes, Source Identities, instants, and the local date.
+- **The upstream stand-in**: `test_upstream_defect_is_invariant_violated` replaces `summary_contract.build_summary` with a stand-in that refuses once, with `summary-state-inconsistent` or `summary-input-invalid`. It refuses the first call that carries evidence, reported conditions, or a body, and passes every other call to the real function. So an implementation may check the positions by building the date's `missing` summary, as R15 suggests, or by any means that does not call `build_summary` with derived values. It runs on a `measured`, an `unresolved`, and a `quarantined` day.
+- **R14**:
+  - the day is 200 sessions of 500 stages, 100,000 in all, from two origins under a combination policy;
+  - each session overlaps the next four, with mixed-stage, unstaged, and unknown time, and no class conflict;
+  - the limit is 60 s of wall time for one call, in the test process, and where the platform has `SIGALRM` a timer stops a call that runs past it;
+  - the reference implementation took 1.1 to 1.3 s on the drafting machine (Apple M2), so the limit is about 46 times its slowest run.
+- **Scope map**: the R1 test requires the row to say "wake date" in its purpose. Its outputs must include "same-wake-date cross-session overlaps unioned", "overlaps across wake dates unresolved", "gaps unclassified", "differently classified overlap unresolved", and "time never double-counted". It bans no other wording.
+
+**Purity and failure tests.** As in `summary-contract@1` and `duplicate-observation-contract@1`, and copied from the latter:
+- a subprocess with an audit hook;
+- `os.stat`, `os.lstat`, `os.fstat`, and `os.access` wrapped directly, with a reentrancy flag;
+- file-system activity and environment reads allowed only while `_find_and_load` or `_load` in `<frozen importlib._bootstrap>` is on the stack;
+- the only write allowed is a `.pyc` written by the loader;
+- clock guards that record each read before they raise;
+- no environment read through `os.environ` or `os.environb`, no log record, and no stderr output.
+
+It preloads `summary_contract` and `interpret_sleep_session`. It builds the scenario's revisions with the published processor before the watched calls begin. It then runs every scenario twice, checks both runs, and checks that their results are equal. The scenarios include five refused calls: input-invalid evidence, input-invalid policies, refused positions, an unsupported processor, and a pending record. The traceback walker is the one in `duplicate-observation-contract@1`. It checks every frame after the caller's, and it cannot open itertools iterators.
+
+**Passability.**
+- A throwaway reference implementation, kept outside the repository, passes all 69 tests.
+- Each of 70 incorrect implementations fails at least one test:
+  - **Operator decisions:**
+    - an Unmodeled outcome counted as quarantined, refused, or treated as eligible;
+    - a combination policy admitting only its first origin.
+  - **Shared conventions:**
+    - a pending record refused as input-invalid, skipped, checked before validation, or reported by `evidence_window`;
+    - positions not checked before the derivation, so their refusal became invariant-violated;
+    - a `SummaryContractFailure` let through, or reported as input-invalid;
+    - an unsupported processor reported as input-invalid;
+    - origins counted over every placed record;
+    - failed ranked before in-conflict, or an older outcome ranked before a failed job;
+    - a pending record of another date ignored, or checked without its date's policy;
+    - a pending record excluded by the day's policy still stopping the derivation.
+  - **Wake dates and windows:**
+    - placement by start date, or by the end's UTC date;
+    - policy admission by start date;
+    - a window computed from every record, without the start dates, one date wide, or unclamped.
+  - **Classes and overlaps:**
+    - out of bed as its own class, unknown as asleep, or each code as its own class;
+    - same-class time summed instead of unioned;
+    - a classification conflict that unresolves one session only, or ignores a conflict inside one session;
+    - R10 skipped when R7 applies;
+    - stages excluded by the policy used in the conflict check;
+    - touching intervals treated as overlapping.
+  - **Across wake dates:**
+    - cross-date overlaps ignored, or allocated to the earlier date;
+    - neighbours taken without their date's policy, or with a failed job;
+    - no `classification-conflict` for a cross-date pair.
+  - **Body:**
+    - durations as JSON numbers;
+    - mixed time given to the lowest code;
+    - zero-time codes kept;
+    - `overlap_ns` always 0;
+    - every session counted as overlapping;
+    - sessions sorted by record text;
+    - a body `record_id` taken from the outcome identity.
+  - **Identities:** an entry taking the last revision's outcome identity; the header without its policy.
+  - **Validation:**
+    - a `datetime` `local_date` accepted;
+    - the header's record identity not checked;
+    - a non-`bool` `job_failed` accepted;
+    - overlapping policies accepted;
+    - processor-version consistency not checked.
+  - **Failures and reprs:**
+    - raising `from None`, which leaves `__context__` set;
+    - keeping a caller's exception as context;
+    - keeping the input, in the raising frame, in a closure, a tuple iterator, or a generator, or keeping `evidence_window`'s input there;
+    - a `repr` that shows an origin or a policy date.
+  - **Purity and state:**
+    - a clock read on the refusal path, with and without a boundary that turns every exception into the refusal;
+    - `os.environb.get(b"HOME")`, or `os.getenv` on the refusal path;
+    - `time.localtime`;
+    - logging;
+    - `os.stat` on the module's own file;
+    - a result cache shared between calls;
+    - a quadratic sweep, which fails R14's limit.
+- Two more pass, as expected:
+  - one keeps the input in an `itertools.chain` in the raising frame. The walker cannot open it, so this is a residual;
+  - one lazily imports `email.utils` and `xml.dom.minidom` during a call, as a correct implementation may.
 
 The implementer reviews the pack read-only for tests that a correct implementation could not pass, and those findings are resolved before freeze. The approver then confirms at Gate B that the pack carries this draft, that RED is genuine, that the effects declaration is empty as the contract says, and that the residuals below are complete.
 

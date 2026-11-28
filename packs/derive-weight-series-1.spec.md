@@ -340,22 +340,175 @@ Each item is a recommendation for the Operator to approve or change.
 After Gate A, the executable pack adds:
 - the suite `tests/acceptance/test_derive_weight_series_1.py`: 66 tests, one per proposed name in R1–R16, grouped by requirement;
 - the runner `tests/acceptance/run_derive_weight_series_1.sh`, which runs only this suite;
-- no fixture files; projections are built in the suite;
+- no fixture files. Projections are built in the suite, and the three Weight positive vectors are read from `projection/v1/vectors/positive.json`;
 - the Interface stub `src/activity_tracker_portal/derive_weight_series.py`:
   - the real constants, with `PROCESSOR_VERSION` taken from `interpret_weight.PROCESSOR`;
-  - the real frozen dataclasses `RevisionBytes`, `WeightOutcome`, `WeightEvidence`, `SelectionPolicy`, `WeightPoint`, `WeightTie`, and `WeightSeriesBody`, with the R16 representations;
+  - the real frozen dataclasses `RevisionBytes`, `WeightOutcome`, `WeightEvidence`, `SelectionPolicy`, `WeightPoint`, `WeightTie`, and `WeightSeriesBody`, with the R16 representations. These fields have `repr=False`: both of `RevisionBytes`' byte fields, `WeightOutcome.policy_identity`, `WeightEvidence.source_system_kind` and `origin`, `SelectionPolicy`'s dates and origins, and the instants and masses of `WeightPoint` and `WeightTie`;
   - the real `WeightSeriesFailure`, which also keeps its name as `failure`;
-  - `derive_weight_series`, `evidence_window`, and `decode_weight_series_body`, each raising `NotImplementedError("derive-weight-series@1")`.
+  - `derive_weight_series`, `evidence_window`, and `decode_weight_series_body`, each raising `NotImplementedError("derive-weight-series@1")`;
+  - imports of `summary_contract`, `duplicate_observation_contract`, and `interpret_weight`, and nothing else from the package.
 
 **RED, against the stub.**
-- 7 tests are expected to pass, because they read only the contract, the effects declaration, the scope map, and the constants, or build the dataclasses directly: the three R1 tests, both R3 tests, `test_values_are_frozen`, and `test_reprs_carry_no_values_instants_or_origins`.
-- The other 59 fail, and every failure is the stub's `NotImplementedError`, including `test_upstream_defect_is_invariant_violated`, because the stub never reaches `build_summary` or `resolve`. The executable pack records the exact count of failing entries, counting subtests.
-- `tests/unit`, `tests/governance`, and the bound runners of the three dependencies still pass.
+- 7 tests pass, because they read only the contract, the effects declaration, the scope map, and the constants, or build the dataclasses directly: the three R1 tests, both R3 tests, `test_values_are_frozen`, and `test_reprs_carry_no_values_instants_or_origins`.
+- The other 59 fail, with 324 failing entries, counting subtests: 242 errors and 82 failures. Every one is the stub's `NotImplementedError`:
+  - the 242 errors are the `NotImplementedError` itself;
+  - the 82 failures come from the suite's refusal check, which catches any exception and then finds a `NotImplementedError` where it expects a `WeightSeriesFailure`;
+  - `test_upstream_defect_is_invariant_violated` fails the same way, because the stub never reaches `build_summary` or `resolve`. The three subprocess tests run the scenarios in the test process first, so they fail there with the stub's error.
+- `tests/unit` (156 tests), `tests/governance` (112), and the runners of `summary-contract@1` (60), `duplicate-observation-contract@1` (44), and `interpret-weight@1` (19) still pass.
 
-**What the executable pack must settle and record.**
-- The purity test is `duplicate-observation-contract@1`'s, unchanged in method: a subprocess with an audit hook; `os.stat`, `lstat`, `fstat`, and `access` wrapped directly; file-system and environment reads allowed only while `_find_and_load` or `_load` is on the stack; clock guards that record each read; `os.environ` and `os.environb` guarded; no log record or stderr output. It preloads the four published modules and runs every scenario twice, including refusal paths.
-- The traceback check is `duplicate-observation-contract@1`'s walker, applied to every frame after the caller's, in a normal call and while the caller handles another exception.
-- Generated windows: at least 60 seeded windows of up to 40 records over five dates, with shared and adjacent instants, every standing, and policies that start and end inside the window.
+**How the suite checks results.**
+- **Revisions.** Every revision is built by `interpret_source_projection.interpret` with `interpret_weight.PROCESSOR`. It comes from a synthetic Weight projection or from one of the three Weight positive vectors: `weight-minimal`, `weight-maximal`, and `weight-other-context`. Two of the vectors share an instant and a mass, so they form a real Duplicate Group. The third is attributed by a UTC Fallback Timezone Policy. Faulty revisions are edited copies of those bytes.
+- **Model.** The suite's model of R6–R12 works from each record's facts: its instant text, offset, mass token, origin, and status. It computes:
+  - the placement, the selection on each date, and the equal-time resolution;
+  - the standings, conditions, and applied policy;
+  - the state and the body.
+
+  It writes the expected header, manifest, and body bytes with the suite's own RFC 8785 writer and ECMAScript number formatter. Every derivation in the suite is compared with the model byte for byte, with the summary digest. Its body is then decoded and compared with the model's values, with masses compared bit for bit.
+- **Generated windows.** There are 72 seeded windows of up to 40 records over the five dates. They have:
+  - shared and adjacent instants, spelled with zero, three, six, or nine fraction digits;
+  - offsets from −12:00 to +14:00, and fallback attribution;
+  - every status;
+  - up to two policies that start and end inside the window, some of them combining.
+
+  Each window is derived for the summary date and for the dates on either side. The suite checks that the windows together reach every primary state, every standing, every condition, a withheld latest point, and a group across dates.
+
+**Refinements the tests pin beyond the approved text.** These are the drafter's choices, for the approver to confirm or escalate. No test needed a change to approved semantics.
+- **Order of failures** (*settles*):
+  - a `processor_version` string other than `PROCESSOR_VERSION` is `weight-series-processor-unsupported` whatever the evidence: valid, malformed, pending, or outside the window. That includes `"interpret-weight@1 "` with a trailing space;
+  - any fault in the caller's input is `weight-series-input-invalid` even when a record is pending. That includes refused positions, overlapping policies, and an item outside the window;
+  - `weight-series-evidence-pending` is raised only for otherwise valid input;
+  - not pinned: a `processor_version` that is not a string, an invalid `local_date` with an unsupported processor version, and an unsupported processor version with malformed policies or positions.
+- **A last revision of an older selection** (*settles*):
+  - a current revision's header must name the item's `selection_id`;
+  - when the last revision is not current, its header may name an earlier selection and is not compared with the item's;
+  - every other header field is checked in both cases.
+
+  R4 lists `selection_id` among the fields every header must share with its item. Read that way, it would refuse every in-conflict record that R9's first rule gives a standing, because a Source Conflict's selection has no revision of its own. So the suite reads R4's `selection_id` check as applying to the current revision only.
+- **The last revision** (*settles*): "an outcome of kind `"revision"` that is not the item's `last_revision`" means "not equal", field for field and byte for byte. An equal copy is accepted.
+- **Domains** (*settles*):
+  - `job_failed` must be a `bool`;
+  - header and body bytes must be `bytes`, not `str`, `bytearray`, or `memoryview`;
+  - `True` and `False` are refused as identities;
+  - a policy's `origins` must be a non-empty tuple of 2-tuples of non-empty `str`.
+
+  Not pinned: a list of origins, and subclasses.
+- **Header time** (*settles*):
+  - the start `instant` must have the `projection/v1` instant form, in UTC with `Z` and zero, three, six, or nine fraction digits. An offset form or a single fraction digit is refused;
+  - `local_date` must be a valid `YYYY-MM-DD` date;
+  - the unit reads the local date from the header and does not recompute it: a header whose `local_date` disagrees with its instant and offset is placed on its `local_date`, and the window check uses that date.
+- **Strict JSON:**
+  - headers and bodies with duplicate keys, `NaN` or `Infinity`, invalid UTF-8, trailing text, or a top level that is not an object are refused;
+  - a body's mass may be written as an integer token, as `interpret-weight@1` writes `72610.0`;
+  - not pinned: whitespace outside RFC 8785, and masses outside `interpret-weight@1`'s bounds.
+- **Origins** (*settles*): an origin is the `(source_system_kind, origin)` pair. A policy whose pair has another source-system kind does not admit the record.
+- **Pending:** a pending item anywhere in the window makes the derivation pending. That includes one on a neighbouring date and one whose origin the policy excludes, as R5's "every item in the window" says.
+- **Overlap:** two policies that share a date inside the window are refused. An overlap only outside the window is not pinned.
+- **`evidence_window`** (*settles*):
+  - it checks `local_date`, and checks the evidence as R4 checks items, including their revision bytes and repeated records. A bad argument is `weight-series-input-invalid`;
+  - a pending item is not a fault, so the window is returned;
+  - it returns a 2-tuple of `date`;
+  - not pinned: whether it refuses items outside the window it returns.
+- **Resolution** (*settles*):
+  - when any observation is eligible, `resolve` is called exactly once, with exactly the model's eligible observations;
+  - each observation is `Observation(record_id, 0, kind, origin, instant_ns, weight_grams)`, with the mass as a `float`;
+  - with no eligible observation, any number of calls with no observations is allowed.
+- **Built through `summary-contract@1`:**
+  - the final `build_summary` call passes every argument by keyword. It passes the model's facts: entries in any order, conditions as any iterable, and the caller's positions equal to the given tuple in its order;
+  - calling `build_summary` again with those arguments gives an equal summary, and `decode_summary` of its bytes gives an equal summary.
+- **Upstream refusals** (*settles*):
+  - the suite first counts the calls a derivation makes to `summary_contract.build_summary`, and separately to `duplicate_observation_contract.resolve`;
+  - it then refuses only the last of those calls, with a stand-in whose refusal carries the call's arguments as context;
+  - the unit must raise `weight-series-invariant-violated` and make no further call. Its failure must have no cause, no context, and no input in its traceback;
+  - earlier calls, such as a positions check, are never refused, so an implementation may check positions through `build_summary` or another way;
+  - the scenarios all attribute at least one record.
+- **Decoder** (*settles*):
+  - it refuses a summary of another derivation or measure pair even when the summary has no body;
+  - it refuses any argument that is not a `HealthSummary`;
+  - beyond unknown keys, unsorted points or records, and a `latest` that breaks R10, it refuses these in points, ties, or `latest`: record identities that are empty, repeated, not decimal strings, or written with a leading zero; an instant of another width or with an offset; one instant both resolved and tied; and a mass that is not a number;
+  - not pinned: a body with no points, and a hand-built `HealthSummary` whose bytes disagree with its header.
+- **Representations** (*settles*): `source_system_kind` is hidden like the origin, as in `duplicate-observation-contract@1`. The stub also hides `WeightOutcome.policy_identity`, but the suite does not require it.
+- **Failures:** R16 says no `__cause__` and no `__context__`, and the suite checks both. It checks 21 refusals among marker inputs:
+  - all four failure names;
+  - the decoder and `evidence_window`;
+  - both upstream stand-ins.
+
+  The markers are in record identities, the origin, instants, masses, the summary date, and a delivery position's installation and sequence. Each refusal is checked three ways: in a normal call, while the caller handles a `ValueError`, and while it handles a `JSONDecodeError`. Each frame after the caller's own is checked with `duplicate-observation-contract@1`'s walker, unchanged, and with `TracebackException(capture_locals=True)` for marker text.
+- **The purity test** is `duplicate-observation-contract@1`'s, unchanged in method:
+  - a subprocess with an audit hook;
+  - `os.stat`, `lstat`, `fstat`, and `access` wrapped directly, with a reentrancy flag;
+  - file-system activity and environment reads allowed only while `_find_and_load` or `_load` in `<frozen importlib._bootstrap>` is on the stack;
+  - a loader's `.pyc` as the only write;
+  - clock guards that record each read before raising;
+  - `os.environ` and `os.environb` guarded and restored;
+  - no log record and no stderr output.
+
+  It preloads `summary_contract`, `duplicate_observation_contract`, `interpret_weight`, `interpret_source_projection`, and `tzdata`. It builds the scenarios' revisions before the calls begin, because the published processor reads `tzdata` resources. It then runs 20 scenarios twice and checks both runs and that they are equal. The scenarios include seven refused derivations, a refused window, and a refused decode.
+- **Timing:** no test has a time limit. The subprocesses' 600 s timeout only guards against a hang.
+
+**Passability.** A throwaway reference implementation, kept outside the repository, passes all 66 tests in about 3 s on the drafting machine (Apple M2). Each of 75 of 76 incorrect implementations fails at least one test. The one that passes keeps the input in an `itertools.chain` in the raising frame. The walker cannot open it, so it is a residual, as in `duplicate-observation-contract@1`. One gap was found and closed while drafting: the decoder's instant-width checks covered only ties, so a decoder lenient about point and `latest` instants passed. The suite now checks all three.
+
+The 75 are:
+- **Settled decisions:**
+  - Decision 2: `latest` falls back to the last resolved point; or a tied last instant withholds the whole value;
+  - Decision 3: an earlier tie's records are left off the manifest; or they contribute with no condition;
+  - Decision 13: a combining policy admits its origins; or it is refused as `weight-series-input-invalid`;
+  - Decision 8: an Unmodeled outcome is `policy-pending`; it is refused, as the draft had it; or it reports a condition.
+- **Shared conventions:**
+  - pending raised as `weight-series-input-invalid`, only on the summary date, only for admitted origins, or before input faults;
+  - a refused position raised as `weight-series-invariant-violated`, or not checked before deriving;
+  - an upstream refusal after the check raised as `weight-series-input-invalid`, or passed through;
+  - origins counted over every record of the date, or over the whole window;
+  - an outcome winning over a failed job, or a failed job before a Source Conflict.
+- **Window and resolution:**
+  - `WINDOW_DAYS` of 1;
+  - a window not clamped at the calendar;
+  - each date resolved alone;
+  - `resolve` called once more than needed.
+- **Body and decoder:**
+  - tied values in the body;
+  - masses rounded to 0.1 g;
+  - instants written with six digits;
+  - a point listing group members of other dates;
+  - `duplicate-grouped` reported from a group with one record on the day;
+  - neighbouring ties in the day's body;
+  - the decoder returning whole masses as `int`, skipping the `latest` check, accepting other derivations, sorting records as text, or accepting any instant width.
+- **Placement and selection:**
+  - neighbouring records attributed;
+  - excluded records attributed;
+  - the summary date's policy used on every date;
+  - the header naming only single-origin policies;
+  - local dates recomputed from the instant and offset;
+  - instants read to the microsecond.
+- **Validation:**
+  - a current revision not checked against the last revision;
+  - items outside the window accepted;
+  - overlapping policies accepted;
+  - the processor version checked after the evidence;
+  - an older selection refused in a last revision;
+  - the current selection not checked;
+  - `job_failed` not checked as a `bool`;
+  - `bool` identities accepted;
+  - extra body keys accepted;
+  - the body digest not checked;
+  - the header's processor version not compared;
+  - a `datetime` accepted as `local_date`;
+  - `evidence_window` not checking its evidence;
+  - duplicate JSON keys accepted.
+- **Facts, state, and input:**
+  - policy identities dropped from the entries;
+  - the caller's positions sorted before the final build;
+  - a result cached by date;
+  - the input list reversed in place.
+- **Failures:**
+  - raising `from None`, which leaves `__context__` set;
+  - raising inside the handler;
+  - keeping the input in the raising frame's locals, or, in that frame, inside a lambda default, a closure cell, a tuple iterator, a generator, a `functools.partial`, a weak reference to a holder, or a `map`.
+- **Purity:**
+  - a clock read on a refusal path behind a boundary that swallows every exception;
+  - an `os.environb` read on a refusal path;
+  - `os.getenv`;
+  - `os.stat` of the module's own file;
+  - logging.
 
 The implementer reviews the pack read-only for tests a correct implementation could not pass, and those findings are resolved before freeze. The approver then confirms at Gate B that the pack carries this draft, that RED is genuine, that the effects declaration is empty as the contract says, and that the residuals below are complete.
 
