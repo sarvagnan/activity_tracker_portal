@@ -1,0 +1,1 @@
+{"command_line":"tests/acceptance/run_derive_heart_rate_summary_1.sh","evidence_format":2,"kind":"red","outcome":"tests-failed","pack_digest":"700c5926294af95a9e0f1198f07c38c8cfd1928abfd3b2f8ebe3eceff4e82638","parent":"GENESIS","recorded_at":"2026-11-28T09:21:29+00:00","sequence":1,"unit":{"name":"derive-heart-rate-summary","version":"1"}}
