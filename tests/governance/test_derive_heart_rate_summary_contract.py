@@ -25,10 +25,15 @@ SCOPE = "derive-heart-rate-summary"
 CONTRACT_PATH = "governance/scopes/derive-heart-rate-summary.1.json"
 SPEC_PATH = "packs/derive-heart-rate-summary-1.spec.md"
 EFFECTS_PATH = "packs/derive-heart-rate-summary-1.effects.json"
-NAMED_FAILURES = [
-    ("heart-rate-summary-input-invalid", "invariant-refusal"),
-    ("heart-rate-summary-processor-unsupported", "refusal"),
+PREFIX = "heart-rate-summary"
+# The failure convention all four derive units share since Gate A.
+SHARED_FAILURES = [
+    (f"{PREFIX}-input-invalid", "invariant-refusal"),
+    (f"{PREFIX}-processor-unsupported", "refusal"),
+    (f"{PREFIX}-evidence-pending", "retryable"),
+    (f"{PREFIX}-invariant-violated", "invariant-refusal"),
 ]
+NAMED_FAILURES = SHARED_FAILURES
 DEPENDENCIES = [
     {"scope": "summary-contract", "version": "1"},
     {"scope": "duplicate-observation-contract", "version": "1"},
@@ -39,9 +44,12 @@ INPUTS = [
     "processor_version",
     "heart_rate_evidence",
     "source_selection_policies",
-    "delivery_positions",
+    "watermark_positions",
 ]
-OUTPUTS = ["heart_rate_summary", "heart_rate_summary_failure"]
+OUTPUTS = ["heart_rate_summary", "evidence_window", "heart_rate_summary_failure"]
+CALL_SHAPE = "derive_heart_rate_summary(*, local_date, processor_version, evidence, policies, positions)"
+WINDOW_HELPER = "`evidence_window(*, local_date, evidence) -> tuple[date, date]`"
+SETTLED_MARKERS = {"Operator, 2026-11-28", "reconciled across the four derive units at Gate A"}
 # summary-contract@1 names this unit reports; it uses them and never redefines them.
 REPORTED_CONDITIONS = ("selection-unresolved", "equal-time-conflict", "unallocatable-interval", "duplicate-grouped")
 STANDINGS = ("contributing", "unresolved", "in-conflict", "policy-pending", "failed", "quarantined")
@@ -53,7 +61,8 @@ CONSTANTS = (
     "`WINDOW_DAYS = 2`",
     '`OUTCOME_KINDS = ("revision", "policy-pending", "quarantine", "unmodeled")`',
     '`SELECTION_KINDS = ("projection", "conflict")`',
-    '`FAILURES = ("heart-rate-summary-input-invalid", "heart-rate-summary-processor-unsupported")`',
+    '`FAILURES = ("heart-rate-summary-input-invalid", "heart-rate-summary-processor-unsupported", '
+    '"heart-rate-summary-evidence-pending", "heart-rate-summary-invariant-violated")`',
 )
 BODY_KEYS = (
     "duplicate_group_members",
@@ -113,7 +122,7 @@ class DeriveHeartRateSummaryContractTest(unittest.TestCase):
             self.assertIn(f"`{name}`", spec)
         for constant in CONSTANTS:
             self.assertIn(constant, spec)
-        self.assertIn("`derive_heart_rate_summary(*, local_date, processor_version, evidence, policies, positions)", spec)
+        self.assertIn(f"`{CALL_SHAPE}", spec)
         for key in BODY_KEYS:
             self.assertIn(f'"{key}"', spec)
         for heading in (
@@ -148,10 +157,27 @@ class DeriveHeartRateSummaryContractTest(unittest.TestCase):
         self.assertTrue(numbers)
         self.assertEqual(numbers, list(range(1, len(numbers) + 1)))
         for number, body in zip(numbers, items[1::2]):
-            self.assertIn("**Recommended:**", body, f"Decision {number}")
+            self.assertTrue("**Recommended:**" in body or "**Settled (" in body, f"Decision {number}")
             self.assertIn("Alternative", body, f"Decision {number}")
-        # The drafter recommends; only the Operator decides.
-        self.assertNotIn("Operator decision", section)
+        # Every settled decision names who settled it, in one of the two Gate A forms.
+        for marker in re.findall(r"\*\*Settled \(([^)]*)\):\*\*", section):
+            self.assertIn(marker, SETTLED_MARKERS)
+
+    def test_shared_derive_conventions_are_documented(self) -> None:
+        contract = load(CONTRACT_PATH)
+        spec = spec_text()
+        self.assertEqual(NAMED_FAILURES[: len(SHARED_FAILURES)], SHARED_FAILURES)
+        self.assertEqual([item["name"] for item in contract["inputs"]], INPUTS)
+        self.assertIn("evidence_window", [item["name"] for item in contract["outputs"]])
+        self.assertIn(CALL_SHAPE, spec)
+        self.assertIn(WINDOW_HELPER, spec)
+        self.assertRegex(spec, r"`WINDOW_DAYS = \d+`")
+        for name in ("test_unsettled_record_is_evidence_pending", "test_unmodeled_outcome_is_unresolved",
+                     "test_refused_positions_are_input_invalid", "test_upstream_defect_is_invariant_violated",
+                     "test_origin_count_ignores_records_without_a_usable_revision",
+                     "test_combining_policy_is_selection_unresolved"):
+            self.assertIn(f"`{name}`", spec)
+        self.assertIn("activity_tracker_portal-5vh", spec)
 
     def test_vocabulary_comes_from_the_published_dependencies(self) -> None:
         from activity_tracker_portal import duplicate_observation_contract, interpret_heart_rate, summary_contract

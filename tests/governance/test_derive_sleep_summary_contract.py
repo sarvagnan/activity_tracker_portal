@@ -25,17 +25,24 @@ SCOPE = "derive-sleep-summary"
 CONTRACT_PATH = "governance/scopes/derive-sleep-summary.1.json"
 SPEC_PATH = "packs/derive-sleep-summary-1.spec.md"
 EFFECTS_PATH = "packs/derive-sleep-summary-1.effects.json"
-NAMED_FAILURES = [
-    ("sleep-summary-input-invalid", "invariant-refusal"),
-    ("sleep-summary-evidence-pending", "retryable"),
-    ("sleep-summary-evidence-unmodeled", "refusal"),
-    ("sleep-summary-invariant-violated", "invariant-refusal"),
+PREFIX = "sleep-summary"
+# The failure convention all four derive units share since Gate A.
+SHARED_FAILURES = [
+    (f"{PREFIX}-input-invalid", "invariant-refusal"),
+    (f"{PREFIX}-processor-unsupported", "refusal"),
+    (f"{PREFIX}-evidence-pending", "retryable"),
+    (f"{PREFIX}-invariant-violated", "invariant-refusal"),
 ]
+NAMED_FAILURES = SHARED_FAILURES
 DEPENDENCIES = [
     {"scope": "summary-contract", "version": "1"},
     {"scope": "interpret-sleep-session", "version": "1"},
 ]
-OUTPUTS = ["sleep_health_summary", "evidence_range", "sleep_summary_failure"]
+INPUTS = ["local_date", "processor_version", "sleep_evidence", "source_selection_policies", "watermark_positions"]
+OUTPUTS = ["sleep_health_summary", "evidence_window", "sleep_summary_failure"]
+CALL_SHAPE = "derive_sleep_summary(*, local_date, processor_version, evidence, policies, positions)"
+WINDOW_HELPER = "`evidence_window(*, local_date, evidence) -> tuple[date, date]`"
+SETTLED_MARKERS = {"Operator, 2026-11-28", "reconciled across the four derive units at Gate A"}
 # Names summary-contract@1 defines; this unit reports them, never redefines them.
 REPORTED_CONDITIONS = ("classification-conflict", "selection-unresolved", "unallocatable-interval")
 MEASURE = ("sleep-summary", "sleep-session")
@@ -55,10 +62,8 @@ class DeriveSleepSummaryContractTest(unittest.TestCase):
         self.assertEqual(contract["version"], "1")
         self.assertEqual(contract["kind"], "leaf")
         self.assertTrue(contract["purpose"])
-        self.assertTrue(contract["inputs"])
+        self.assertEqual([item["name"] for item in contract["inputs"]], INPUTS)
         self.assertEqual({item["mode"] for item in contract["inputs"]}, {"pure"})
-        input_names = [item["name"] for item in contract["inputs"]]
-        self.assertEqual(len(input_names), len(set(input_names)))
         self.assertEqual([item["name"] for item in contract["outputs"]], OUTPUTS)
         for failure in contract["named_failures"]:
             self.assertEqual(set(failure), {"name", "outcome"})
@@ -106,6 +111,33 @@ class DeriveSleepSummaryContractTest(unittest.TestCase):
         self.assertEqual(len(names), len(set(names)))
         self.assertIn(f"{len(names)} tests, one per proposed name", spec)
 
+    def test_decisions_are_numbered_and_each_recommends(self) -> None:
+        spec = (PROJECT_ROOT / SPEC_PATH).read_text(encoding="utf-8")
+        section = spec.split("## Decisions for the Operator", 1)[1].split("\n## ", 1)[0]
+        numbers = [int(n) for n in re.findall(r"^(\d+)\. \*\*", section, flags=re.MULTILINE)]
+        self.assertTrue(numbers)
+        self.assertEqual(numbers, list(range(1, len(numbers) + 1)))
+        items = re.split(r"^\d+\. \*\*", section, flags=re.MULTILINE)[1:]
+        for item in items:
+            self.assertTrue("**Recommended:**" in item or "**Settled (" in item, item.splitlines()[0])
+            self.assertIn("Alternative", item, item.splitlines()[0])
+        for marker in re.findall(r"\*\*Settled \(([^)]*)\):\*\*", section):
+            self.assertIn(marker, SETTLED_MARKERS)
+
+    def test_shared_derive_conventions_are_documented(self) -> None:
+        contract = load(CONTRACT_PATH)
+        spec = (PROJECT_ROOT / SPEC_PATH).read_text(encoding="utf-8")
+        self.assertEqual(NAMED_FAILURES[: len(SHARED_FAILURES)], SHARED_FAILURES)
+        self.assertEqual([item["name"] for item in contract["inputs"]], INPUTS)
+        self.assertIn("evidence_window", [item["name"] for item in contract["outputs"]])
+        self.assertIn(CALL_SHAPE, spec)
+        self.assertIn(WINDOW_HELPER, spec)
+        self.assertRegex(spec, r"`WINDOW_DAYS = \d+`")
+        for name in ("test_unsettled_record_is_evidence_pending", "test_unmodeled_outcome_is_unresolved",
+                     "test_refused_positions_are_input_invalid", "test_upstream_defect_is_invariant_violated",
+                     "test_origin_count_ignores_records_without_a_usable_revision"):
+            self.assertIn(f"`{name}`", spec)
+
     def test_vocabulary_is_summary_contracts(self) -> None:
         from activity_tracker_portal import summary_contract
 
@@ -139,6 +171,7 @@ class DeriveSleepSummaryContractTest(unittest.TestCase):
         self.assertEqual(listed, {item["scope"] for item in contract["dependencies"]})
         self.assertIn("wake date", cells[2])
         self.assertIn("differently classified overlap unresolved", cells[4])
+        self.assertIn("overlaps across wake dates unresolved", cells[4])
         self.assertIn("time never double-counted", cells[4])
 
 

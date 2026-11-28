@@ -3,7 +3,7 @@
   "scope": "derive-daily-steps",
   "version": "1",
   "kind": "leaf",
-  "purpose": "Derive one candidate daily Steps Health Summary for one local date as a pure, deterministic calculation over the evidence facts its caller hands in, without opaque deduplication or silent allocation: only Steps intervals from origins the Source Selection Policy admits, or from the one origin present when no policy applies, that lie within the date and share no time with another such interval contribute, and their exact integer step total is the body; intervals that cross the date's boundary, overlap, or come from several origins without a policy are unresolved rather than split, merged, or summed; every attributed Source Record keeps a summary-contract@1 standing; and the summary is built through summary-contract@1's build_summary.",
+  "purpose": "Derive one candidate daily Steps Health Summary for one local date as a pure, deterministic calculation over the evidence facts its caller hands in, without opaque deduplication or silent allocation: only Steps intervals from origins the Source Selection Policy admits, or from the one origin present when no policy applies, that lie within the date and share no time with another such interval contribute, and their exact integer step total is the body; intervals that cross the date's boundary, overlap, or come from several origins without a policy are unresolved rather than split, merged, or summed; every attributed Source Record keeps a summary-contract@1 standing, and a record still being processed makes the derivation retryable; and the summary is built through summary-contract@1's build_summary.",
   "inputs": [
     {
       "name": "local_date",
@@ -37,8 +37,12 @@
       "description": "A summary-contract@1 HealthSummary for measure daily-steps, record type steps, and the date, under derivation version derive-daily-steps@1, in whatever primary state summary-contract@1's rule gives: its evidence manifest lists every attributed record with its standing; it reports selection-unresolved and unallocatable-interval where they apply; and its body, present exactly when at least one record contributes, is the canonical JSON object holding the exact integer sum of contributing step counts."
     },
     {
+      "name": "evidence_window",
+      "description": "The inclusive local-date window whose summary evidence and Source Selection Policies the caller must pass for a date, from the evidence_window operation that all four derive units share: for Steps, the date itself (WINDOW_DAYS is 0)."
+    },
+    {
       "name": "daily_steps_failure",
-      "description": "A named failure raised instead of a summary, carrying only its name: no count, instant, date, origin, Source Identity, or record identity. A summary-contract@1 failure raised by build_summary for the caller's watermark positions propagates unchanged."
+      "description": "A named failure raised instead of a result, carrying only its name: no count, instant, date, origin, Source Identity, or record identity. A refusal from summary-contract@1 never reaches the caller: a refusal of the caller's watermark positions is daily-steps-input-invalid, and any other is daily-steps-invariant-violated, raised from a frame that holds no input, with no cause or context. A record still being processed is daily-steps-evidence-pending, which the caller retries."
     }
   ],
   "named_failures": [
@@ -51,8 +55,12 @@
       "outcome": "refusal"
     },
     {
-      "name": "daily-steps-evidence-unsettled",
-      "outcome": "refusal"
+      "name": "daily-steps-evidence-pending",
+      "outcome": "retryable"
+    },
+    {
+      "name": "daily-steps-invariant-violated",
+      "outcome": "invariant-refusal"
     },
     {
       "name": "daily-steps-total-out-of-range",
@@ -64,9 +72,10 @@
     "owns": [
       "which Steps records are attributed to a local date, from their Canonical Revision's local dates, with an interval that ends exactly at local midnight belonging only to the earlier date",
       "the rule that an interval spanning more than one local date is unresolved on every date it touches and is never split, apportioned, or attributed whole to one date",
-      "applying the Source Selection Policy that covers the date, and the rule that several origins without a policy leave their records unresolved",
+      "applying the Source Selection Policy that covers the date, including a policy that combines origins, and the rule that several origins with a usable current revision and no policy leave their records unresolved",
       "the rule that selected intervals sharing any time are unresolved, never deduplicated, merged, or chosen between",
-      "each attributed record's summary-contract@1 standing from its evidence facts, and which reported evidence conditions apply",
+      "each attributed record's summary-contract@1 standing from its evidence facts, in the order all four derive units share, with an Unmodeled outcome unresolved, and which reported evidence conditions apply",
+      "the required evidence window for a date, and the retryable failure for a record still being processed",
       "the daily Steps body, version 1, and its exact integer total",
       "reading interpret-steps@1 Canonical Revision header and body bytes for the facts this derivation needs",
       "determinism and input-order independence of the result, and which failure content is free of health data"

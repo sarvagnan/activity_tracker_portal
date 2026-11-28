@@ -3,10 +3,10 @@
   "scope": "derive-weight-series",
   "version": "1",
   "kind": "leaf",
-  "purpose": "Derive one candidate weight-series Health Summary for one local date as a pure, deterministic calculation: attribute each Weight Source Record to the local date of its Canonical Revision, admit only the origins the applicable Source Selection Policy allows or a single origin when no policy applies, resolve equal-time observations through duplicate-observation-contract@1 across every date an instant can reach, and return through summary-contract@1 a summary whose value is the day's resolved point series and its latest resolved point, with no smoothing, averaging, interpolation, trend, BMI, or arbitrary tie-break; equal-value groups contribute once, equal-time different values are unresolved, and every attributed record keeps an explicit standing.",
+  "purpose": "Derive one candidate weight-series Health Summary for one local date as a pure, deterministic calculation: attribute each Weight Source Record to the local date of its Canonical Revision, admit only the single origin the applicable Source Selection Policy names, or the single origin present when no policy applies, so that for now a policy combining origins, like several origins without a policy, leaves the date selection-unresolved, resolve equal-time observations through duplicate-observation-contract@1 across every date an instant can reach, and return through summary-contract@1 a summary whose value is the day's resolved point series and its latest resolved point, with no smoothing, averaging, interpolation, trend, BMI, or arbitrary tie-break; equal-value groups contribute once, equal-time different values are unresolved, and every attributed record keeps an explicit standing.",
   "inputs": [
     {
-      "name": "summary_date",
+      "name": "local_date",
       "mode": "pure",
       "description": "The local date the summary describes, as a date with no timezone (summary-contract@1 Decision 2)."
     },
@@ -18,7 +18,7 @@
     {
       "name": "weight_evidence",
       "mode": "pure",
-      "description": "Every Weight Source Record whose latest selection is a projection or Source Conflict and whose last Canonical Revision under that processor version is placed within two local dates of the summary date, as operational-store@6's summary-evidence read lists them, with Amendment-excluded records already left out: its record and selection identities, source-system kind and origin, selection kind, its latest outcome for that selection (a Canonical Revision with its exact header and body bytes, a Policy-Pending, or a Quarantine, each with its outcome identity, processor version, and policy identity) or none, whether its last Processing Job for that selection failed, and its last Canonical Revision. No Source Identity."
+      "description": "Every Weight Source Record whose latest selection is a projection or Source Conflict and whose last Canonical Revision under that processor version is placed within the window evidence_window gives, two local dates either side of the summary date, as operational-store@6's summary-evidence read lists them, with Amendment-excluded records already left out: its record and selection identities, source-system kind and origin, selection kind, its latest outcome for that selection (a Canonical Revision with its exact header and body bytes, an Unmodeled, a Policy-Pending, or a Quarantine, each with its outcome identity, processor version, and policy identity) or none, whether its last Processing Job for that selection failed, and its last Canonical Revision. No Source Identity."
     },
     {
       "name": "source_selection_policies",
@@ -45,8 +45,12 @@
       "description": "The body of a stored derive-weight-series@1 summary decoded back into points, ties, and the latest point for compose-weight-range and presentation, or a named failure for any other derivation or a body that breaks the layout."
     },
     {
+      "name": "evidence_window",
+      "description": "The inclusive local-date window whose summary evidence and Source Selection Policies the caller must pass for a date, from the evidence_window operation that all four derive units share: for Weight, two dates either side of the date (WINDOW_DAYS is 2), clamped to the calendar."
+    },
+    {
       "name": "weight_series_failure",
-      "description": "A named failure raised instead of a result, carrying only its name: no instant, mass, origin, Source Identity, record identity, or date."
+      "description": "A named failure raised instead of a result, carrying only its name: no instant, mass, origin, Source Identity, record identity, or date. A refusal from summary-contract@1 or duplicate-observation-contract@1 never reaches the caller: a refusal of the caller's watermark positions is weight-series-input-invalid, and any other is weight-series-invariant-violated, raised from a frame that holds no input, with no cause or context. A record still being processed is weight-series-evidence-pending, which the caller retries."
     }
   ],
   "named_failures": [
@@ -55,23 +59,28 @@
       "outcome": "invariant-refusal"
     },
     {
-      "name": "weight-evidence-unsettled",
+      "name": "weight-series-processor-unsupported",
       "outcome": "refusal"
     },
     {
-      "name": "weight-processor-unsupported",
-      "outcome": "refusal"
+      "name": "weight-series-evidence-pending",
+      "outcome": "retryable"
+    },
+    {
+      "name": "weight-series-invariant-violated",
+      "outcome": "invariant-refusal"
     }
   ],
   "observable_effects": [],
   "authority": {
     "owns": [
       "which Weight Source Records a weight-series summary attributes to its local date, and how a record without a current revision is placed",
-      "how the applicable Source Selection Policy, or its absence, admits Weight origins on each date",
+      "how the applicable Source Selection Policy, or its absence, admits Weight origins on each date, with only origins of records with a usable current revision counting as available, and the rule that a policy combining origins leaves the date selection-unresolved in this version",
       "which observations take part in equal-time resolution, and which date a group or tie member counts on",
-      "the summary-contract@1 standing of each attributed Weight record and the evidence conditions this derivation reports",
+      "the summary-contract@1 standing of each attributed Weight record, in the order all four derive units share, with an Unmodeled outcome unresolved, and the evidence conditions this derivation reports",
       "when a Weight day has a value, and what its latest point is when ties are present",
       "the weight-series body layout, version derive-weight-series@1, and its decoder",
+      "the required evidence window for a date, and the retryable failure for a record still being processed",
       "which failure and representation content is free of health values, instants, origins, and identities"
     ],
     "does_not_own": [
@@ -81,7 +90,8 @@
       "reading the store, computing watermark positions, choosing the target, leasing refresh work, deciding which dates an evidence change affects, storing, and publishing, which refresh-summary-state and the Operational Store own",
       "recording Source Selection Policies or Amendments",
       "range periods, range counts, the range's latest point, and any range aggregate, which range-summary-contract@1 and compose-weight-range own",
-      "presentation and display units"
+      "presentation and display units",
+      "device priority between origins, which a later set-source-selection-policy version and derive-weight-series version are to add"
     ]
   },
   "dependencies": [

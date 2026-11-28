@@ -1,6 +1,6 @@
 # Draft acceptance pack — `derive-daily-steps@1`
 
-**Status:** Draft for the Operator's Gate A review. Freeze and later lifecycle state are recorded by Vouch (`python3 vouch.lock status --root .vouch`), not in this file.
+**Status:** Draft approved by the Operator on 2026-11-28, including the decisions below as recommended except where noted; the executable pack adds the refinements its tests pin down. Freeze and later lifecycle state are recorded by Vouch (`python3 vouch.lock status --root .vouch`), not in this file.
 
 **Acceptance owner:** Operator, who approves the draft semantics. **Pack drafter:** Claude. **Implementer after freeze:** GPT 6.1 Sol through a T3 delegated task. **Approver for freeze, implementation review, merge, and publication:** GPT 6 Astra through a T3 delegated task, as a separate agent from the drafter and implementer.
 
@@ -32,13 +32,14 @@ The result is a candidate Health Summary. Nothing is stored, merged, or split.
 
 ## Interface
 
-The module `activity_tracker_portal.derive_daily_steps` provides frozen dataclasses, one function, one exception, and constants. It reads no clock, store, file, or network. It imports `summary_contract` and `interpret_steps`, and opens no store.
+The module `activity_tracker_portal.derive_daily_steps` provides frozen dataclasses, two functions, one exception, and constants. It reads no clock, store, file, or network. It imports `summary_contract` and `interpret_steps`, and opens no store.
 
 **Constants.**
 - `DERIVATION_VERSION = "derive-daily-steps@1"`.
 - `MEASURE = "daily-steps"` and `RECORD_TYPE = "steps"`.
 - `PROCESSOR_VERSION`: `interpret_steps.PROCESSOR.processor_version`, which is `"interpret-steps@1"` (Decision 12).
-- `FAILURES = ("daily-steps-input-invalid", "daily-steps-processor-unsupported", "daily-steps-evidence-unsettled", "daily-steps-total-out-of-range")`.
+- `WINDOW_DAYS = 0`: the evidence window reaches no date beyond the summary's own (R4).
+- `FAILURES = ("daily-steps-input-invalid", "daily-steps-processor-unsupported", "daily-steps-evidence-pending", "daily-steps-invariant-violated", "daily-steps-total-out-of-range")`.
 
 **Values.** They mirror the fields of `operational-store@6`'s `SummaryEvidenceItem`, `ProcessingOutcome`, and `SourceSelectionPolicyRecord`, so the caller copies one into the other field by field (Decision 9).
 - `StepsRevision(outcome_id, selection_id, processor_version, policy_identity, header_bytes, body_bytes)`: one Canonical Revision, with its exact stored bytes. The byte fields are left out of `repr`.
@@ -52,11 +53,12 @@ The module `activity_tracker_portal.derive_daily_steps` provides frozen dataclas
 
 Identities are positive `int`s, never `bool`. Strings are non-empty `str`.
 
-**Operation.**
+**Operations.** All four derive units share this call shape (reconciled across the four derive units at Gate A).
 - `derive_daily_steps(*, local_date, processor_version, evidence, policies, positions) -> summary_contract.HealthSummary`. `evidence` is any iterable of `StepsEvidence`, `policies` of `SelectionPolicy`, and `positions` of `summary_contract.DeliveryPosition`.
+- `evidence_window(*, local_date, evidence) -> tuple[date, date]`: the inclusive first and last local dates whose evidence and policies the caller must pass for `local_date` (R4). For Steps it is always `(local_date, local_date)`.
 - `DailyStepsFailure(failure)`: its `args` are exactly `(failure,)`.
 
-**How it uses `build_summary`.** It calls it once, with `measure="daily-steps"`, `record_type="steps"`, the date, `derivation_version=DERIVATION_VERSION`, the processor version, the applicable policy's identity or `None`, one `EvidenceEntry` per attributed record, the reported conditions, the caller's positions unchanged, and the body bytes or `None`. `build_summary` computes the primary state, coverage, `source-conflict`, `inferred-attribution`, and every digest.
+**How it uses `build_summary`.** It builds the result with one call, with `measure="daily-steps"`, `record_type="steps"`, the date, `derivation_version=DERIVATION_VERSION`, the processor version, the applicable policy's identity or `None`, one `EvidenceEntry` per attributed record, the reported conditions, the caller's positions unchanged, and the body bytes or `None`. `build_summary` computes the primary state, coverage, `source-conflict`, `inferred-attribution`, and every digest.
 
 **Derivation version.** `derive-daily-steps@1`, written into every summary header. Any change to attribution, standings, conditions, or the body needs a new version.
 
@@ -72,7 +74,7 @@ Identities are positive `int`s, never `bool`. Strings are non-empty `str`.
 
 ### R1 — Governed Scope contract
 
-The contract has the shared shape, kind `leaf`, and version 1. It depends on `summary-contract` and `interpret-steps`, each at version 1, and nothing else. Its named failures are `daily-steps-input-invalid`, an invariant refusal, and `daily-steps-processor-unsupported`, `daily-steps-evidence-unsettled`, and `daily-steps-total-out-of-range`, which are refusals. It has no observable effects, and its effects declaration is empty. It does not contradict the scope-map row.
+The contract has the shared shape, kind `leaf`, and version 1. It depends on `summary-contract` and `interpret-steps`, each at version 1, and nothing else. Its named failures are `daily-steps-input-invalid`, an invariant refusal for faults in the caller's input; `daily-steps-processor-unsupported`, a refusal; `daily-steps-evidence-pending`, retryable; `daily-steps-invariant-violated`, an invariant refusal for a defect in this unit; and `daily-steps-total-out-of-range`, a refusal. Its inputs are named, in call order, `local_date`, `processor_version`, `steps_evidence`, `source_selection_policies`, and `watermark_positions`, as in the other three derive units. It has no observable effects, and its effects declaration is empty. It does not contradict the scope-map row.
 
 Proposed tests: `test_contract_shape_and_dependencies`, `test_effects_declaration_is_empty`, `test_scope_map_row_does_not_contradict_contract`.
 
@@ -90,7 +92,7 @@ The constants hold exactly the values in the Interface. `PROCESSOR_VERSION` is t
 
 Proposed tests: `test_constants_are_exact`.
 
-### R4 — Input validation
+### R4 — Input validation and the evidence window
 
 Each of these is `daily-steps-input-invalid`, and nothing is returned:
 - `local_date` that is not exactly a `date`; an element of the wrong type in any iterable; a bare string or mapping where an iterable is expected;
@@ -102,7 +104,9 @@ Each of these is `daily-steps-input-invalid`, and nothing is returned:
 
 Evidence whose last revision does not touch the date, and policies that do not include it, are ignored. So the caller may pass one read that covers several dates (Decision 9). An empty evidence input gives a `missing` summary.
 
-Proposed tests: `test_each_field_domain_is_checked`, `test_repeated_record_or_policy_is_refused`, `test_contradictory_facts_are_refused`, `test_foreign_or_malformed_policy_is_refused`, `test_two_applicable_policies_are_refused`, `test_evidence_and_policies_off_the_date_are_ignored`, `test_empty_evidence_is_missing`.
+**Evidence window** (reconciled across the four derive units at Gate A). `evidence_window(*, local_date, evidence)` returns `(local_date, local_date)`: Steps needs only the records the store places on the date itself, and the policies that include it. Its `local_date` and `evidence` are checked as above, so a bad argument is `daily-steps-input-invalid`; the evidence does not change the result. The caller reads the window, then passes every record the store's summary-evidence read returns for it and every live policy that meets it. This unit cannot tell when a record is missing.
+
+Proposed tests: `test_evidence_window_is_exact`, `test_each_field_domain_is_checked`, `test_repeated_record_or_policy_is_refused`, `test_contradictory_facts_are_refused`, `test_foreign_or_malformed_policy_is_refused`, `test_two_applicable_policies_are_refused`, `test_evidence_and_policies_off_the_date_are_ignored`, `test_empty_evidence_is_missing`.
 
 ### R5 — Supported processor version
 
@@ -125,12 +129,13 @@ Proposed tests: `test_revisions_from_the_real_processor_are_read`, `test_revisio
 ### R7 — Source Selection
 
 - **Policy.** The applicable policy is the one given whose dates include the date. Records whose origin it does not list are not attributed and have no entry (`summary-contract@1` R5). Its identity goes into the header; with none, the header's policy is `null`.
-- **One origin, no policy.** When no policy applies and the date's records with a current revision (R11) all come from one origin, they may contribute (ADR 0026).
+- A record has a **usable current revision** when its latest selection is a projection, its latest outcome is a Canonical Revision, and its last Processing Job did not fail.
+- **One origin, no policy.** When no policy applies and the date's attributed records with a usable current revision all come from one origin, they may contribute (ADR 0026).
 - **Several origins, no policy.** When no policy applies and those records come from two or more origins, every one of them is `unresolved`, and the summary reports `selection-unresolved` (Decision 3).
-- **Combination.** A policy listing several origins admits all of them. Their intervals then follow the same rules as one origin's: those that share time are unresolved (R10), and the rest add up (Decision 6).
-- Only records with a current revision count towards "several origins". A quarantined record from a second origin does not make the first origin's records unresolved.
+- **Combination.** A policy listing several origins admits all of them. Their intervals then follow the same rules as one origin's: those that share time are unresolved (R10), and the rest add up (Decision 6). Unlike Heart Rate and Weight, Steps keeps combination policies (Operator, 2026-11-28).
+- Only the origins of attributed records with a usable current revision count towards "several origins" (reconciled across the four derive units at Gate A). A quarantined, failed, or Policy-Pending record from a second origin does not make the first origin's records unresolved.
 
-Proposed tests: `test_single_origin_contributes_without_policy`, `test_several_origins_without_policy_are_unresolved`, `test_policy_excludes_other_origins`, `test_policy_combination_sums_disjoint_intervals`, `test_origin_count_ignores_records_without_revision`, `test_policy_identity_is_in_the_header`.
+Proposed tests: `test_single_origin_contributes_without_policy`, `test_several_origins_without_policy_are_unresolved`, `test_policy_excludes_other_origins`, `test_policy_combination_sums_disjoint_intervals`, `test_origin_count_ignores_records_without_a_usable_revision`, `test_policy_identity_is_in_the_header`.
 
 ### R8 — Which dates a record is on
 
@@ -161,21 +166,15 @@ Proposed tests: `test_overlapping_intervals_are_unresolved`, `test_touching_inte
 
 ### R11 — Standings from evidence facts
 
-Each attributed record gets exactly one standing, by the first rule that applies (Decision 7):
+Each attributed record gets exactly one standing, by the first rule that applies (Decision 7; reconciled across the four derive units at Gate A):
+1. Its latest selection is a Source Conflict: `in-conflict`, with no outcome identity, processor version, or policy identity.
+2. Its last Processing Job failed: `failed`, with the processor version only, even when an older outcome exists.
+3. Its latest outcome is a Quarantine: `quarantined`; a Policy-Pending: `policy-pending`; an Unmodeled: `unresolved` (Operator, 2026-11-28). Each carries the outcome's identity, processor version, and policy identity.
+4. Its latest outcome is a Canonical Revision: `contributing`, or `unresolved` by this unit's rules, with the revision's identity, processor version, and policy identity. Here the rules are R7, R9, and R10.
 
-| Facts | Standing | Entry fields |
-|---|---|---|
-| `selection_kind` is `conflict` | `in-conflict` | no outcome, version, or policy identity |
-| `job_failed` is true | `failed` | the processor version only |
-| no outcome, and the job did not fail | refused: `daily-steps-evidence-unsettled` (Decision 8) | — |
-| outcome `quarantine` | `quarantined` | the outcome's |
-| outcome `policy-pending` | `policy-pending` | the outcome's |
-| outcome `unmodeled` | `unresolved` | the outcome's |
-| outcome `revision` | `contributing` or `unresolved` by R7, R9, and R10 | the revision's |
+**Pending evidence** (reconciled across the four derive units at Gate A). A record whose latest selection is a projection, with no outcome and no failed job, is still being processed and gets no standing. The derivation raises `daily-steps-evidence-pending`, whose contract outcome is `retryable`, and returns nothing: `refresh-summary-state` retries rather than treating it as a defect (Decision 8). For Steps this applies to records attributed to the date. Records that are excluded by the policy, or not on the date, are ignored whatever their state.
 
-The refusal applies only to records attributed to the date. Records that are excluded by the policy, or not on the date, are ignored whatever their state.
-
-Proposed tests: `test_source_conflict_is_in_conflict`, `test_failed_job_is_failed_even_with_an_older_outcome`, `test_policy_pending_and_quarantine_keep_their_outcome`, `test_unmodeled_is_unresolved`, `test_unsettled_record_is_refused`, `test_records_without_revision_are_placed_by_last_revision`.
+Proposed tests: `test_source_conflict_is_in_conflict`, `test_failed_job_is_failed_even_with_an_older_outcome`, `test_policy_pending_and_quarantine_keep_their_outcome`, `test_unmodeled_outcome_is_unresolved`, `test_unsettled_record_is_evidence_pending`, `test_records_without_revision_are_placed_by_last_revision`.
 
 ### R12 — State and value
 
@@ -194,12 +193,13 @@ Proposed tests: `test_value_exists_exactly_with_a_contributor`, `test_states_and
 
 Proposed tests: `test_body_is_the_exact_sum`, `test_body_is_canonical_and_absent_without_value`, `test_total_beyond_safe_integer_is_refused`.
 
-### R14 — Watermark and summary-contract failures
+### R14 — Watermark and upstream failures
 
 - The caller's positions reach `build_summary` unchanged, so the header's watermark is exactly what `summary-contract@1` R9 builds from them.
-- When `build_summary` refuses the positions, its `SummaryContractFailure` reaches the caller unchanged, with no `__cause__` or `__context__` added (Decision 13).
+- **Upstream failures** (reconciled across the four derive units at Gate A; Decision 13). No `SummaryContractFailure` reaches the caller. The derivation checks the caller's positions as `summary-contract@1` R9 requires before it derives anything, for example by building the date's `missing` summary from them, and a refusal of them, like any other fault in the caller's input, is `daily-steps-input-invalid`. A refusal raised by `summary_contract` after that check comes from values this unit built, so it is a defect in the unit and is `daily-steps-invariant-violated`. Either is raised from a frame that holds no input, with no `__cause__` or `__context__`.
+- The suite provokes the second by replacing `summary_contract.build_summary` with a refusing stand-in for one call, so the unit calls it through its module.
 
-Proposed tests: `test_positions_reach_the_header_unchanged`, `test_summary_contract_failures_propagate_unchanged`.
+Proposed tests: `test_positions_reach_the_header_unchanged`, `test_refused_positions_are_input_invalid`, `test_upstream_defect_is_invariant_violated`.
 
 ### R15 — Health-data-free failures and representations
 
@@ -255,21 +255,25 @@ Each item is the drafter's recommendation for the Operator to approve or change.
    - **Recommended:** follow the published `set-source-selection-policy@1`. A combination admits its origins; their intervals that share no time add up, and overlapping ones are unresolved (R10).
    - Alternative: treat a combination as unresolved for Steps, so a Steps total always comes from one origin. That follows ADR 0041's wording, but makes the approved combination policy useless for Steps.
    - Consequences: a phone-and-watch combination counts the phone's steps while the watch was off, and the watch's while the phone was away, but never both at once.
+   - The Operator kept this recommendation for Steps on 2026-11-28, while Heart Rate and Weight accept only single-origin policies for now. A device-priority setting is planned (bead activity_tracker_portal-5vh).
 
 7. **Turning store facts into standings.** The store returns facts, not standings (`operational-store@6` Decision 11). All four derive units must make the same mapping, so ranges count alike.
-   - **Recommended:** the table in R11. A Source Conflict is `in-conflict`. A failed last job is `failed`, even if an older outcome exists, because the latest processing attempt failed and the older outcome may be out of date. Quarantine and Policy-Pending keep their outcome. An `unmodeled` outcome means a projection schema version that `interpret-steps@1` does not support. It is `unresolved`: the record is valid, but this derivation cannot use it until a newer processor reads it.
+   - **Recommended:** the order in R11. A Source Conflict is `in-conflict`. A failed last job is `failed`, even if an older outcome exists, because the latest processing attempt failed and the older outcome may be out of date. Quarantine and Policy-Pending keep their outcome. An `unmodeled` outcome means a projection schema version that `interpret-steps@1` does not support. It is `unresolved`: the record is valid, but this derivation cannot use it until a newer processor reads it.
+   - The Operator confirmed `unresolved` for Unmodeled outcomes in all four derive units on 2026-11-28 (Operator, 2026-11-28), and R11's wording is the same in all four (reconciled across the four derive units at Gate A).
    - Alternative for a failed job: use the older outcome if one exists. The day may then count a revision under a superseded policy.
    - Alternative for `unmodeled`: `quarantined`, which wrongly says the data is unsafe; or leave the record out, which hides it.
-   - Consequences: `summary-contract@1` R5 describes `unresolved` as having a revision the derivation cannot use; an `unmodeled` record has an outcome but no revision. Its entry is still valid there. The sibling derive units should adopt the same table; the parent should confirm before their Gate A.
+   - Consequences: `summary-contract@1` R5 describes `unresolved` as having a revision the derivation cannot use, and its list of reasons does not include an Unmodeled outcome, which has an outcome but no revision. The entry is still valid there, since `unresolved` requires only an outcome identity, processor version, and policy identity. The wording is a residual for a later `summary-contract` version (Residuals).
 
 8. **A record still being processed.** The latest selection has no outcome yet, and its job has not failed. Its new evidence is beyond the watermark (`operational-store@6` R66), and a newer refresh request will follow when processing finishes (Decision 5 there).
-   - **Recommended:** refuse with `daily-steps-evidence-unsettled`. No candidate claims anything about the record. `refresh-summary-state` decides whether to wait, retry, or fail; the store already reruns a failed job when newer evidence arrives (`operational-store@6` R63).
+   - **Settled (reconciled across the four derive units at Gate A):** raise `daily-steps-evidence-pending`, whose contract outcome is `retryable`. No candidate claims anything about the record, and `refresh-summary-state` retries the refresh rather than treating it as a defect. All four derive units name this failure `<prefix>-evidence-pending`.
+   - The draft's recommendation, replaced by the settled name and outcome: refuse with `daily-steps-evidence-unsettled`, a refusal, and leave `refresh-summary-state` to decide whether to wait, retry, or fail.
    - Alternative: place it by its last revision and treat that revision as current. That counts a projection the source has since replaced.
    - Alternative: leave the record out. The day could read `measured` while one of its records is pending.
-   - Consequences: during a processing backlog, refreshes of affected days fail until processing catches up. The prior candidate is untouched.
+   - Consequences: during a processing backlog, refreshes of affected days are retried until processing catches up. The prior candidate is untouched.
 
 9. **What the caller hands in.**
    - **Recommended:** this unit's own frozen dataclasses, one field for each field of the store's evidence read, including each revision's exact header and body bytes. This unit reads the bytes it needs (R6). Evidence and policies that do not touch the date are ignored, so one read can feed several dates. The caller must pass every page of the read; this unit cannot tell when a record is missing.
+   - The call shape and the `evidence_window` helper with `WINDOW_DAYS` are the same in all four derive units (reconciled across the four derive units at Gate A). For Steps the window is the date itself.
    - Alternative: accept the store's `SummaryEvidenceItem` directly. Simpler for the caller, but this unit would depend on `operational-store`, which its row does not list.
    - Alternative: the caller decodes each revision into start, end, offsets, and count. The Steps body and header layout would then be read in `refresh-summary-state`, which should know nothing about Steps.
    - Alternative: refuse evidence that does not touch the date. Stricter, but the caller would have to split each read by date first.
@@ -289,8 +293,9 @@ Each item is the drafter's recommendation for the Operator to approve or change.
     - Alternative: read any processor version whose body has a `count`. A changed body meaning would pass unnoticed.
 
 13. **Failures from `build_summary`.** Only the caller's watermark positions can make `build_summary` refuse a correct derivation.
-    - **Recommended:** let `summary-contract@1`'s failure reach the caller unchanged. It already carries only its name.
-    - Alternative: re-raise it as `daily-steps-input-invalid`. One failure type for the caller, but the name no longer says which contract refused.
+    - **Settled (reconciled across the four derive units at Gate A):** wrap it. A refusal of the caller's positions is `daily-steps-input-invalid`; any other refusal from `summary_contract` signals a defect in this unit and is `daily-steps-invariant-violated`. Each is raised from a frame that holds no input, with no `__cause__` or `__context__` (R14).
+    - The draft's recommendation, replaced: let `summary-contract@1`'s failure reach the caller unchanged. It carries only its name, but its traceback runs through this unit's frames, and `refresh-summary-state` would handle two exception types from one call.
+    - Alternative: re-raise every refusal as `daily-steps-input-invalid`. A defect in this unit would then look like a caller fault.
 
 14. **The scope-map row's states.** The row says "Candidate measured, partial, or unresolved daily Health Summary". `summary-contract@1`'s rule can also give `missing`, `failed`, `quarantined`, and `policy-pending`.
     - **Recommended:** the unit returns whatever state that rule gives, and the drafter rewords the row after approval (see "Proposed scope-map change").
@@ -298,11 +303,11 @@ Each item is the drafter's recommendation for the Operator to approve or change.
 
 ## Proposed scope-map change
 
-In the `derive-daily-steps` row, replace the outputs cell with:
+Applied after the Operator's approval on 2026-11-28. In the `derive-daily-steps` row, the outputs cell now reads:
 
 > Candidate daily Health Summary in any summary-contract primary state, listing every attributed record's standing; only selected, single-day, non-overlapping intervals contribute to its exact Steps total, while day-crossing, overlapping, and unselected-origin intervals are unresolved rather than split, deduplicated, or summed.
 
-The inputs cell may also say "Selected-origin Steps revisions, Source Selection Policies, and summary-contract inputs." The dependencies are unchanged.
+The inputs cell and the dependencies are unchanged.
 
 ## Ground rules
 
@@ -319,17 +324,17 @@ The inputs cell may also say "Selected-origin Steps revisions, Source Selection 
 ## Freeze prerequisites
 
 After Gate A, the executable pack adds:
-- the suite `tests/acceptance/test_derive_daily_steps_1.py`: 55 tests, one per proposed name in R1–R16, grouped by requirement;
+- the suite `tests/acceptance/test_derive_daily_steps_1.py`: 57 tests, one per proposed name in R1–R16, grouped by requirement;
 - the runner `tests/acceptance/run_derive_daily_steps_1.sh`, which runs only this suite;
 - no fixture files;
 - the Interface stub `src/activity_tracker_portal/derive_daily_steps.py`:
   - the real constants, with `PROCESSOR_VERSION` read from `interpret_steps.PROCESSOR`;
   - the real frozen dataclasses `StepsRevision`, `StepsOutcome`, `StepsEvidence`, and `SelectionPolicy`, with the R15 representations, and the real `DailyStepsFailure`;
-  - `derive_daily_steps`, raising `NotImplementedError("derive-daily-steps@1")`.
+  - `derive_daily_steps` and `evidence_window`, each raising `NotImplementedError("derive-daily-steps@1")`.
 
 **RED, against the stub.**
 - 6 tests pass, because they read only the contract, the effects declaration, the scope map, and the constants, or build the dataclasses directly: the three R1 tests, `test_constants_are_exact`, `test_values_are_frozen`, and `test_reprs_carry_no_values_times_or_origins`.
-- The other 49 fail. Every failure is the stub's `NotImplementedError`, including the refusal tests, which expect a `DailyStepsFailure`.
+- The other 51 fail. Every failure is the stub's `NotImplementedError`, including the refusal tests, which expect a `DailyStepsFailure`, and `test_upstream_defect_is_invariant_violated`, because the stub never reaches `build_summary`.
 - `tests/unit`, `tests/governance`, and the bound runners of `summary-contract@1` and `interpret-steps@1` still pass.
 
 **Purity test.** As in `summary-contract@1` R2, with its Gate B lessons: a subprocess with audit hooks and wrapped `stat`, `lstat`, `fstat`, and `access`; file-system activity allowed only while the import system's import routine is on the stack, with no path exemption and no warm-up; Python-level clock guards; and no environment read, log record, or stderr write. Importing the unit may import `operational_store` through `summary_contract` (its Decision 16), but no store is opened.
@@ -347,12 +352,13 @@ Not mechanically provable here; the approver confirms these in implementation re
 
 Flags for other units and the parent:
 - **Records the store cannot place.** `operational-store@6`'s evidence read returns a record only when its start date is on or before the range's last date and its end date on or after its first. With experienced offsets, a westward jump across the date line can give an end date before the start date. Such a record then appears in no daily summary at all. This unit treats one it is given as crossing every date between the two. Whether the store or `refresh-summary-state` should surface it belongs to them.
-- **Standings table.** Decision 7 should be the same in `derive-heart-rate-summary`, `derive-sleep-summary`, and `derive-weight-series`.
-- **Unsettled evidence.** Decision 8 assumes `refresh-summary-state` handles `daily-steps-evidence-unsettled` without making the summary look failed for long. Its pack should say how.
+- **Standings order.** R11's wording is the same in `derive-heart-rate-summary`, `derive-sleep-summary`, and `derive-weight-series` (reconciled at Gate A).
+- **Unmodeled outcomes.** They are `unresolved` (Operator, 2026-11-28), but `summary-contract@1` R5's wording for `unresolved` ("It has a revision, but ...") does not list this case. A future `summary-contract` version should add it, or add its own standing.
+- **Pending evidence.** `daily-steps-evidence-pending` is retryable. `refresh-summary-state`'s pack should say how it retries without making the summary look failed for long.
 - **Coverage across ranges.** A crossing record is listed on each date it touches, so summed range coverage counts it more than once (Decision 1).
 - **No measured zero.** Steps never produces a measured 0 (R12). Presentation should not expect one.
 
 Left to other units:
 - reading and paging evidence, the watermark positions, the target, Amendment exclusions, storing, and publishing: `refresh-summary-state` and the store;
 - range totals: `compose-steps-range`;
-- after approval, the scope-map row wording (Decision 14).
+- nothing further for the scope map: the row wording of Decision 14 is applied.

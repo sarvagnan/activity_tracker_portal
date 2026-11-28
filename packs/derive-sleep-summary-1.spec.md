@@ -1,6 +1,6 @@
 # Draft acceptance pack — `derive-sleep-summary@1`
 
-**Status:** Draft for the Operator's Gate A review. Freeze and later lifecycle state are recorded by Vouch (`python3 vouch.lock status --root .vouch`), not in this file.
+**Status:** Draft approved by the Operator on 2026-11-28, including the decisions below as recommended except where noted; the executable pack adds the refinements its tests pin down. Freeze and later lifecycle state are recorded by Vouch (`python3 vouch.lock status --root .vouch`), not in this file.
 
 **Acceptance owner:** Operator, who approves the draft semantics. **Pack drafter:** Claude. **Implementer after freeze:** GPT 6.1 Sol through a T3 delegated task. **Approver for freeze, implementation review, merge, and publication:** GPT 6 Astra through a T3 delegated task, as a separate agent from the drafter and implementer.
 
@@ -44,8 +44,8 @@ The module `activity_tracker_portal.derive_sleep_summary` provides frozen datacl
 - `ASLEEP_CODES = (2, 4, 5, 6)`: sleeping, light, deep, REM.
 - `AWAKE_CODES = (1, 3, 7)`: awake, out of bed, awake in bed.
 - `UNCLASSIFIED_CODES = (0,)`: unknown (Decision 7).
-- `EVIDENCE_MARGIN_DAYS = 2` (R5).
-- `FAILURES = ("sleep-summary-input-invalid", "sleep-summary-evidence-pending", "sleep-summary-evidence-unmodeled", "sleep-summary-invariant-violated")`.
+- `WINDOW_DAYS = 2`: the evidence window reaches this many dates beyond the dates the day's sessions span (R5).
+- `FAILURES = ("sleep-summary-input-invalid", "sleep-summary-processor-unsupported", "sleep-summary-evidence-pending", "sleep-summary-invariant-violated")`.
 
 **Values.** These mirror what `operational-store@6`'s `summary_evidence` read returns, so `refresh-summary-state` copies fields one to one (Decision 10).
 - `SleepOutcome(outcome_id, kind, processor_version, policy_identity, header_bytes, body_bytes)`:
@@ -65,12 +65,12 @@ The module `activity_tracker_portal.derive_sleep_summary` provides frozen datacl
   - `origins`: a non-empty tuple of distinct `(source_system_kind, origin)` string pairs, with `repr=False`;
   - `first_date` and `last_date`: inclusive `date`s, or `None` for an open end.
 
-**Operations.**
-- `evidence_range(local_date, evidence) -> tuple[date, date]`: the window the caller must read for `local_date` (R5).
-- `derive_sleep_summary(*, local_date, processor_version, evidence_first_date, evidence_last_date, evidence, policies, positions) -> summary_contract.HealthSummary`. `evidence` is any iterable of `SleepEvidence`, `policies` any iterable of `SelectionPolicy`, and `positions` any iterable of `summary_contract.DeliveryPosition`.
+**Operations.** All four derive units share this call shape (reconciled across the four derive units at Gate A).
+- `derive_sleep_summary(*, local_date, processor_version, evidence, policies, positions) -> summary_contract.HealthSummary`. `evidence` is any iterable of `SleepEvidence`, `policies` any iterable of `SelectionPolicy`, and `positions` any iterable of `summary_contract.DeliveryPosition`.
+- `evidence_window(*, local_date, evidence) -> tuple[date, date]`: the inclusive first and last local dates whose evidence and policies the caller must pass for `local_date` (R5). It replaces the draft's `evidence_range` and the `evidence_first_date` and `evidence_last_date` arguments.
 - `SleepSummaryFailure(failure)`: its `args` are exactly `(failure,)`, and it keeps the name as `failure`.
 
-**How it uses `build_summary`.** It calls `summary_contract.build_summary` once, with:
+**How it uses `build_summary`.** It builds its result with one call to `summary_contract.build_summary`, with:
 - `measure="sleep-summary"`, `record_type="sleep-session"`, `local_date`, `derivation_version=DERIVATION_VERSION`, and the `processor_version` argument;
 - `source_selection_policy`: the identity of the policy whose dates contain `local_date`, or `None`;
 - `evidence`: one `EvidenceEntry` per record placed on the date and admitted by the policy (R8);
@@ -117,7 +117,7 @@ The `HealthSummary` it returns is the result. `summary-contract@1` computes the 
 
 ### R1 — Governed Scope contract
 
-The contract has the shared shape, kind `leaf`, and version 1. It depends on `summary-contract` and `interpret-sleep-session`, each at version 1, and nothing else. Its named failures are `sleep-summary-input-invalid` and `sleep-summary-invariant-violated`, invariant refusals, `sleep-summary-evidence-pending`, retryable, and `sleep-summary-evidence-unmodeled`, a refusal (Decision 13). It has no observable effects, and its effects declaration is empty. It does not contradict the scope-map row.
+The contract has the shared shape, kind `leaf`, and version 1. It depends on `summary-contract` and `interpret-sleep-session`, each at version 1, and nothing else. Its named failures are `sleep-summary-input-invalid`, an invariant refusal for faults in the caller's input; `sleep-summary-processor-unsupported`, a refusal; `sleep-summary-evidence-pending`, retryable; and `sleep-summary-invariant-violated`, an invariant refusal for a defect in this unit (Decision 13). Its inputs are named, in call order, `local_date`, `processor_version`, `sleep_evidence`, `source_selection_policies`, and `watermark_positions`, as in the other three derive units. It has no observable effects, and its effects declaration is empty. It does not contradict the scope-map row.
 
 Proposed tests: `test_contract_shape_and_dependencies`, `test_effects_declaration_is_empty`, `test_scope_map_row_does_not_contradict_contract`.
 
@@ -138,26 +138,28 @@ Proposed tests: `test_constants_are_exact`, `test_stage_classes_cover_every_decl
 
 ### R4 — Input validation
 
+A `processor_version` not in `SUPPORTED_PROCESSOR_VERSIONS` is `sleep-summary-processor-unsupported`, a refusal (reconciled across the four derive units at Gate A; Decision 14).
+
 Each of these is `sleep-summary-input-invalid`, and nothing is returned:
-- an argument of the wrong kind: `local_date` or a window date that is not a `date` or is a `datetime`; an element that is not a `SleepEvidence`, `SelectionPolicy`, or `DeliveryPosition`; a bare value where an iterable is expected;
+- an argument of the wrong kind: `local_date` that is not a `date` or is a `datetime`; an element that is not a `SleepEvidence`, `SelectionPolicy`, or `DeliveryPosition`; a bare value where an iterable is expected;
 - a field outside its Interface domain, including a `bool` identity;
-- a `processor_version` not in `SUPPORTED_PROCESSOR_VERSIONS`, or an outcome or last revision under another version;
+- an outcome or last revision under a processor version other than the argument;
 - an outcome whose bytes do not match its kind, or a `last_revision` that is not a revision;
 - revision bytes this unit cannot read as an `interpret-sleep-session@1` Canonical Revision of that record: not strict canonical JSON, another record type or record identity, not an interval, a body whose digest differs from the header's `body_sha256`, or a body that is not the Interface's body version 1;
 - two items with the same `record_id`;
 - two policies whose dates share a day;
-- an evidence window that does not contain the range R5 requires.
+- positions that `summary-contract@1` R9 refuses (R15).
 
-Proposed tests: `test_each_field_domain_is_checked`, `test_repeated_record_is_refused`, `test_revision_bytes_are_checked`, `test_processor_version_must_be_supported_and_consistent`, `test_overlapping_live_policies_are_refused`, `test_non_evidence_is_refused`.
+Proposed tests: `test_each_field_domain_is_checked`, `test_repeated_record_is_refused`, `test_revision_bytes_are_checked`, `test_processor_version_must_be_supported_and_consistent`, `test_overlapping_live_policies_are_refused`, `test_non_evidence_is_refused`, `test_refused_positions_are_input_invalid`.
 
 ### R5 — Evidence window
 
-A session that overlaps one of the day's sessions can be placed up to two dates away, because two offsets can be up to 36 hours apart. So the caller must supply more than the day itself (Decision 9).
-- `evidence_range(local_date, evidence)` looks at the records placed on `local_date` (R6). Let `a` be the earliest start local date of their placing revisions, or `local_date` when there are none or when `local_date` is earlier. It returns `(a − 2 days, local_date + 2 days)`, clamped to 0001-01-01 and 9999-12-31.
-- `derive_sleep_summary` requires `evidence_first_date ≤` that first date and `evidence_last_date ≥` that last date. The caller may pass a wider window.
-- So the caller reads any window containing the date, calls `evidence_range`, and reads again only if the result is wider.
+A session that overlaps one of the day's sessions can be placed up to two dates away, because two offsets can be up to 36 hours apart. So the caller must supply more than the day itself (Decision 9). The window is published through `evidence_window` and `WINDOW_DAYS`, named alike in all four derive units (reconciled across the four derive units at Gate A).
+- `evidence_window(*, local_date, evidence)` looks at the records placed on `local_date` (R6). Let `a` be the earliest start local date of their placing revisions, or `local_date` when there are none or when `local_date` is earlier. It returns `(a − WINDOW_DAYS, local_date + WINDOW_DAYS)`, clamped to 0001-01-01 and 9999-12-31. Its arguments are checked as R4 checks them.
+- Every record placed on `local_date` meets `local_date` itself. So the caller reads the evidence for `local_date`, calls `evidence_window` with that read, and, when the window is wider, reads the window. A second call with the wider read gives the same window.
+- The caller then passes every record the store's summary-evidence read returns for the window, and every live policy that meets it. It may pass a wider read. `derive_sleep_summary` cannot tell when a record is missing, so this is `refresh-summary-state`'s to get right (Residuals).
 
-Proposed tests: `test_evidence_range_covers_two_dates_around_the_days_sessions`, `test_evidence_range_is_clamped_at_the_calendar_edges`, `test_narrower_evidence_window_is_refused`.
+Proposed tests: `test_evidence_window_covers_two_dates_around_the_days_sessions`, `test_evidence_window_is_clamped_at_the_calendar_edges`, `test_evidence_window_is_stable_under_a_wider_read`.
 
 ### R6 — Wake-date attribution
 
@@ -173,25 +175,24 @@ Proposed tests: `test_session_belongs_to_its_end_local_date`, `test_session_cros
 
 - The **policy of a date** is the given policy whose inclusive dates contain it. At most one exists (R4).
 - A record placed on a date whose policy does not list its `(source_system_kind, origin)` is excluded. It has no entry and takes no part in R10 or R11 (`summary-contract@1` R5).
-- A policy that lists several origins is an explicit combination (ADR 0026). Their sessions are treated as one set under R10.
-- Without a policy for `local_date`, the day's **eligible sessions** (R8) from two or more origins are all `unresolved`, with `selection-unresolved` (Decision 6). From one origin, they may contribute.
+- A policy that lists several origins is an explicit combination (ADR 0026). Their sessions are treated as one set under R10. Unlike Heart Rate and Weight, Sleep keeps combination policies (Operator, 2026-11-28).
+- A record has a **usable current revision** when its latest selection is a projection, its latest outcome is a Canonical Revision, and its last Processing Job did not fail. Such a record placed on `local_date` is one of the day's **eligible sessions** (R8).
+- Without a policy for `local_date`, the day's eligible sessions from two or more origins are all `unresolved`, with `selection-unresolved` (Decision 6). From one origin, they may contribute. Only the origins of eligible sessions count (reconciled across the four derive units at Gate A): a quarantined, failed, Policy-Pending, Unmodeled, or in-conflict record from a second origin does not make the day's sessions unresolved.
 - The header names the policy of `local_date`, or `null`.
 
-Proposed tests: `test_single_origin_contributes_without_a_policy`, `test_several_origins_without_a_policy_are_unresolved`, `test_policy_excludes_unlisted_origins`, `test_policy_combination_admits_listed_origins`, `test_policy_is_chosen_by_the_wake_date`, `test_header_names_the_applied_policy`.
+Proposed tests: `test_single_origin_contributes_without_a_policy`, `test_several_origins_without_a_policy_are_unresolved`, `test_policy_excludes_unlisted_origins`, `test_policy_combination_admits_listed_origins`, `test_origin_count_ignores_records_without_a_usable_revision`, `test_policy_is_chosen_by_the_wake_date`, `test_header_names_the_applied_policy`.
 
 ### R8 — Standings from the evidence facts
 
-Each admitted record placed on `local_date` gets one standing, by the first rule that applies:
-1. `selection_kind` is `"conflict"`: `in-conflict`, with no outcome, processor version, or policy identity.
-2. `job_failed` is true: `failed`, with the processor version only, even if an earlier outcome exists (Decision 4).
-3. `outcome` is `None`: processing has not finished. The derivation raises `sleep-summary-evidence-pending` (Decision 3).
-4. The outcome is Unmodeled: the derivation raises `sleep-summary-evidence-unmodeled` (Decision 5).
-5. The outcome is Policy-Pending or Quarantine: `policy-pending` or `quarantined`, with the outcome's identity, version, and policy identity.
-6. The outcome is a Canonical Revision: the session is **eligible**. It is `unresolved` if R7, R10, or R11 says so, and otherwise `contributing`. Either way the entry carries the outcome's identity, version, and policy identity.
+Each admitted record placed on `local_date` gets exactly one standing, by the first rule that applies (reconciled across the four derive units at Gate A):
+1. Its latest selection is a Source Conflict: `in-conflict`, with no outcome identity, processor version, or policy identity.
+2. Its last Processing Job failed: `failed`, with the processor version only, even when an older outcome exists (Decision 4).
+3. Its latest outcome is a Quarantine: `quarantined`; a Policy-Pending: `policy-pending`; an Unmodeled: `unresolved` (Operator, 2026-11-28; Decision 5). Each carries the outcome's identity, processor version, and policy identity.
+4. Its latest outcome is a Canonical Revision: `contributing`, or `unresolved` by this unit's rules, with the revision's identity, processor version, and policy identity. Here the rules are R7, R10, and R11, and the session is **eligible**.
 
-Rule 3 also applies to a record placed on another date, and admitted by that date's policy, whose `last_revision` overlaps an eligible session of `local_date`, because its outcome could change R11.
+**Pending evidence** (reconciled across the four derive units at Gate A). A record whose latest selection is a projection, with no outcome and no failed job, is still being processed and gets no standing. The derivation raises `sleep-summary-evidence-pending`, whose contract outcome is `retryable`, and returns nothing: `refresh-summary-state` retries rather than treating it as a defect (Decision 3). For Sleep this applies to the admitted records placed on `local_date`, and also to a record placed on another date, and admitted by that date's policy, whose `last_revision` overlaps an eligible session of `local_date`, because its outcome could change R11.
 
-Proposed tests: `test_source_conflict_is_in_conflict`, `test_failed_job_is_failed_even_with_an_outcome`, `test_policy_pending_and_quarantine_keep_their_standing`, `test_unprocessed_selection_is_refused_as_pending`, `test_unmodeled_outcome_is_refused`, `test_entries_carry_the_outcome_facts`.
+Proposed tests: `test_source_conflict_is_in_conflict`, `test_failed_job_is_failed_even_with_an_outcome`, `test_policy_pending_and_quarantine_keep_their_standing`, `test_unsettled_record_is_evidence_pending`, `test_unmodeled_outcome_is_unresolved`, `test_entries_carry_the_outcome_facts`.
 
 ### R9 — Stage classes
 
@@ -224,7 +225,7 @@ Proposed tests: `test_overlap_across_wake_dates_is_unresolved_on_both_dates`, `t
 
 - "Has a value" means at least one session contributes. A contributing session always has a positive duration, because `interpret-sleep-session@1` quarantines empty sessions.
 - So, through `summary-contract@1` R4: no record placed on the date is `missing`; only contributing sessions is `measured`; contributing and other standings is `partial`; no contributing session takes the first of `failed`, `quarantined`, `policy-pending`, `unresolved` by its counts.
-- Reported conditions are exactly those R7, R10, and R11 found, each once. `source-conflict` and `inferred-attribution` are left to `summary-contract@1`.
+- Reported conditions are exactly those R7, R10, and R11 found, each once. An Unmodeled record is `unresolved` with no reported condition. `source-conflict` and `inferred-attribution` are left to `summary-contract@1`.
 - `positions` pass to `build_summary` unchanged. The summary decodes with `summary_contract.decode_summary` to an equal value.
 
 Proposed tests: `test_no_session_is_missing`, `test_only_contributors_is_measured`, `test_contributor_and_non_contributor_is_partial`, `test_no_contributor_takes_the_no_value_state`, `test_reported_conditions_are_exact`, `test_summary_decodes_with_summary_contract`, `test_positions_pass_through`.
@@ -255,10 +256,11 @@ Proposed tests: `test_large_day_is_derived`.
 ### R15 — Health-data-free failures and representations
 
 - Every failure is a `SleepSummaryFailure` whose `args` are exactly `(failure,)`, with no `__cause__` and no `__context__`. No frame of its traceback after the caller's own holds an input object, and its locals carry no marker.
-- A `SummaryContractFailure` from `build_summary` means this unit built something wrong. It becomes `sleep-summary-invariant-violated`, raised from a frame that holds no input (Decision 13).
+- **Upstream failures** (reconciled across the four derive units at Gate A; Decision 13). No `SummaryContractFailure` reaches the caller. The derivation checks the caller's positions as `summary-contract@1` R9 requires before it derives anything, for example by building the date's `missing` summary from them, and a refusal of them, like any other fault in the caller's input, is `sleep-summary-input-invalid`. A refusal raised by `summary_contract` after that check comes from values this unit built, so it is a defect in the unit and is `sleep-summary-invariant-violated`. Either is raised from a frame that holds no input, with no `__cause__` or `__context__`.
+- The suite provokes the second by replacing `summary_contract.build_summary` with a refusing stand-in for one call, so the unit calls it through its module.
 - The `repr` of every value type shows identities, kinds, and flags only: no bytes, instant, date, origin, or source-system kind.
 
-Proposed tests: `test_failures_carry_only_their_name`, `test_reprs_carry_no_times_values_or_origins`, `test_summary_contract_refusal_is_wrapped`.
+Proposed tests: `test_failures_carry_only_their_name`, `test_reprs_carry_no_times_values_or_origins`, `test_upstream_defect_is_invariant_violated`.
 
 ## Decisions for the Operator
 
@@ -285,16 +287,19 @@ Each item is a recommendation for the Operator to approve or change.
    - **Recommended:** `failed`. The Portal could not produce the current interpretation, so the older one is not used.
    - Alternative: use the older outcome. The day could read `measured` from a superseded interpretation.
 
-5. **An Unmodeled outcome stops the derivation.** A Sleep Session projection of a schema version the processor does not support becomes Unmodeled (`interpret-source-projection@1` R6). `summary-contract@1` has no standing for it.
-   - **Recommended:** raise `sleep-summary-evidence-unmodeled`, a refusal. The refresh fails visibly, the prior view stays with `refresh-failed`, and a new processor version fixes it.
+5. **An Unmodeled outcome.** A Sleep Session projection of a schema version the processor does not support becomes Unmodeled (`interpret-source-projection@1` R6). `summary-contract@1` has no standing for it.
+   - **Settled (Operator, 2026-11-28):** the record is `unresolved`, with the outcome's identity, processor version, and policy identity, and no reported condition, as in all four derive units. It is valid, but this derivation cannot use it until a newer processor reads it, and the day reads `partial` or has no value rather than failing to refresh. `sleep-summary-evidence-unmodeled` is withdrawn.
+   - The draft's recommendation, not adopted: raise `sleep-summary-evidence-unmodeled`, a refusal. The refresh would fail visibly, the prior view would stay with `refresh-failed`, and a new processor version would fix it.
    - Alternative: count it as `quarantined`. The day stays usable, but the manifest calls the record quarantined when it is not.
    - Alternative: add an `unmodeled` standing in a `summary-contract@2` before this unit freezes. That is the cleanest, but adds a version first.
    - Alternative: leave the record out. It silently disappears from the day.
+   - Consequences: `summary-contract@1` R5's wording for `unresolved` ("It has a revision, but ...") does not list this case. That is a residual for a later `summary-contract` version (Residuals).
 
 6. **Several origins without a policy make every session of the day unresolved.** ADR 0026: "multiple overlap-capable origins … leave the aggregate unresolved until the Operator selects one or explicitly permits a combination."
    - **Recommended:** without a policy for the date, if the day's eligible sessions come from two or more origins, all are `unresolved`, with `selection-unresolved`. Origins are counted among the day's eligible sessions only, not the type's whole history.
    - Alternative: only sessions that overlap a session from another origin are unresolved. A phone nap and a watch night would then both contribute without a policy. That is less cautious than ADR 0026 reads.
    - Consequence: a second sleep app makes days unresolved until the Operator sets a policy, as for Steps.
+   - Counting only the origins of eligible sessions, which have a usable current revision, is the rule all four derive units share (reconciled across the four derive units at Gate A). The Operator kept combination policies for Sleep on 2026-11-28, while Heart Rate and Weight accept only single-origin policies for now; a device-priority setting is planned (bead activity_tracker_portal-5vh).
 
 7. **Stage classes.** ADR 0041 talks of "same-class" and "differently classified" stages, and of known asleep, awake or out-of-bed, and unclassified durations.
    - **Recommended:** two classes. Asleep: sleeping, light, deep, REM (2, 4, 5, 6). Awake or out-of-bed: awake, out of bed, awake in bed (1, 3, 7). Unknown (0) has no class: its time is unclassified and never conflicts.
@@ -312,12 +317,13 @@ Each item is a recommendation for the Operator to approve or change.
    - **Recommended:** both are `unresolved`, with `unallocatable-interval` (R11). The caller reads the wider window of R5 so that both dates see the same pair.
    - Alternative: the overlapped time belongs to the earlier wake date only, and the later session contributes the rest. Nothing becomes unresolved, but this is an allocation rule ADR 0041 does not state, and a session's time is then split.
    - Alternative: ignore overlaps across dates. Each day is simpler, but a range can count the same time twice, which the scope-map row forbids.
-   - Consequences: `summary-contract@1` reserved `unallocatable-interval` with Steps in mind; this reuses the name for Sleep without changing its meaning. `refresh-summary-state` must refresh the wake dates of overlapping sessions when one changes (Residuals). The scope-map row says cross-session overlaps are unioned; under this choice that holds only on one wake date, so the row needs a small rewording (below).
+   - Consequences: `summary-contract@1` reserved `unallocatable-interval` with Steps in mind; this reuses the name for Sleep without changing its meaning. `refresh-summary-state` must refresh the wake dates of overlapping sessions when one changes (Residuals). The scope-map row says cross-session overlaps are unioned; under this choice that holds only on one wake date, so the row is reworded (applied on approval; Residuals).
 
 10. **The input mirrors the store's evidence read, in this unit's own types.**
     - **Recommended:** `SleepEvidence`, `SleepOutcome`, and `SelectionPolicy` repeat the fields of `operational-store@6`'s `SummaryEvidenceItem`, `ProcessingOutcome`, and `SourceSelectionPolicyRecord` that this unit needs, including the revision's exact bytes. This unit decodes the bytes itself, because it owns the Sleep body knowledge.
     - Alternative: take the store's own objects. That needs a Vouch dependency on `operational-store`, which the scope-map row does not list.
     - Alternative: `refresh-summary-state` decodes sessions and stages and hands in parsed values. Sleep body knowledge would then sit in the integration unit.
+   - The call shape is the one all four derive units share, and the window comes from `evidence_window` rather than from `evidence_first_date` and `evidence_last_date` arguments (reconciled across the four derive units at Gate A). The unit can no longer refuse a narrower window than it needs; the caller must read the window `evidence_window` returns (R5).
 
 11. **The body lists the contributing sessions and exact day totals, in nanoseconds, as decimal strings.**
     - **Recommended:** the R13 layout. `compose-sleep-range` needs known asleep, awake or out-of-bed, and unclassified durations, session counts, and overlap (scope map), and gets them exactly. A session list keeps each night inspectable and lets the Overview show the latest session. Durations are decimal strings, as `summary-contract@1` writes identities, because whole nanoseconds pass 2^53 at about 104 days and binary64 cannot hold every larger integer.
@@ -330,12 +336,14 @@ Each item is a recommendation for the Operator to approve or change.
     - Alternative: class totals only. Simpler, but light, deep, and REM are lost from the summary and must be read from revisions.
 
 13. **Four failures.**
-    - **Recommended:** `sleep-summary-input-invalid` for malformed input, a caller defect; `sleep-summary-evidence-pending`, retryable (Decision 3); `sleep-summary-evidence-unmodeled`, a refusal (Decision 5); and `sleep-summary-invariant-violated` when `build_summary` refuses what this unit built. Each carries only its name.
+    - **Settled (reconciled across the four derive units at Gate A):** the convention all four derive units share: `sleep-summary-input-invalid` for faults in the caller's input, including positions that `summary-contract@1` R9 refuses; `sleep-summary-processor-unsupported`, a refusal (Decision 14); `sleep-summary-evidence-pending`, retryable (Decision 3); and `sleep-summary-invariant-violated` when `build_summary` refuses values this unit built. Each carries only its name and is raised from a frame that holds no input (R15).
+    - The draft's recommendation, replaced: `sleep-summary-input-invalid` for malformed input including an unsupported processor; `sleep-summary-evidence-pending`; `sleep-summary-evidence-unmodeled`, which the Operator withdrew (Decision 5); and `sleep-summary-invariant-violated` for any `build_summary` refusal.
     - Alternative: let `SummaryContractFailure` pass through. Its traceback would run through this unit's frames, which hold the input.
     - Alternative: one failure name. `refresh-summary-state` could not tell a retry from a defect.
 
 14. **Only `interpret-sleep-session@1` is supported.**
-    - **Recommended:** any other processor version is `sleep-summary-input-invalid`. A new Sleep processor needs a new version of this unit, which governs how its body is read.
+    - **Settled (reconciled across the four derive units at Gate A):** any other processor version is `sleep-summary-processor-unsupported`, a refusal, as in all four derive units. A new Sleep processor needs a new version of this unit, which governs how its body is read.
+    - The draft's recommendation, replaced: the same rule, refused as `sleep-summary-input-invalid`. A processor upgrade would then look like a caller defect.
     - Alternative: accept any processor version whose body version is 1. A changed processor could then pass silently.
 
 ## Ground rules
@@ -352,17 +360,17 @@ Each item is a recommendation for the Operator to approve or change.
 ## Freeze prerequisites
 
 After Gate A, the executable pack adds:
-- the suite `tests/acceptance/test_derive_sleep_summary_1.py`: 67 tests, one per proposed name in R1–R15, grouped by requirement;
+- the suite `tests/acceptance/test_derive_sleep_summary_1.py`: 69 tests, one per proposed name in R1–R15, grouped by requirement;
 - the runner `tests/acceptance/run_derive_sleep_summary_1.sh`, which runs only this suite;
 - no fixture files;
 - the Interface stub `src/activity_tracker_portal/derive_sleep_summary.py`:
   - the real constants;
   - the real frozen dataclasses `SleepOutcome`, `SleepEvidence`, and `SelectionPolicy`, with the R15 representations, and the real `SleepSummaryFailure`;
-  - `evidence_range` and `derive_sleep_summary`, each raising `NotImplementedError("derive-sleep-summary@1")`.
+  - `evidence_window` and `derive_sleep_summary`, each raising `NotImplementedError("derive-sleep-summary@1")`.
 
 **RED, against the stub.**
 - 7 tests pass, because they read only the contract, the effects declaration, the scope map, and the constants, or build the dataclasses directly: the three R1 tests, the two R3 tests, `test_values_are_frozen`, and `test_reprs_carry_no_times_values_or_origins`.
-- The other 60 fail. Every failure is the stub's `NotImplementedError`.
+- The other 62 fail. Every failure is the stub's `NotImplementedError`, including `test_upstream_defect_is_invariant_violated`, because the stub never reaches `build_summary`.
 - `tests/unit`, `tests/governance`, and the bound runners of `summary-contract@1` and `interpret-sleep-session@1` still pass.
 
 **Purity and failure tests.** As in `summary-contract@1` and `duplicate-observation-contract@1`: a subprocess with audit hooks and wrapped `stat` calls; file-system activity allowed only while the import system is importing; clock guards that record each read; no environment read through `os.environ` or `os.environb`, no log record, and no stderr write. Failures are checked in a normal call and while the caller handles another exception, and the traceback walker of `duplicate-observation-contract@1` checks every frame after the caller's.
@@ -378,13 +386,12 @@ Not mechanically provable here; the approver confirms these in implementation re
 - no failure's traceback keeps input inside an object the walker cannot open, such as an itertools iterator.
 
 Left to other units:
-- reading the evidence for R5's window, converting store values into this unit's types, and passing delivery positions and the policy horizon's live policies: `refresh-summary-state`;
+- reading the evidence for the window `evidence_window` returns, passing every record and policy in it, converting store values into this unit's types, and passing delivery positions and the policy horizon's live policies: `refresh-summary-state`. This unit cannot tell when a record is missing (R5);
 - which wake dates a changed record affects. Under Decision 9, a change to one session affects its own wake date and the wake dates of every session it overlaps, which may lie several dates away for a long session: `refresh-summary-state`;
-- retrying after `sleep-summary-evidence-pending`, and showing `refresh-failed` after `sleep-summary-evidence-unmodeled`: `refresh-summary-state`;
+- retrying after `sleep-summary-evidence-pending`: `refresh-summary-state`;
+- an `unresolved` standing in `summary-contract@1` R5's wording that covers an Unmodeled outcome: a later `summary-contract` version (Decision 5);
 - whether a Source Conflict keeps the prior published summary: `refresh-summary-state` (`summary-contract@1` Decision 5);
 - range sums, counts, and overlap counts: `compose-sleep-range`;
 - showing session times in local time: presentation, from the revisions, since the body keeps exact instant text only;
 - Amendment exclusions: `record-amendment` and `operational-store@9`. Until then no exclusion exists, and this unit does not change when they arrive, because the caller passes only admitted evidence;
-- after approval, documentation changes outside this unit:
-  - the scope-map row: "same-class internal and cross-session overlaps unioned" becomes "same-class internal and same-wake-date cross-session overlaps unioned; overlaps across wake dates unresolved" (Decision 9);
-  - if Decision 5's `summary-contract@2` alternative is chosen, that version comes first.
+- nothing further for the scope map: after approval on 2026-11-28 the row's outputs read "same-class internal and same-wake-date cross-session overlaps unioned; overlaps across wake dates unresolved" in place of "same-class internal and cross-session overlaps unioned" (Decision 9).

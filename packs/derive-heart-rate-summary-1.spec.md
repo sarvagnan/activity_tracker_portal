@@ -1,6 +1,6 @@
 # Draft acceptance pack — `derive-heart-rate-summary@1`
 
-**Status:** Draft for the Operator's Gate A review. Freeze and later lifecycle state are recorded by Vouch (`python3 vouch.lock status --root .vouch`), not in this file.
+**Status:** Draft approved by the Operator on 2026-11-28, including the decisions below as recommended except where noted; the executable pack adds the refinements its tests pin down. Freeze and later lifecycle state are recorded by Vouch (`python3 vouch.lock status --root .vouch`), not in this file.
 
 **Acceptance owner:** Operator, who approves the draft semantics. **Pack drafter:** Claude. **Implementer after freeze:** GPT 6.1 Sol through a T3 delegated task. **Approver for freeze, implementation review, merge, and publication:** GPT 6 Astra through a T3 delegated task, as a separate agent from the drafter and implementer.
 
@@ -11,7 +11,7 @@ This unit carries the `derive-heart-rate-summary` Governed Scope contract, versi
 `interpret-heart-rate@1` turns each Heart Rate series into a Canonical Revision that keeps every sample: its exact instant, its beats per minute, and its local date where the series' endpoints agree on one. This unit turns those revisions into one daily Health Summary per local date.
 
 For one local date it:
-- applies the Source Selection Policy, or the single-origin rule when no policy applies (ADR 0026);
+- applies the Source Selection Policy, which for now must name a single origin, or the single-origin rule when no policy applies (ADR 0026);
 - passes the eligible samples to `duplicate-observation-contract@1`, so exact duplicates count once and equal-time different values count not at all (ADR 0041);
 - places each sample on its local date, and decides what happens to samples that have no single date;
 - gives every record it attributes to the date one `summary-contract@1` standing, and reports the evidence conditions;
@@ -32,7 +32,7 @@ It is a pure calculation (ADR 0043). `refresh-summary-state` reads the store, ca
 
 ## Interface
 
-The module `activity_tracker_portal.derive_heart_rate_summary` provides frozen dataclasses, one function, one exception, and constants. It reads no clock, store, file, or network. It imports `summary_contract`, `duplicate_observation_contract`, and `interpret_heart_rate`'s `BPM_MIN` and `BPM_MAX`. It does not import `operational_store` directly; `summary_contract` already imports it through `set_source_selection_policy` (`summary-contract@1` Decision 16).
+The module `activity_tracker_portal.derive_heart_rate_summary` provides frozen dataclasses, two functions, one exception, and constants. It reads no clock, store, file, or network. It imports `summary_contract`, `duplicate_observation_contract`, and `interpret_heart_rate`'s `BPM_MIN` and `BPM_MAX`. It does not import `operational_store` directly; `summary_contract` already imports it through `set_source_selection_policy` (`summary-contract@1` Decision 16).
 
 **Constants.**
 - `DERIVATION_VERSION = "derive-heart-rate-summary@1"`.
@@ -41,7 +41,7 @@ The module `activity_tracker_portal.derive_heart_rate_summary` provides frozen d
 - `WINDOW_DAYS = 2`: the evidence window reaches this many dates either side of the summary's date (Decision 10).
 - `OUTCOME_KINDS = ("revision", "policy-pending", "quarantine", "unmodeled")`: the store's outcome kinds.
 - `SELECTION_KINDS = ("projection", "conflict")`.
-- `FAILURES = ("heart-rate-summary-input-invalid", "heart-rate-summary-processor-unsupported")`.
+- `FAILURES = ("heart-rate-summary-input-invalid", "heart-rate-summary-processor-unsupported", "heart-rate-summary-evidence-pending", "heart-rate-summary-invariant-violated")`.
 
 **Values.**
 - `Outcome(outcome_id, kind, processor_version, policy_identity, first_date, last_date, body_bytes)`: one processing outcome.
@@ -55,23 +55,24 @@ The module `activity_tracker_portal.derive_heart_rate_summary` provides frozen d
 
 These mirror the store field for field. `refresh-summary-state` builds them from `SummaryEvidenceItem`, `ProcessingOutcome` (with its `StoredRevision`'s `start_local_date`, `end_local_date`, and `body_bytes`), and `SourceSelectionPolicyRecord` (Decision 1).
 
-**Operation.**
+**Operations.** All four derive units share this call shape (reconciled across the four derive units at Gate A).
 - `derive_heart_rate_summary(*, local_date, processor_version, evidence, policies, positions) -> summary_contract.HealthSummary`.
   - `local_date` is a `date`, not a `datetime`.
   - `processor_version` is the Processor Generation's version for `heart-rate`.
   - `evidence` is any iterable of `RecordEvidence`: every record the store places in the window (Decision 10).
   - `policies` is any iterable of `SelectionPolicy`: every policy live at the target's horizon that meets the window.
   - `positions` is any iterable of `summary_contract.DeliveryPosition`, passed to `build_summary` unchanged.
+- `evidence_window(*, local_date, evidence) -> tuple[date, date]`: the inclusive first and last local dates whose evidence and policies the caller must pass for `local_date`. For Heart Rate it is the window of the Terms, D − `WINDOW_DAYS` to D + `WINDOW_DAYS`, clipped to years 1 to 9999. Its arguments are checked as R4 checks them; the evidence does not change the result.
 - `HeartRateSummaryFailure(failure)`: its `args` are exactly `(failure,)`. It keeps its name as `failure`, as `SummaryContractFailure` does.
 
-`derive_heart_rate_summary` calls `summary_contract.build_summary` with `measure=MEASURE`, `record_type=RECORD_TYPE`, `local_date`, `derivation_version=DERIVATION_VERSION`, `processor_version`, `source_selection_policy` (the identity of the policy that applies to the date, or `None`), the evidence entries and reported conditions of R9 to R12, `positions`, and the body of R11 or `None`.
+`derive_heart_rate_summary` builds its result with one call to `summary_contract.build_summary`, with `measure=MEASURE`, `record_type=RECORD_TYPE`, `local_date`, `derivation_version=DERIVATION_VERSION`, `processor_version`, `source_selection_policy` (the identity of the policy that applies to the date, or `None`), the evidence entries and reported conditions of R9 to R12, `positions`, and the body of R11 or `None`.
 
 ## Terms
 
 For a summary on date **D**:
 - **Window**: the dates from D − 2 to D + 2, clipped to years 1 to 9999.
 - **Span** of a record: the dates from `first_date` to `last_date` of its outcome when that is a `revision`, and otherwise of its `last_revision`. A record is **placed** on each date of its span.
-- **Usable revision record**: a record whose selection is a `projection`, whose outcome is a `revision`, and whose job did not fail. Only these records have samples this unit reads.
+- A record has a **usable current revision** when its latest selection is a projection, its latest outcome is a Canonical Revision, and its last Processing Job did not fail. Such a record is a **usable revision record**. Only these records have samples this unit reads.
 - A sample's **date** is the `local_date` in its revision body. A sample without one is **undated** (`interpret-heart-rate@1` R4).
 - A **resolution** is one contribution or one unresolved tie returned by `resolve`. It is **placed on E** when every member has a date and all are E. Otherwise it is **unplaced**, and its **candidate dates** are its dated members' dates plus every date in the span of each undated member's record.
 
@@ -79,7 +80,7 @@ For a summary on date **D**:
 
 ### R1 — Governed Scope contract
 
-The contract has the shared shape, kind `leaf`, and version 1. It depends on `summary-contract`, `duplicate-observation-contract`, and `interpret-heart-rate`, each at version 1, and nothing else. Its named failures are `heart-rate-summary-input-invalid`, an invariant refusal, and `heart-rate-summary-processor-unsupported`, a refusal. It has no observable effects, and its effects declaration is empty. It does not contradict the scope-map row.
+The contract has the shared shape, kind `leaf`, and version 1. It depends on `summary-contract`, `duplicate-observation-contract`, and `interpret-heart-rate`, each at version 1, and nothing else. Its named failures are `heart-rate-summary-input-invalid`, an invariant refusal for faults in the caller's input; `heart-rate-summary-processor-unsupported`, a refusal; `heart-rate-summary-evidence-pending`, retryable; and `heart-rate-summary-invariant-violated`, an invariant refusal for a defect in this unit. Its inputs are named, in call order, `local_date`, `processor_version`, `heart_rate_evidence`, `source_selection_policies`, and `watermark_positions`, as in the other three derive units. It has no observable effects, and its effects declaration is empty. It does not contradict the scope-map row.
 
 Proposed tests: `test_contract_shape_and_dependencies`, `test_effects_declaration_is_empty`, `test_scope_map_row_does_not_contradict_contract`.
 
@@ -97,7 +98,7 @@ The constants hold exactly the values in the Interface, in that order. `MEASURE`
 
 Proposed tests: `test_constants_are_exact`.
 
-### R4 — Input validation
+### R4 — Input validation, pending evidence, and the evidence window
 
 `heart-rate-summary-processor-unsupported` when `processor_version` is not in `PROCESSOR_VERSIONS` (Decision 12).
 
@@ -105,14 +106,17 @@ Each of these is `heart-rate-summary-input-invalid`, and nothing is returned:
 - a field outside its Interface domain, including a `bool` where an `int` is required, and an element that is not of its dataclass;
 - an `Outcome` whose dates and body are not present exactly for a `revision`, a `first_date` after its `last_date`, or a `last_revision` that is not a `revision`;
 - a `conflict` selection with an outcome, or a failed job (selection kind `conflict` has neither);
-- a record whose latest selection is a `projection` with no outcome and no failed job: its processing has not settled (Decision 4);
 - an outcome or last revision whose `processor_version` differs from the argument;
 - two items with the same `record_id`;
 - a record whose span, or a policy whose dates, do not meet the window;
 - two policies that share a date, or a policy with no origins, a repeated origin, or a first date after its last;
-- positions that `build_summary` refuses (`summary-contract@1` R9).
+- positions that `summary-contract@1` R9 refuses (R14).
 
-Proposed tests: `test_each_field_domain_is_checked`, `test_outcome_shape_must_match_its_kind`, `test_conflict_selection_has_no_outcome`, `test_unsettled_record_is_refused`, `test_mixed_processor_versions_are_refused`, `test_unsupported_processor_is_refused`, `test_repeated_record_is_refused`, `test_records_and_policies_outside_the_window_are_refused`, `test_overlapping_or_malformed_policies_are_refused`, `test_invalid_positions_are_refused`.
+**Pending evidence** (reconciled across the four derive units at Gate A). A record whose latest selection is a projection, with no outcome and no failed job, is still being processed and gets no standing. The derivation raises `heart-rate-summary-evidence-pending`, whose contract outcome is `retryable`, and returns nothing: `refresh-summary-state` retries rather than treating it as a defect (Decision 4). For Heart Rate this applies to every record placed in the window, since any of them can change D's resolution.
+
+**Evidence window** (reconciled across the four derive units at Gate A). `evidence_window(*, local_date, evidence)` returns the window of the Terms. The caller reads that window, then passes every record the store's summary-evidence read returns for it and every live policy that meets it (Decision 10). This unit refuses records and policies that do not meet the window, but cannot tell when one is missing.
+
+Proposed tests: `test_each_field_domain_is_checked`, `test_outcome_shape_must_match_its_kind`, `test_conflict_selection_has_no_outcome`, `test_unsettled_record_is_evidence_pending`, `test_mixed_processor_versions_are_refused`, `test_unsupported_processor_is_refused`, `test_repeated_record_is_refused`, `test_records_and_policies_outside_the_window_are_refused`, `test_overlapping_or_malformed_policies_are_refused`, `test_refused_positions_are_input_invalid`, `test_evidence_window_is_exact`.
 
 ### R5 — Reading the Heart Rate body
 
@@ -130,33 +134,31 @@ Proposed tests: `test_body_is_read_exactly`, `test_instant_text_becomes_exact_na
 ### R6 — Source selection, date by date
 
 For each date E of the window, the records **admitted** on E are:
-- when a policy covers E: the records placed on E whose `(source_system_kind, origin)` the policy lists;
-- when no policy covers E and every record placed on E has the same origin: all of them (ADR 0026, single available origin);
-- when no policy covers E and records placed on E have two or more origins: none. E is **selection-unresolved** (Decision 5).
+- when a policy that lists one origin covers E: the records placed on E whose `(source_system_kind, origin)` it lists;
+- when a policy that lists two or more origins covers E: none. E is **selection-unresolved**, as if several origins had no policy. This unit accepts only single-origin policies for now (Operator, 2026-11-28; Decision 14);
+- when no policy covers E and the usable revision records placed on E all have one origin, or there are none: every record placed on E (ADR 0026, single available origin);
+- when no policy covers E and the usable revision records placed on E have two or more origins: none. E is **selection-unresolved** (Decision 5).
+
+Only the origins of usable revision records placed on E count as available (reconciled across the four derive units at Gate A). A quarantined, failed, Policy-Pending, Unmodeled, or in-conflict record from a second origin does not make E selection-unresolved.
 
 On the summary's date D:
-- a record placed on D but not admitted by D's policy is excluded. It has no manifest entry and none of its samples count on D (`summary-contract@1` R5);
-- when D is selection-unresolved, every usable revision record placed on D is `unresolved`, with `selection-unresolved`;
-- the header names D's policy identity, or `null` when none covers D.
+- a record placed on D whose origin D's policy does not list is excluded. It has no manifest entry and none of its samples count on D (`summary-contract@1` R5). This holds for a combining policy too;
+- when D is selection-unresolved, every usable revision record placed on D and not excluded is `unresolved`, with `selection-unresolved`;
+- the header names D's policy identity, or `null` when none covers D. A combining policy is still named, because it applies to D.
 
-Proposed tests: `test_policy_admits_only_its_origins`, `test_excluded_records_have_no_entry`, `test_single_origin_contributes_without_a_policy`, `test_two_origins_without_a_policy_are_selection_unresolved`, `test_every_placed_record_counts_as_an_available_origin`, `test_neighbouring_dates_use_their_own_selection`.
+Proposed tests: `test_policy_admits_only_its_origins`, `test_excluded_records_have_no_entry`, `test_single_origin_contributes_without_a_policy`, `test_two_origins_without_a_policy_are_selection_unresolved`, `test_combining_policy_is_selection_unresolved`, `test_origin_count_ignores_records_without_a_usable_revision`, `test_neighbouring_dates_use_their_own_selection`.
 
 ### R7 — Standings from processing facts
 
-Every record placed on D and not excluded is attributed to D with one standing, in this order:
+Every record placed on D and not excluded is attributed to D, subject to R9 for usable revision records. Each attributed record gets exactly one standing, by the first rule that applies (reconciled across the four derive units at Gate A):
+1. Its latest selection is a Source Conflict: `in-conflict`, with no outcome identity, processor version, or policy identity.
+2. Its last Processing Job failed: `failed`, with the processor version only, even when an older outcome exists (Decision 6).
+3. Its latest outcome is a Quarantine: `quarantined`; a Policy-Pending: `policy-pending`; an Unmodeled: `unresolved` (Operator, 2026-11-28; Decision 7). Each carries the outcome's identity, processor version, and policy identity.
+4. Its latest outcome is a Canonical Revision: `contributing`, or `unresolved` by this unit's rules, with the revision's identity, processor version, and policy identity. Here the rules are R6, R8, and R9.
 
-| Fact | Standing | Entry fields |
-|---|---|---|
-| selection kind `conflict` | `in-conflict` | no outcome, version, or policy identity |
-| `job_failed` is true, whatever the outcome (Decision 6) | `failed` | the processor version only |
-| outcome `policy-pending` | `policy-pending` | the outcome's identity, version, and policy identity |
-| outcome `quarantine` | `quarantined` | as above |
-| outcome `unmodeled` | `quarantined` (Decision 7) | as above |
-| outcome `revision` | R6, R8, and R9 decide | as above |
+A record with no outcome and no failed job gets no standing; R4 makes the derivation retryable instead. `selection_id` is the record's latest selection. A record that is not a usable revision record is placed by its `last_revision`'s span (`summary-contract@1` Decision 6).
 
-`selection_id` is the record's latest selection. A record that is not a usable revision record is placed by its `last_revision`'s span (`summary-contract@1` Decision 6).
-
-Proposed tests: `test_standing_follows_processing_facts`, `test_failed_job_overrides_an_earlier_outcome`, `test_unmodeled_outcome_is_quarantined`, `test_other_records_are_placed_by_their_last_revision`.
+Proposed tests: `test_standing_follows_processing_facts`, `test_failed_job_overrides_an_earlier_outcome`, `test_unmodeled_outcome_is_unresolved`, `test_other_records_are_placed_by_their_last_revision`.
 
 ### R8 — Resolving and placing samples
 
@@ -206,7 +208,7 @@ Proposed tests: `test_body_layout_is_exact`, `test_body_numbers_are_exact_intege
 
 - `derive_heart_rate_summary` returns exactly what `summary_contract.build_summary` returns for the facts of R6 to R11. `decode_summary` of its bytes gives an equal summary.
 - The primary state, coverage, and computed conditions are `summary-contract@1`'s, from these standings and whether a value exists.
-- Reported conditions: `selection-unresolved`, `equal-time-conflict`, and `unallocatable-interval` exactly when a record is `unresolved` for that reason; `duplicate-grouped` exactly when a counted group has members from two or more records contributing on D. A group inside one record shows only in the body (`duplicate-observation-contract@1` Decision 4).
+- Reported conditions: `selection-unresolved`, `equal-time-conflict`, and `unallocatable-interval` exactly when a record is `unresolved` for that reason. An Unmodeled record is `unresolved` with no reported condition; `duplicate-grouped` exactly when a counted group has members from two or more records contributing on D. A group inside one record shows only in the body (`duplicate-observation-contract@1` Decision 4).
 - Every contributing record's span includes D, so `operational-store@6` R62 accepts its outcome as a contributor.
 
 Proposed tests: `test_summary_is_built_through_summary_contract`, `test_primary_state_follows_summary_contract`, `test_conditions_are_reported_exactly_with_their_evidence`, `test_duplicate_grouped_needs_two_contributing_records`, `test_header_names_the_applicable_policy`, `test_contributors_span_the_date`, `test_result_matches_reference_model_on_generated_windows`.
@@ -219,10 +221,12 @@ Proposed tests: `test_large_window_is_derived`.
 
 ### R14 — Health-data-free failures and representations
 
-- Every failure is a `HeartRateSummaryFailure` whose `args` are exactly `(failure,)`, with no `__cause__` or `__context__`, and whose traceback carries no input value. A refusal from `summary_contract` or `duplicate_observation_contract` during a call becomes `heart-rate-summary-input-invalid` (Decision 13).
+- Every failure is a `HeartRateSummaryFailure` whose `args` are exactly `(failure,)`, with no `__cause__` or `__context__`, and whose traceback carries no input value.
+- **Upstream failures** (reconciled across the four derive units at Gate A; Decision 13). No `SummaryContractFailure` or `DuplicateObservationFailure` reaches the caller. The derivation checks the caller's positions as `summary-contract@1` R9 requires before it derives anything, for example by building the date's `missing` summary from them, and a refusal of them, like any other fault in the caller's input, is `heart-rate-summary-input-invalid`. A refusal raised by `summary_contract` or `duplicate_observation_contract` after that check comes from values this unit built, so it is a defect in the unit and is `heart-rate-summary-invariant-violated`. Either is raised from a frame that holds no input, with no `__cause__` or `__context__`.
+- The suite provokes the second by replacing `summary_contract.build_summary`, and separately `duplicate_observation_contract.resolve`, with a refusing stand-in for one call, so the unit calls them through their modules.
 - The `repr` of every value shows identities, kinds, flags, versions, policy identities, and dates only: no body bytes, origin, or kind of source system.
 
-Proposed tests: `test_failures_carry_only_their_name`, `test_reprs_carry_no_bodies_or_origins`.
+Proposed tests: `test_failures_carry_only_their_name`, `test_upstream_defect_is_invariant_violated`, `test_reprs_carry_no_bodies_or_origins`.
 
 ## Decisions for the Operator
 
@@ -231,12 +235,14 @@ Proposed tests: `test_failures_carry_only_their_name`, `test_reprs_carry_no_bodi
    - Alternative: the store's own dataclasses. That ties this unit to `operational-store@6`'s Interface, which it has no Vouch dependency on.
    - Alternative: `refresh-summary-state` parses the bodies and passes samples. Then a generic unit must know the Heart Rate body, which belongs to this unit's dependency `interpret-heart-rate@1`.
    - Consequences: the recommendation keeps the store out of this unit and leaves `refresh-summary-state` a mechanical copy. A copying mistake there is tested in its own pack, not here.
+   - The call shape, the `evidence_window` helper, and the contract's input names are the same in all four derive units (reconciled across the four derive units at Gate A).
 
 2. **A Heart Rate record with one sample in an unresolved tie (`duplicate-observation-contract@1` Decision 7).**
    - **Recommended:** the whole record is `unresolved` on that date, with `equal-time-conflict`, and none of its samples count there. The day reads `partial` if other records contribute, or `unresolved` if none do.
    - Alternative: the record stays `contributing`; only the tied samples are left out, the body counts the ties, and no condition is reported. The day can read `measured` while a disagreement sits inside it, and ranges, which read only headers, never see it.
    - Alternative: ask for a `summary-contract@2` with a per-sample count of tied observations first. That is exact but delays this unit behind a new version of a shared contract.
-   - Consequences: under the recommendation, one tied sample withholds a whole series on that date, perhaps a day's worth. Ties only arise when two readings share an exact instant with different values: in practice, two combined origins that report the same moment differently. Selecting one origin removes them. The record still contributes on dates where it has no tie.
+   - Consequences: under the recommendation, one tied sample withholds a whole series on that date, perhaps a day's worth. The record still contributes on dates where it has no tie.
+   - The Operator kept this recommendation on 2026-11-28. Because this unit now accepts only single-origin policies (Decision 14), no two origins are admitted on one date, so ties on a single date come only from one origin writing two values at one instant. Two origins can still meet in a tie across dates, when neighbouring dates select different single origins and an instant falls on both; Decision 8 governs that case.
 
 3. **Samples without a local date.** `interpret-heart-rate@1` R4 leaves a sample undated when the series' two endpoint offsets put it on different dates, for example near midnight across a daylight-saving change or travel. It says Phase 5 treats that sample's day as unattributable.
    - **Recommended:** the undated sample counts on no date, and its record is `unresolved`, with `unallocatable-interval`, on every date of its span. Its dated samples are withheld on those dates too.
@@ -246,16 +252,17 @@ Proposed tests: `test_failures_carry_only_their_name`, `test_reprs_carry_no_bodi
    - Consequences: under the recommendation, a series that crosses midnight while its offset changes makes every date it spans `partial` or `unresolved`. This happens around a daylight-saving change or a time-zone change, a few times a year.
 
 4. **A record whose latest selection has not finished processing.** The store's read can return a record whose latest projection has no outcome and no failed job yet. `summary-contract@1` has no standing for "still processing".
-   - **Recommended:** `derive_heart_rate_summary` refuses it as `heart-rate-summary-input-invalid`. `refresh-summary-state` must not derive a date until every record placed in its window has settled. The new outcome is itself an evidence change that requests the refresh again.
+   - **Settled (reconciled across the four derive units at Gate A):** raise `heart-rate-summary-evidence-pending`, whose contract outcome is `retryable`, for any such record in the window. `refresh-summary-state` retries the refresh rather than treating it as a defect. The new outcome is itself an evidence change that requests the refresh again. All four derive units name this failure `<prefix>-evidence-pending`.
+   - The draft's recommendation, replaced by the settled name and outcome: refuse it as `heart-rate-summary-input-invalid`, so that `refresh-summary-state` must not derive a date until every record placed in its window has settled.
    - Alternative: use the record's last revision as if current. A replaced or retracted reading could then still count.
    - Alternative: leave the record out until it settles. The summary would read complete while evidence is still being processed.
-   - Consequences: the recommendation puts a requirement on `refresh-summary-state`'s pack. The watermark already stops before unsettled batches (`operational-store@6` R66), so a summary never claims more than was processed.
+   - Consequences: the watermark already stops before unsettled batches (`operational-store@6` R66), so a summary never claims more than was processed.
 
 5. **Which origins count as available when no policy covers a date.**
-   - **Recommended:** the origins of every record placed on that date, whatever its standing. With two or more, every usable revision record placed there is `unresolved`, with `selection-unresolved`, and the date has no value until the Operator chooses (ADR 0026).
-   - Alternative: only origins with a usable revision. A day could read `partial` while a second origin's record waits for a timezone policy, then flip to `unresolved` once it is processed.
+   - **Settled (reconciled across the four derive units at Gate A):** only the origins of usable revision records placed on that date. With two or more, every usable revision record placed there is `unresolved`, with `selection-unresolved`, and the date has no value until the Operator chooses (ADR 0026). All four derive units count origins this way.
+   - The draft's recommendation, replaced: the origins of every record placed on that date, whatever its standing, so that the question does not change when processing of a second origin finishes.
    - Alternative: only origins with a sample dated that day. A series that only touches the date from outside would not raise the question.
-   - Consequences: the recommendation raises the selection question as soon as a second origin appears on a date, and the answer does not change when processing of that origin finishes.
+   - Consequences: a day can read `partial` while a second origin's record waits for a timezone policy, then become `unresolved` once that record is processed. A second origin with one broken record does not block the day.
 
 6. **A record whose last Processing Job failed while an earlier outcome exists.** For example, reprocessing after a new Fallback Timezone Policy failed.
    - **Recommended:** the record is `failed`, and its earlier outcome is not used. A failure means the current interpretation is unknown; `summary-contract@1` Decision 4 puts failure first for that reason.
@@ -263,11 +270,12 @@ Proposed tests: `test_failures_carry_only_their_name`, `test_reprs_carry_no_bodi
    - Consequences: under the recommendation, a failed reprocessing makes the day `partial` or `failed` until the job is retried successfully.
 
 7. **A record whose latest outcome is Unmodeled.** `summary-contract@1` has no standing for it. It happens when a newer Sender writes a Heart Rate schema version that `interpret-heart-rate@1` does not support.
-   - **Recommended:** `quarantined`: the source data exists but cannot be used under this processor version. The manifest keeps the outcome identity, so inspection shows it is Unmodeled.
+   - **Settled (Operator, 2026-11-28):** `unresolved`, with the outcome's identity, processor version, and policy identity, and no reported condition, as in all four derive units. The record is valid, but this derivation cannot use it until a newer processor reads it.
+   - The draft's recommendation, not adopted: `quarantined`, with the manifest keeping the outcome identity. It labels the record with a word CONTEXT.md keeps apart from Unmodeled ("_Avoid_: Unsupported record, quarantined record").
    - Alternative: refuse the whole date with a named failure until a newer processor exists. Every date that record touches stops refreshing.
    - Alternative: ask for a `summary-contract@2` with an `unmodeled` standing first.
    - Alternative: leave the record out. The day could read `measured` while evidence is unread.
-   - Consequences: under the recommendation the day is honest about unusable evidence but labels it with a word CONTEXT.md keeps apart from Unmodeled ("_Avoid_: Unsupported record, quarantined record"). A later `summary-contract` version can add the exact standing.
+   - Consequences: `summary-contract@1` R5's wording for `unresolved` ("It has a revision, but ...") does not list this case. That is a residual for a later `summary-contract` version (Residuals).
 
 8. **Duplicate Groups and ties whose members fall on different dates.** Two origins with different offsets can put one instant on two local dates.
    - **Recommended:** such a resolution belongs to no date. Each record with a member in it is `unresolved`, with `unallocatable-interval`, on the candidate dates within its span, and also with `equal-time-conflict` for a tie.
@@ -285,6 +293,7 @@ Proposed tests: `test_failures_carry_only_their_name`, `test_reprs_carry_no_bodi
     - Alternative: one date either side. That covers real zones in nearly every case but not every offset the SDK accepts.
     - Alternative: only D. Per-date calls cannot see a duplicate across midnight, which `duplicate-observation-contract@1` Decision 10 rules out.
     - Consequences: each sample is read for five summaries. R13 bounds the cost.
+    - The window is published through `WINDOW_DAYS` and `evidence_window`, named alike in all four derive units (reconciled across the four derive units at Gate A).
 
 11. **What the body holds.**
     - **Recommended:** exact integers only: sample count, sum, minimum, maximum, and the Duplicate Group counts. The mean is the sum divided by the count, computed when shown. No sample list and no group membership.
@@ -297,20 +306,28 @@ Proposed tests: `test_failures_carry_only_their_name`, `test_reprs_carry_no_bodi
     - Alternative: accept any version whose body parses as version 1. A changed meaning behind the same layout would go unnoticed.
 
 13. **Failures.**
-    - **Recommended:** two names: `heart-rate-summary-processor-unsupported` for an unsupported processor, and `heart-rate-summary-input-invalid` for any malformed input, including a refusal from `build_summary` or `resolve` during the call. Each carries only its name.
+    - **Settled (reconciled across the four derive units at Gate A):** four names, the convention all four derive units share: `heart-rate-summary-input-invalid` for faults in the caller's input, including positions that `summary-contract@1` R9 refuses; `heart-rate-summary-processor-unsupported` for an unsupported processor; `heart-rate-summary-evidence-pending`, retryable (Decision 4); and `heart-rate-summary-invariant-violated` when `build_summary` or `resolve` refuses values this unit built. Each carries only its name and is raised from a frame that holds no input (R14).
+    - The draft's recommendation, replaced: two names, with `heart-rate-summary-input-invalid` covering any refusal from `build_summary` or `resolve` during the call and records still being processed.
     - Alternative: let `SummaryContractFailure` and `DuplicateObservationFailure` pass through. `refresh-summary-state` would then handle three exception types from one call.
     - Alternative: one name for both. A processor upgrade would look like a defect.
-    - Consequences: every refusal is deterministic, so `refresh-summary-state` fails the job rather than retrying it. Real evidence always derives; groups, ties, and unplaceable samples are standings, not failures.
+    - Consequences: `refresh-summary-state` retries only `heart-rate-summary-evidence-pending`, and fails the job on every other name. Real evidence always derives; groups, ties, and unplaceable samples are standings, not failures.
+
+14. **Policies that combine origins.** `set-source-selection-policy@1` lets a policy list several origins for any measure. For Heart Rate, a combination puts two devices' samples into one population, where equal-time disagreements between them would withhold whole series (Decision 2).
+    - **Settled (Operator, 2026-11-28):** this version accepts only single-origin policies. A policy that covers a date with two or more origins makes that date selection-unresolved: every usable revision record placed there whose origin the policy lists is `unresolved`, with `selection-unresolved`, just like several origins without a policy, and records of unlisted origins stay excluded (R6). The Operator wants a device-priority setting later, such as watch first, then phone (bead activity_tracker_portal-5vh).
+    - **Recommended:** the draft had no separate decision; it admitted every origin a policy lists, as `derive-daily-steps` and `derive-sleep-summary` still do.
+    - Alternative: refuse a combining policy as `heart-rate-summary-input-invalid`. The refresh would fail rather than show the day as unresolved.
+    - Consequences: a combining policy that the Operator set for Heart Rate leaves its dates without a value until it is replaced by a single-origin policy, or by device priority once that exists. The policy is still named in the header. The rule applies even on a date where only one of the policy's origins wrote samples, because it is the policy, not the day's evidence, that is not yet supported.
 
 ## Proposed scope-map change
 
-Only if Decision 11 is approved, the row's output might read "Candidate daily exact aggregate sum, usable sample count, minimum, and maximum, from which the sample-weighted mean follows exactly, ...". The current wording does not contradict the contract, so the change is optional. No dependency changes.
+Applied after the Operator's approval on 2026-11-28 (Decisions 11 and 14). The row's outputs now read "Candidate daily exact aggregate sum, usable sample count, minimum, and maximum, from which the sample-weighted mean follows exactly, unresolved equal-time conflicts, or other non-measured Health Summary; a policy combining origins leaves the day selection-unresolved for now." The inputs and dependencies are unchanged.
 
 ## Flags for other units
 
-- **`refresh-summary-state`** must: wait until every record placed in the window has settled (Decision 4); request evidence and policies for D − 2 to D + 2 (Decision 10); and, when one record changes, refresh every date within two of its span, since a neighbour's samples can change a date's resolution.
-- **The four derive drafts** are written in parallel. Their call shapes should match where they can, so `refresh-summary-state` calls them alike. This draft uses `derive_heart_rate_summary(*, local_date, processor_version, evidence, policies, positions)`, the shape the Steps and Weight drafts use. The Sleep draft adds explicit window dates.
-- **`summary-contract`** has no standing for Unmodeled (Decision 7) and no per-sample tie count (Decision 2). Both are candidates for a later version.
+- **`refresh-summary-state`** must: retry after `heart-rate-summary-evidence-pending` (Decision 4); read evidence and policies for the window `evidence_window` returns, D − 2 to D + 2 (Decision 10); and, when one record changes, refresh every date within two of its span, since a neighbour's samples can change a date's resolution.
+- **The four derive units** share one call shape, `derive_<unit>(*, local_date, processor_version, evidence, policies, positions)`, one `evidence_window(*, local_date, evidence)` helper with a `WINDOW_DAYS` constant, one standings order, and one failure convention (reconciled at Gate A).
+- **`summary-contract`**: its R5 wording for `unresolved` does not list an Unmodeled outcome (Decision 7), and it has no per-sample tie count (Decision 2). Both are candidates for a later version.
+- **Device priority** (bead activity_tracker_portal-5vh) needs a `set-source-selection-policy` successor and a `derive-heart-rate-summary@2` (Decision 14).
 
 ## Ground rules
 
@@ -326,17 +343,17 @@ Only if Decision 11 is approved, the row's output might read "Candidate daily ex
 ## Freeze prerequisites
 
 After Gate A, the executable pack adds:
-- the suite `tests/acceptance/test_derive_heart_rate_summary_1.py`: 61 tests, one per proposed name in R1–R14, grouped by requirement;
+- the suite `tests/acceptance/test_derive_heart_rate_summary_1.py`: 64 tests, one per proposed name in R1–R14, grouped by requirement;
 - the runner `tests/acceptance/run_derive_heart_rate_summary_1.sh`, which runs only this suite;
 - no fixture files;
 - the Interface stub `src/activity_tracker_portal/derive_heart_rate_summary.py`:
   - the real constants;
   - the real frozen dataclasses `Outcome`, `RecordEvidence`, and `SelectionPolicy`, with the R14 representations, and the real `HeartRateSummaryFailure`;
-  - `derive_heart_rate_summary`, raising `NotImplementedError("derive-heart-rate-summary@1")`.
+  - `derive_heart_rate_summary` and `evidence_window`, each raising `NotImplementedError("derive-heart-rate-summary@1")`.
 
 **RED, against the stub.**
 - 6 tests pass, because they read only the contract, the effects declaration, the scope map, and the constants, or build the dataclasses directly: the three R1 tests, `test_constants_are_exact`, `test_values_are_frozen`, and `test_reprs_carry_no_bodies_or_origins`.
-- The other 55 fail. Every failure is the stub's `NotImplementedError`.
+- The other 58 fail. Every failure is the stub's `NotImplementedError`, including `test_upstream_defect_is_invariant_violated`, because the stub never reaches `build_summary` or `resolve`.
 - `tests/unit`, `tests/governance`, and the bound runners of the three dependencies still pass.
 
 **Purity test.** As in `duplicate-observation-contract@1`: a subprocess with an audit hook; `os.stat`, `os.lstat`, `os.fstat`, and `os.access` wrapped directly; file-system activity and environment reads (`os.environ` and `os.environb`) allowed only while the import system is importing; clock guards that record each read before raising; and no log record or stderr write. It runs every scenario twice, including refusals.
@@ -354,9 +371,11 @@ Not mechanically provable here; the approver confirms these in implementation re
 - no failure's traceback keeps input inside an object the walker cannot open, such as an itertools iterator.
 
 Left to other units:
-- reading the store, copying its facts into this unit's values, settling before deriving, the five-date window, and which dates to refresh: `refresh-summary-state` (Decisions 1, 4, and 10);
+- reading the store, copying its facts into this unit's values, retrying pending evidence, reading the five-date window, and which dates to refresh: `refresh-summary-state` (Decisions 1, 4, and 10);
+- an `unresolved` standing in `summary-contract@1` R5's wording that covers an Unmodeled outcome: a later `summary-contract` version (Decision 7);
+- device priority in place of single-origin policies: bead activity_tracker_portal-5vh (Decision 14);
 - the Data Watermark positions: `operational-store@6` R66, copied by `refresh-summary-state`;
 - range sums, counts, minima, maxima, and the range mean: `compose-heart-rate-range`;
 - showing the mean, and the Overview's recent Heart Rate range: the presentation units;
 - Amendment exclusions: `record-amendment` and `operational-store@9`, which is to leave excluded records out of the summary-evidence read (`operational-store@6` Residuals). Until then nothing is excluded by Amendment;
-- after approval, documentation changes outside this unit: the optional scope-map wording above.
+- nothing further for the scope map: the wording above is applied.

@@ -25,15 +25,21 @@ SCOPE = "derive-daily-steps"
 CONTRACT_PATH = "governance/scopes/derive-daily-steps.1.json"
 SPEC_PATH = "packs/derive-daily-steps-1.spec.md"
 EFFECTS_PATH = "packs/derive-daily-steps-1.effects.json"
-NAMED_FAILURES = [
-    ("daily-steps-input-invalid", "invariant-refusal"),
-    ("daily-steps-processor-unsupported", "refusal"),
-    ("daily-steps-evidence-unsettled", "refusal"),
-    ("daily-steps-total-out-of-range", "refusal"),
+PREFIX = "daily-steps"
+# The failure convention all four derive units share since Gate A, then this unit's own.
+SHARED_FAILURES = [
+    (f"{PREFIX}-input-invalid", "invariant-refusal"),
+    (f"{PREFIX}-processor-unsupported", "refusal"),
+    (f"{PREFIX}-evidence-pending", "retryable"),
+    (f"{PREFIX}-invariant-violated", "invariant-refusal"),
 ]
+NAMED_FAILURES = SHARED_FAILURES + [("daily-steps-total-out-of-range", "refusal")]
 DEPENDENCIES = [{"scope": "summary-contract", "version": "1"}, {"scope": "interpret-steps", "version": "1"}]
 INPUTS = ["local_date", "processor_version", "steps_evidence", "source_selection_policies", "watermark_positions"]
-OUTPUTS = ["daily_steps_summary", "daily_steps_failure"]
+OUTPUTS = ["daily_steps_summary", "evidence_window", "daily_steps_failure"]
+CALL_SHAPE = "derive_daily_steps(*, local_date, processor_version, evidence, policies, positions)"
+WINDOW_HELPER = "`evidence_window(*, local_date, evidence) -> tuple[date, date]`"
+SETTLED_MARKERS = {"Operator, 2026-11-28", "reconciled across the four derive units at Gate A"}
 # Reported conditions summary-contract@1 reserved; this unit reports exactly these and defines none.
 SUMMARY_CONTRACT_CONDITIONS = ("selection-unresolved", "unallocatable-interval")
 
@@ -85,7 +91,7 @@ class DeriveDailyStepsContractTest(unittest.TestCase):
         self.assertIn('`DERIVATION_VERSION = "derive-daily-steps@1"`', spec)
         self.assertIn('`MEASURE = "daily-steps"`', spec)
         self.assertIn('`RECORD_TYPE = "steps"`', spec)
-        self.assertIn("derive_daily_steps(*, local_date, processor_version, evidence, policies, positions)", spec)
+        self.assertIn(CALL_SHAPE, spec)
         for heading in (
             "## Decisions for the Operator",
             "## Proposed scope-map change",
@@ -116,8 +122,24 @@ class DeriveDailyStepsContractTest(unittest.TestCase):
         self.assertEqual(numbers, list(range(1, len(numbers) + 1)))
         items = re.split(r"^\d+\. \*\*", section, flags=re.MULTILINE)[1:]
         for item in items:
-            self.assertIn("**Recommended:**", item, item.splitlines()[0])
+            self.assertTrue("**Recommended:**" in item or "**Settled (" in item, item.splitlines()[0])
             self.assertIn("Alternative", item, item.splitlines()[0])
+        for marker in re.findall(r"\*\*Settled \(([^)]*)\):\*\*", section):
+            self.assertIn(marker, SETTLED_MARKERS)
+
+    def test_shared_derive_conventions_are_documented(self) -> None:
+        contract = load(CONTRACT_PATH)
+        spec = (PROJECT_ROOT / SPEC_PATH).read_text(encoding="utf-8")
+        self.assertEqual(NAMED_FAILURES[: len(SHARED_FAILURES)], SHARED_FAILURES)
+        self.assertEqual([item["name"] for item in contract["inputs"]], INPUTS)
+        self.assertIn("evidence_window", [item["name"] for item in contract["outputs"]])
+        self.assertIn(CALL_SHAPE, spec)
+        self.assertIn(WINDOW_HELPER, spec)
+        self.assertRegex(spec, r"`WINDOW_DAYS = \d+`")
+        for name in ("test_unsettled_record_is_evidence_pending", "test_unmodeled_outcome_is_unresolved",
+                     "test_refused_positions_are_input_invalid", "test_upstream_defect_is_invariant_violated",
+                     "test_origin_count_ignores_records_without_a_usable_revision"):
+            self.assertIn(f"`{name}`", spec)
 
     def test_condition_and_measure_names_are_summary_contract_names(self) -> None:
         from activity_tracker_portal import interpret_steps, summary_contract

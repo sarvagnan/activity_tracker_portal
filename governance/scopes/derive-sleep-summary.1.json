@@ -6,9 +6,9 @@
   "purpose": "Derive one candidate wake-date Sleep Health Summary as a pure, deterministic calculation: attribute every whole Sleep Session to the local date of its end, as interpret-source-projection@1 attributed it from the end offset or a Fallback Timezone Policy, without splitting it; apply the Source Selection Policy for that date; give every attributed record a summary-contract@1 standing; union same-class stage time inside and across the date's sessions, keep gaps and unknown stages unclassified, and make every session in a differently classified overlap, or in an overlap with a session of another wake date, unresolved so that no time is selected silently or counted twice; and build the summary through summary-contract@1 with a canonical body of exact nanosecond durations and the contributing sessions.",
   "inputs": [
     {
-      "name": "summary_key",
+      "name": "local_date",
       "mode": "pure",
-      "description": "The wake date being summarized, as a local date, for the sleep-summary measure and the sleep-session record type."
+      "description": "The wake date being summarized, a local date, for the sleep-summary measure and the sleep-session record type."
     },
     {
       "name": "processor_version",
@@ -18,20 +18,15 @@
     {
       "name": "sleep_evidence",
       "mode": "pure",
-      "description": "Facts, not standings, for every Sleep Session Source Record that operational-store@6's summary-evidence read placed in the evidence window: record and selection identities, source-system kind and origin, whether the latest selection is a projection or a Source Conflict, the latest outcome under the processor version with its kind, policy identity, and, for a Canonical Revision, its exact header and body bytes, whether the last job for that selection failed, and the last Canonical Revision under the version. Refresh-summary-state reads and hands them in; this unit reads no store."
-    },
-    {
-      "name": "evidence_window",
-      "mode": "pure",
-      "description": "The inclusive first and last local dates of the evidence read, which must cover the window this unit's evidence_range operation requires for the wake date, so that every session that can overlap the date's sessions is present."
+      "description": "Facts, not standings, for every Sleep Session Source Record that operational-store@6's summary-evidence read placed in the window that this unit's evidence_window operation gives for the wake date, so that every session that can overlap the date's sessions is present: record and selection identities, source-system kind and origin, whether the latest selection is a projection or a Source Conflict, the latest outcome under the processor version with its kind, policy identity, and, for a Canonical Revision, its exact header and body bytes, whether the last job for that selection failed, and the last Canonical Revision under the version. Refresh-summary-state reads and hands them in; this unit reads no store."
     },
     {
       "name": "source_selection_policies",
       "mode": "pure",
-      "description": "The Source Selection Policies for sleep-summary and sleep-session that are live at the target's policy horizon and meet the evidence window: each policy identity, its origins, and its inclusive local dates."
+      "description": "The Source Selection Policies for sleep-summary and sleep-session that are live at the target's policy horizon and meet that window: each policy identity, its origins, and its inclusive local dates."
     },
     {
-      "name": "delivery_positions",
+      "name": "watermark_positions",
       "mode": "pure",
       "description": "The Data Watermark delivery positions that refresh-summary-state obtained from the store for the record type and processor version, passed to summary-contract@1 unchanged."
     }
@@ -42,12 +37,12 @@
       "description": "A candidate summary-contract@1 Health Summary for the wake date, built by summary_contract.build_summary: the evidence manifest with every attributed record's standing, the reported evidence conditions selection-unresolved, classification-conflict, and unallocatable-interval where they apply, and, only when at least one session contributes, a canonical body listing the contributing sessions and the day's exact asleep, awake or out-of-bed, unclassified, unstaged, mixed-stage, per-stage-code, covered, and overlap durations in nanoseconds with session counts."
     },
     {
-      "name": "evidence_range",
-      "description": "The inclusive local-date window whose summary evidence the caller must supply for a wake date, computed from the sessions placed on that date: two dates before the earlier of their first start date and the wake date, through two dates after the wake date, clamped to the calendar."
+      "name": "evidence_window",
+      "description": "The inclusive local-date window whose summary evidence and Source Selection Policies the caller must pass for a wake date, from the evidence_window operation that all four derive units share, computed from the sessions placed on that date: WINDOW_DAYS, two, dates before the earlier of their first start date and the wake date, through two dates after the wake date, clamped to the calendar."
     },
     {
       "name": "sleep_summary_failure",
-      "description": "A named failure raised instead of a result, carrying only its name: no instant, duration, stage, origin, Source Identity, record identity, or date."
+      "description": "A named failure raised instead of a result, carrying only its name: no instant, duration, stage, origin, Source Identity, record identity, or date. A refusal from summary-contract@1 never reaches the caller: a refusal of the caller's watermark positions is sleep-summary-input-invalid, and any other is sleep-summary-invariant-violated, raised from a frame that holds no input, with no cause or context. A record still being processed is sleep-summary-evidence-pending, which the caller retries."
     }
   ],
   "named_failures": [
@@ -56,12 +51,12 @@
       "outcome": "invariant-refusal"
     },
     {
-      "name": "sleep-summary-evidence-pending",
-      "outcome": "retryable"
+      "name": "sleep-summary-processor-unsupported",
+      "outcome": "refusal"
     },
     {
-      "name": "sleep-summary-evidence-unmodeled",
-      "outcome": "refusal"
+      "name": "sleep-summary-evidence-pending",
+      "outcome": "retryable"
     },
     {
       "name": "sleep-summary-invariant-violated",
@@ -72,11 +67,11 @@
   "authority": {
     "owns": [
       "wake-date attribution of whole Sleep Sessions from their revision's end local date, and placement of records without a current revision by their last revision",
-      "applying the Source Selection Policy of each wake date to Sleep Sessions, and when several origins without a policy make sessions unresolved",
-      "the summary-contract@1 standing of each attributed Sleep Session record and which reported evidence conditions apply",
+      "applying the Source Selection Policy of each wake date to Sleep Sessions, including a policy that combines origins, and when several origins with a usable current revision and no policy make sessions unresolved",
+      "the summary-contract@1 standing of each attributed Sleep Session record, in the order all four derive units share, with an Unmodeled outcome unresolved, and which reported evidence conditions apply",
       "the mapping of Sleep stage codes to the asleep and awake or out-of-bed classes, and unknown stages and gaps as unclassified time",
       "same-class union, differently classified overlap, and overlap across wake dates, so that no session time is selected silently or counted twice",
-      "the required evidence window for a wake date",
+      "the required evidence window for a wake date, and the retryable failure for a record still being processed",
       "the Sleep summary body layout and its exact durations and counts",
       "which failure and representation content is free of health values, origins, and identities"
     ],
