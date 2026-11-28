@@ -1,10 +1,12 @@
 """Acceptance tests for `derive-heart-rate-summary@1`.
 
-Requirement numbers refer to `packs/derive-heart-rate-summary-1.spec.md`. Every Canonical Revision body is produced by
-the published `interpret_source_projection.interpret` with `interpret_heart_rate.PROCESSOR`, from synthetic
-`projection/v1` Heart Rate records built on the positive vectors, so revision layouts are those the processor really
-emits. Only the malformed bodies that R5 refuses are written by hand. Record identities, origins, instants, values,
-policies, and positions are synthetic.
+Requirement numbers refer to `packs/derive-heart-rate-summary-1.spec.md`. Every Canonical Revision is produced by the
+published `interpret_source_projection.interpret` with `interpret_heart_rate.PROCESSOR`, from synthetic `projection/v1`
+Heart Rate records built on the positive vectors, so revision layouts are those the processor really emits. Every main
+semantic fixture, generated window, and R13 body is the processor's. R5's parser-domain tests swap hand-written bodies
+into processor-built revisions: the malformed bodies it refuses, and a few accepted ones (an empty list, the bounds, an
+undated sample, each fraction length, a wide span). Record identities, origins, instants, values, policies, and
+positions are synthetic.
 
 Expected summaries come from a short model of R6-R11 written in this file, in plain tuples, and from this file's own
 RFC 8785 encoder of the summary-contract@1 header and manifest, never from the unit's output. Marker values prove that
@@ -424,8 +426,13 @@ def model(day: date, evidence, policies, processor_version: str = V) -> Expectat
             elif when in admitted:
                 keep = r.record_id in admitted[when]
             else:
-                # Dated outside the window: no window date can judge it, so it is always resolved (R8).
-                keep = True
+                # Dated outside the window (R8; Operator, 2026-11-28): a policy that covers the date decides, as R6
+                # does; with none, the record must be admitted on at least one window date.
+                outside = covering(when)
+                if outside is not None:
+                    keep = len(outside.origins) == 1 and pair(r) in outside.origins
+                else:
+                    keep = any(r.record_id in admitted[w] for w in dates)
             if keep:
                 observations.append((r.record_id, index, r.source_system_kind, r.origin, instant, bpm))
     by_instant: dict[int, list] = {}
@@ -2381,6 +2388,44 @@ class R8ResolvingAndPlacing(Checks):
         result = self.derived([undated, same])
         self.assertEqual(standings(result), {21: "unresolved", 22: "unresolved"})
         self.assertEqual(result.header.evidence_conditions, ("unallocatable-interval",))
+        # The sample dated D+4 takes part only if its record is admitted on D+4 (Operator, 2026-11-28).
+        a = series(21, [(instant, 72)], start=at(D, 12), end=at(D + 5 * DAY, 1), offset="+00:00", end_offset="+03:00",
+                   origin=ORIGIN_A)
+        b = series(22, [(instant, 73)], start=at(D, 12), end=at(D + 5 * DAY, 1), offset="+00:00", origin=ORIGIN_B)
+        cases = {
+            # Astra's counterexample: policy 11 selects only A, with open bounds. B is excluded on D+4.
+            "open single-origin policy": ([policy(11, [ORIGIN_A])], [21], ("unallocatable-interval",)),
+            # A policy that covers D+4 and selects B admits it there: the tie counts against A on D.
+            "B selected on D+4": ([policy(11, [ORIGIN_A], None, D + DAY), policy(13, [ORIGIN_B], D + 2 * DAY, None)],
+                                  [21, 22], ("equal-time-conflict", "unallocatable-interval")),
+            # A combining policy covering D+4 admits nobody there, as on a window date.
+            "combining policy on D+4": ([policy(11, [ORIGIN_A], None, D + DAY),
+                                         policy(12, [ORIGIN_A, ORIGIN_B], D + 2 * DAY, None)],
+                                        [21], ("unallocatable-interval",)),
+            # No policy covers D+4, and B is admitted on no window date: B is left out.
+            "no policy on D+4": ([policy(11, [ORIGIN_A], None, D + 2 * DAY)], [21], ("unallocatable-interval",)),
+        }
+        # B is admitted on D-2 under policy 10, but policy 11, which covers D+4, excludes it there: the policy covering
+        # the sample's own date decides, not admission elsewhere in the window.
+        wide_b = series(22, [(instant, 73)], start=at(D - 2 * DAY, 12), end=at(D + 5 * DAY, 1), offset="+00:00",
+                        origin=ORIGIN_B)
+        self.assertEqual((wide_b.outcome.first_date, wide_b.outcome.last_date), (D - 2 * DAY, D + 5 * DAY))
+        result = self.derived([a, wide_b], [policy(10, [ORIGIN_B], None, D - DAY), policy(11, [ORIGIN_A], D, None)])
+        self.assertEqual(standings(result), {21: "unresolved"})
+        self.assertEqual(result.header.evidence_conditions, ("unallocatable-interval",))
+        self.assertEqual(result, self.derived([a], [policy(10, [ORIGIN_B], None, D - DAY),
+                                                    policy(11, [ORIGIN_A], D, None)]))
+        for name, (policies_here, resolved, conditions) in cases.items():
+            with self.subTest(name):
+                alone = self.derived([a], policies_here)
+                with spying("resolve") as calls:
+                    result = self.derived([a, b], policies_here)
+                self.assertEqual(sorted({o.record_id for o in calls[0][0]}), resolved)
+                self.assertEqual(standings(result), {21: "unresolved"})
+                self.assertEqual(result.header.evidence_conditions, conditions)
+                if resolved == [21]:
+                    # An excluded origin never affects a summary.
+                    self.assertEqual(result, alone)
         # A group across midnight is one resolution, seen once: records 3 (on D, A) and 8 (on D+1, B) share it.
         shared = [res for res in expect.resolutions if {m[0] for m in res.members} == {3, 8}]
         self.assertEqual(len(shared), 1)
@@ -2842,6 +2887,11 @@ class R14HealthDataFree(Checks):
         for text in (str(failure), repr(failure), repr(failure.args), repr(vars(failure)),
                      "".join(traceback.format_exception(failure))):
             self.assert_marker_free(text)
+        forbidden = input_objects(arguments)
+        # The failure's own attributes, walked as structure, not only through their repr. Its traceback is not among
+        # them, so the caller's frames are not walked.
+        self.assertFalse(held(vars(failure), forbidden, set()), "an attribute of the failure holds input")
+        self.assertFalse(held(failure.args, forbidden, set()), "the failure's arguments hold input")
         # The caller's own frames hold its input; every frame after them belongs to the call.
         tb = failure.__traceback__
         while tb is not None and tb.tb_frame.f_code.co_filename == __file__:
@@ -2850,7 +2900,6 @@ class R14HealthDataFree(Checks):
             return
         rendered = "".join(traceback.TracebackException(type(failure), failure, tb, capture_locals=True).format())
         self.assert_marker_free(rendered)
-        forbidden = input_objects(arguments)
         while tb is not None:
             for local, value in tb.tb_frame.f_locals.items():
                 self.assertFalse(held(value, forbidden, set()), f"{tb.tb_frame.f_code.co_name}: {local}")
