@@ -902,8 +902,11 @@ def failure_cases() -> list[tuple[str, str, dict, str]]:
     other_record = encoded({**header, "record_id": str(MARKER_RECORD + 5)})
     bad_body = first.outcome.body_bytes.replace(MARKER_TITLE.encode(), MARKER_TITLE.encode() + b"-x")
     cases = [
-        ("non-evidence element", with_(dataclasses.astuple(first)), INVALID),
-        ("duck-typed element", with_(types.SimpleNamespace(**vars(first))), INVALID),
+        # A wrong-type element replaces its record, so its type is the only fault.
+        ("non-evidence element", [dataclasses.astuple(first)] + good[1:], INVALID),
+        ("duck-typed element", [types.SimpleNamespace(**vars(first))] + good[1:], INVALID),
+        ("duck-typed outcome", [dataclasses.replace(first, outcome=types.SimpleNamespace(**vars(first.outcome)))]
+         + good[1:], INVALID),
         ("bool record_id", [dataclasses.replace(first, record_id=True)] + good[1:], INVALID),
         ("empty origin", [dataclasses.replace(first, origin="")] + good[1:], INVALID),
         ("bytes on a quarantine", [first, dataclasses.replace(second, outcome=dataclasses.replace(
@@ -1510,7 +1513,8 @@ def with_bytes(item: SleepEvidence, header: bytes | None = None, body: bytes | N
 
 
 def byte_faults(outcome: SleepOutcome) -> dict[str, dict]:
-    """Each fault R4 refuses in a revision's bytes, built from this revision's own bytes."""
+    """Each fault R4 refuses in a revision's bytes, built from this revision's own bytes. Faults in the body come
+    with a header whose digest matches the changed body, so the digest check cannot mask them."""
     header, body = outcome.header_bytes, outcome.body_bytes
     record = json.loads(header)["record_id"]
     spaced_body = body.replace(b":", b": ", 1)
@@ -1535,7 +1539,31 @@ def byte_faults(outcome: SleepOutcome) -> dict[str, dict]:
         "body version 2": dict(header=edited_header(outcome, body_schema__body_version=2)),
         "body not canonical": dict(header=edited_header(outcome, body_sha256=sha(spaced_body)), body=spaced_body),
         "body not JSON": dict(header=edited_header(outcome, body_sha256=sha(b"not json")), body=b"not json"),
+        # Alternate spellings of a number the processor writes as an integer: equal once parsed, not RFC 8785.
+        "integer spelled 1.0": dict(header=respelled(header, b'"body_version":1', b'"body_version":1.0')),
+        "integer spelled 1e0": dict(header=respelled(header, b'"body_version":1', b'"body_version":1e0')),
+        "integer spelled 1E0": dict(header=respelled(header, b'"projection_schema_version":1',
+                                                      b'"projection_schema_version":1E0')),
+        "integer spelled 2.00": dict(header=respelled(header, b'"recording_method":2', b'"recording_method":2.00')),
+        "stage code spelled 4.0": dict(header=edited_header(outcome, body_sha256=sha(respelled_stage(body, b".0"))),
+                                       body=respelled_stage(body, b".0")),
+        "stage code spelled 4e0": dict(header=edited_header(outcome, body_sha256=sha(respelled_stage(body, b"e0"))),
+                                       body=respelled_stage(body, b"e0")),
     }
+
+
+def respelled(data: bytes, old: bytes, new: bytes) -> bytes:
+    assert data.count(old) == 1, old
+    changed = data.replace(old, new)
+    assert json.loads(changed) == json.loads(data)
+    return changed
+
+
+def respelled_stage(body: bytes, suffix: bytes) -> bytes:
+    """The body with its first stage code spelled with `suffix`; the header digest is updated by the caller."""
+    changed, count = re.subn(rb'("stage":[0-9]+)', rb"\1" + suffix, body, count=1)
+    assert count == 1 and json.loads(changed) == json.loads(body)
+    return changed
 
 
 class R4InputValidation(Checks):
@@ -1562,9 +1590,10 @@ class R4InputValidation(Checks):
             "source_system_kind": ("", None, HC.encode(), (HC,)),
             "origin": ("", None, ORIGIN_A.encode(), 7),
             "selection_kind": ("Projection", "conflicted", "", None, True),
-            "outcome": ("revision", second, (revision,), dataclasses.astuple(revision)),
+            "outcome": ("revision", second, (revision,), dataclasses.astuple(revision),
+                        types.SimpleNamespace(**vars(revision))),
             "job_failed": (0, 1, None, "False"),
-            "last_revision": (None, "revision", (revision,), quarantine),
+            "last_revision": (None, "revision", (revision,), quarantine, types.SimpleNamespace(**vars(revision))),
         }
         for name, values in evidence_bad.items():
             for value in values:
@@ -1752,18 +1781,29 @@ class R4InputValidation(Checks):
 
     def test_non_evidence_is_refused(self) -> None:
         nights, good = self.base()
-        elements = (dataclasses.astuple(good[0]), types.SimpleNamespace(**vars(good[0])), good[0].outcome,
-                    policy(1, ORIGIN_A), POSITIONS[0], None, 41, "evidence", [good[0]])
+        # Each wrong-type element replaces a record, alone or among the others, so its type is the only fault.
+        # The same fields in a real SleepEvidence are accepted.
+        self.derived(DAY, nights, evidence=[SleepEvidence(**vars(good[0]))] + good[1:])
+        self.window(DAY, nights, evidence=[SleepEvidence(**vars(good[0]))] + good[1:])
+        elements = (dataclasses.astuple(good[0]), types.SimpleNamespace(**vars(good[0])),
+                    collections.namedtuple("Evidence", list(vars(good[0])))(**vars(good[0])), vars(good[0]),
+                    good[0].outcome, policy(1, ORIGIN_A), POSITIONS[0], None, 41, "evidence", [good[0]])
         for element in elements:
             with self.subTest(evidence_element=type(element).__name__):
-                self.refused_everywhere(good + [element])
-        for element in (good[0], dataclasses.astuple(policy(1, ORIGIN_A)), None, 1, "policy", (1, ((HC, ORIGIN_A),))):
+                self.refused_everywhere([element] + good[1:])
+                self.refused_everywhere([element])
+        valid = policy(1, ORIGIN_A, first=DAY - ONE, last=DAY + ONE)
+        self.derived(DAY, nights, [SelectionPolicy(**vars(valid))])
+        for element in (good[0], dataclasses.astuple(valid), types.SimpleNamespace(**vars(valid)), None, 1, "policy",
+                        (1, ((HC, ORIGIN_A),))):
             with self.subTest(policy_element=type(element).__name__):
                 self.refused(INVALID, DAY, nights, [element])
                 self.refused(INVALID, DAY, nights, [policy(1, ORIGIN_A, last=DAY - ONE), element])
-        for element in (good[0], dataclasses.astuple(POSITIONS[0]), None, "position"):
+        for element in (good[0], dataclasses.astuple(POSITIONS[0]), types.SimpleNamespace(**vars(POSITIONS[1])),
+                        None, "position"):
             with self.subTest(position_element=type(element).__name__):
                 self.refused(INVALID, DAY, nights, positions=[POSITIONS[0], element])
+                self.refused(INVALID, DAY, nights, positions=[element])
         # A bare value where an iterable is expected (settles for each argument).
         for value in (None, 41, good[0], b"evidence"):
             with self.subTest(evidence=type(value).__name__):
@@ -2742,6 +2782,11 @@ class R15HealthDataFree(Checks):
         for text in (str(failure), repr(failure), repr(failure.args), repr(vars(failure)),
                      "".join(traceback.format_exception(failure))):
             self.assert_marker_free(text)
+        forbidden = input_objects(arguments)
+        # The failure's own arguments and attributes hold no input object, through any holder the walker opens,
+        # not only through their repr.
+        self.assertFalse(held(failure.args, forbidden, set()), "failure arguments")
+        self.assertFalse(held(vars(failure), forbidden, set()), "failure attributes")
         # The caller's own frames hold its input; every frame after them belongs to the call.
         tb = failure.__traceback__
         while tb is not None and tb.tb_frame.f_code.co_filename == __file__:
@@ -2750,7 +2795,6 @@ class R15HealthDataFree(Checks):
             return
         rendered = "".join(traceback.TracebackException(type(failure), failure, tb, capture_locals=True).format())
         self.assert_marker_free(rendered)
-        forbidden = input_objects(arguments)
         while tb is not None:
             for local, value in tb.tb_frame.f_locals.items():
                 self.assertFalse(held(value, forbidden, set()), f"{tb.tb_frame.f_code.co_name}: {local}")

@@ -156,7 +156,8 @@ Proposed tests: `test_each_field_domain_is_checked`, `test_repeated_record_is_re
 
 A session that overlaps one of the day's sessions can be placed up to two dates away, because two offsets can be up to 36 hours apart. So the caller must supply more than the day itself (Decision 9). The window is published through `evidence_window` and `WINDOW_DAYS`, named alike in all four derive units (reconciled across the four derive units at Gate A).
 - `evidence_window(*, local_date, evidence)` looks at the records placed on `local_date` (R6). Let `a` be the earliest start local date of their placing revisions, or `local_date` when there are none or when `local_date` is earlier. It returns `(a − WINDOW_DAYS, local_date + WINDOW_DAYS)`, clamped to 0001-01-01 and 9999-12-31. Its arguments are checked as R4 checks them.
-- Every record placed on `local_date` meets `local_date` itself. So the caller reads the evidence for `local_date`, calls `evidence_window` with that read, and, when the window is wider, reads the window. A second call with the wider read gives the same window.
+- Every record placed on `local_date` has a session span that meets `local_date` itself. So the caller reads the evidence for `local_date`, calls `evidence_window` with that read, and, when the window is wider, reads the window. A second call with the wider read gives the same window.
+  - The store's day read matches a revision's start and end local dates as given, without reordering them. It can miss a record whose start local date follows its end local date. Such a record cannot move the window's earliest start, and the window's read returns it (clarified at Gate B).
 - The caller then passes every record the store's summary-evidence read returns for the window, and every live policy that meets it. It may pass a wider read. `derive_sleep_summary` cannot tell when a record is missing, so this is `refresh-summary-state`'s to get right (Residuals).
 
 Proposed tests: `test_evidence_window_covers_two_dates_around_the_days_sessions`, `test_evidence_window_is_clamped_at_the_calendar_edges`, `test_evidence_window_is_stable_under_a_wider_read`.
@@ -371,8 +372,8 @@ After Gate A, the executable pack adds:
 
 **RED, against the stub.**
 - 7 tests pass, because they read only the contract, the effects declaration, the scope map, the projection/v1 model, and the constants, or build the dataclasses directly: the three R1 tests, the two R3 tests, `test_values_are_frozen`, and `test_reprs_carry_no_times_values_or_origins`.
-- The other 62 fail, with 396 failing entries, counting subtests:
-  - 395 are the stub's `NotImplementedError`, including in `test_upstream_defect_is_invariant_violated`, because the stub never reaches `build_summary`;
+- The other 62 fail, with 368 failing entries, counting subtests:
+  - 367 are the stub's `NotImplementedError`, including in `test_upstream_defect_is_invariant_violated`, because the stub never reaches `build_summary`;
   - one is the closing count of `test_cross_date_overlap_never_double_counts_in_a_range`, which requires more than 10 of its days to report `unallocatable-interval`. Every subtest before it raised the stub's `NotImplementedError`, so the count is 0.
 - `tests/unit` (156 tests), `tests/governance` (112), and the bound runners of `summary-contract@1` (60) and `interpret-sleep-session@1` (27) still pass.
 
@@ -410,7 +411,8 @@ After Gate A, the executable pack adds:
   - the header's `record_type` or its `body_schema.record_type` is not `sleep-session`;
   - its `record_id` is not the record's identity in the decimal form the processor writes. `"01"` is refused for record 1;
   - `time.shape` is not `interval`, or `time.end` is missing;
-  - the body digest differs from `body_sha256`, the body is not JSON or not canonical, or `body_schema.body_version` is not 1.
+  - the body digest differs from `body_sha256`, the body is not JSON or not canonical, or `body_schema.body_version` is not 1;
+  - a number is spelled other than as RFC 8785 writes it, although it parses to the same value: `1.0`, `1e0`, or `1E0` for 1, or `2.00` for 2 in the header, or a stage code `4.0` or `4e0` in the body. A body fault comes with a header whose digest matches the changed body, so the digest check cannot mask it.
 
   The field-domain faults of R4 are refused in a non-placing `last_revision` too. The published store gives a record whose outcome is a revision that same revision as its last revision; the suite separates them with an earlier, valid last revision of the same record, which is accepted.
 
@@ -424,6 +426,11 @@ After Gate A, the executable pack adds:
   - `local_date`, `first_date`, and `last_date` are `date` and never `datetime`;
   - a policy's `origins` is a non-empty `tuple` of distinct 2-tuples of non-empty `str`. A list is refused;
   - a policy whose `first_date` follows its `last_date` is refused.
+- **Value types** (*settles*): an element of `evidence`, `policies`, or `positions`, and a record's `outcome` or `last_revision`, must be the Interface's own type. Each of these is refused when it is the only fault, alone or in place of a valid item:
+  - a `SimpleNamespace`, a named tuple, or a `dict` with the same fields;
+  - a plain tuple of them.
+
+  The same fields in the real type are accepted.
 - **Arguments** (*settles*):
   - `None`, an `int`, `bytes`, or a bare value object where an iterable is expected is `sleep-summary-input-invalid`, for each of `evidence`, `policies`, and `positions`;
   - any iterable is accepted for each, including a one-shot iterator, a generator, a `frozenset`, and a `dict`, read by its keys;
@@ -449,7 +456,7 @@ After Gate A, the executable pack adds:
 - **Placement with a separate last revision**: a record whose outcome is a revision is placed by that revision even when its `last_revision` is a different revision on another date, as R6 says. This input does not arise from the published store.
 - **Header**: the header names the policy of `local_date` even on a `missing` day.
 - **Representations** (*settles*): R15 says no `repr` shows a date, so `SelectionPolicy`'s `first_date` and `last_date` have `repr=False` as well as `origins`. The Interface named only `origins`.
-- **Failures** (*settles*): as in `duplicate-observation-contract@1`, `__context__` is `None` as well as `__cause__`. The suite checks 31 failure cases among marker evidence: 29 are `sleep-summary-input-invalid`, 12 of them through `evidence_window`; one is `sleep-summary-processor-unsupported`; and one is `sleep-summary-evidence-pending`. Each is checked three ways: in a normal call, while the caller handles a `ValueError`, and while it handles a `JSONDecodeError`. The markers are in record identities, origins, titles, notes, Source Identities, instants, and the local date.
+- **Failures** (*settles*): as in `duplicate-observation-contract@1`, `__context__` is `None` as well as `__cause__`. The suite checks 33 failure cases among marker evidence: 31 are `sleep-summary-input-invalid`, 13 of them through `evidence_window`; one is `sleep-summary-processor-unsupported`; and one is `sleep-summary-evidence-pending`. Each is checked three ways: in a normal call, while the caller handles a `ValueError`, and while it handles a `JSONDecodeError`. The markers are in record identities, origins, titles, notes, Source Identities, instants, and the local date. The failure's own `args` and attributes (`vars(failure)`) are walked structurally for input objects, like the traceback's frame locals, as well as checked through their `repr`. Each wrong-type case replaces a record rather than adding a copy of one, so a repeated identity cannot be what refuses it.
 - **The upstream stand-in**: `test_upstream_defect_is_invariant_violated` replaces `summary_contract.build_summary` with a stand-in that refuses once, with `summary-state-inconsistent` or `summary-input-invalid`. It refuses the first call that carries evidence, reported conditions, or a body, and passes every other call to the real function. So an implementation may check the positions by building the date's `missing` summary, as R15 suggests, or by any means that does not call `build_summary` with derived values. It runs on a `measured`, an `unresolved`, and a `quarantined` day.
 - **R14**:
   - the day is 200 sessions of 500 stages, 100,000 in all, from two origins under a combination policy;
@@ -466,7 +473,7 @@ After Gate A, the executable pack adds:
    - a pending neighbour and an eligible neighbour excluded by their own date's policy.
 
    The generated histories and policies use the second kind too. The model carries each record's kind. Sol's mutant fails, and so does one that counts R7's origins by origin string.
-2. **Non-placing `last_revision` (should-fix).** A `last_revision` that does not place its record was never read, and the drafter had left its bytes unpinned. This is now settled the other way, under R4's wording: every supplied revision's bytes are validated (see "Revision bytes" above). The revision-bytes test applies its 19 byte faults to three revisions in both operations:
+2. **Non-placing `last_revision` (should-fix).** A `last_revision` that does not place its record was never read, and the drafter had left its bytes unpinned. This is now settled the other way, under R4's wording: every supplied revision's bytes are validated (see "Revision bytes" above). The revision-bytes test applies its byte faults, now 25, to three revisions in both operations:
    - the placing outcome;
    - a placing last revision;
    - a separate, earlier last revision of a record whose outcome is a revision.
@@ -477,9 +484,17 @@ After Gate A, the executable pack adds:
    - it cannot widen the window, because its start date is later;
    - the window's read returns it.
 
-   R5's sentence "Every record placed on `local_date` meets `local_date` itself" holds for the session's span, not for that query. The approver may want it qualified. The derivation is unaffected, so this pack does not change the approved text.
+   R5's sentence "Every record placed on `local_date` meets `local_date` itself" holds for the session's span, not for that query. It was qualified at Gate B (below).
 
 Nothing else in the suite changed, and no test needed a change to approved semantics.
+
+**Gate B resolutions (round 1).** Astra objected at 4b3b4f9 with two medium findings, one low clarification, and, from the sibling Heart Rate review, one more check. Astra accepted every refinement above and found the binding complete. Each item is resolved without changing approved semantics:
+1. **Wrong-type evidence masked by a duplicate (medium).** The non-evidence cases appended a wrong-type copy of a record already present. So an implementation that accepted any object with the right fields still refused them, because the identity repeated. Each wrong-type case now replaces its record, alone or among the others, so its type is the only fault. A real `SleepEvidence` built from the same fields is the accepted control. The same applies to the marker failure cases, a duck-typed `outcome` and `last_revision`, and duck-typed policies and positions (see "Value types" above). Astra's mutant fails, and so does one that accepts a duck-typed outcome.
+2. **Alternate numeric spellings (medium).** The byte faults had no number spelled other than RFC 8785 writes it. So a validator that re-encoded with a float-keeping parser accepted `"body_version":1.0`. The faults now include `1.0`, `1e0`, `1E0`, and `2.00` in the header, and a stage code `4.0` or `4e0` in the body with the header digest updated. Each applies to the placing outcome, a placing last revision, and a non-placing last revision, in both operations. Astra's mutant fails. This enforces R4's strict canonical bytes; it adds no stage validity to this unit.
+3. **R5's day-read sentence (low).** Qualified in place: a record's session span meets `local_date`, while the store's day read matches the revision's local dates as given and can miss a reversed span, which cannot move the window's start and is returned by the window's read. The meaning is unchanged.
+4. **Failure attributes.** R15's check walked the traceback's frame locals structurally but looked at the failure's own attributes only through `repr`. So a failure carrying the input in a closure held by a hidden attribute passed. The check now walks `failure.args` and `vars(failure)` with the same walker. That mutant fails.
+
+Each of these four mutants passed the suite at 4b3b4f9 and now fails.
 
 **Purity and failure tests.** As in `summary-contract@1` and `duplicate-observation-contract@1`, and copied from the latter:
 - a subprocess with an audit hook;
@@ -493,7 +508,7 @@ It preloads `summary_contract` and `interpret_sleep_session`. It builds the scen
 
 **Passability.**
 - A throwaway reference implementation, kept outside the repository, passes all 69 tests.
-- Each of 74 incorrect implementations fails at least one test:
+- Each of 78 incorrect implementations fails at least one test:
   - **Operator decisions:**
     - an Unmodeled outcome counted as quarantined, refused, or treated as eligible;
     - a combination policy admitting only its first origin.
@@ -535,6 +550,11 @@ It preloads `summary_contract` and `interpret_sleep_session`. It builds the scen
     - R7's origins counted by origin string alone;
     - a non-placing `last_revision` not read;
     - placement always by `last_revision`.
+  - **From Gate B, round 1:**
+    - evidence accepted by its fields, not its type;
+    - an outcome accepted by its fields, not its type;
+    - a revision number spelled `1.0` accepted, by a parser that keeps floats and an encoder that writes them back as `repr` does;
+    - a failure that carries the input in a hidden attribute, through a closure.
   - **Validation:**
     - a `datetime` `local_date` accepted;
     - the header's record identity not checked;
