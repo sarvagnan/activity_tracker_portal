@@ -1,0 +1,1 @@
+{"command_line":"tests/acceptance/run_derive_weight_series_1.sh","evidence_format":2,"kind":"red","outcome":"tests-failed","pack_digest":"cba9108a1861d551e52ab4fff6819e938ba5b0069038eec555c3b8b2dba329fb","parent":"GENESIS","recorded_at":"2026-11-28T08:31:55+00:00","sequence":1,"unit":{"name":"derive-weight-series","version":"1"}}
