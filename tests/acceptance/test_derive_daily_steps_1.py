@@ -20,7 +20,6 @@ import hashlib
 import itertools
 import json
 import os
-import pickle
 import random
 import re
 import signal
@@ -113,10 +112,12 @@ MARKER_START = "07:31:41.592653589"
 MARKER_BIG = 2**52 + 7_314_159
 MARKER_POLICY_DATE = date(2031, 7, 29)
 
-# R16's limit. A reference implementation derives the 200,000 intervals in 6.9 to 11.1 s on the drafting machine
-# (Apple M2); the limit is about 14 times the slowest of those runs.
+# R16's limit, in wall time. On the drafting machine (Apple M2), while it ran three other suites at a load average
+# above 100, a reference implementation derived this day in 21 to 26 s of wall time and 11 to 12 s of CPU. On the
+# same machine unloaded, it derived an earlier 200,000-record day in 6.9 to 11.1 s. The limit is more than ten times
+# the slowest loaded run. A quadratic overlap search on these intervals far exceeds it.
 SCALE_SIZE = 200_000
-SCALE_LIMIT_SECONDS = 150.0
+SCALE_LIMIT_SECONDS = 300.0
 
 
 # ---- Time, in exact integers ----
@@ -374,18 +375,24 @@ def widened_count():
 
 # ---- Independent model of R7-R13, with summary-contract@1's header and manifest ----
 
-def applied_seconds(r: Rec, offset: str | None, instant: int) -> int:
+def applied_seconds(zone_name: str | None, offset: str | None, instant: int) -> int:
     if offset is not None:
         return offset_seconds(offset)
-    delta = datetime.fromtimestamp(instant // NS, tz=zone(r.zone)).utcoffset()
+    delta = datetime.fromtimestamp(instant // NS, tz=zone(zone_name)).utcoffset()
     return delta.days * 86_400 + delta.seconds
 
 
 def placement(r: Rec) -> tuple[int, int, date, date]:
     """The record's exact instants and its first and last local dates (R8)."""
-    start, end = epoch_ns(r.start), epoch_ns(r.end)
-    start_local = start + applied_seconds(r, r.start_offset, start) * NS
-    end_local = end + applied_seconds(r, r.end_offset, end) * NS
+    return interval_placement(r.start, r.end, r.start_offset, r.end_offset, r.zone)
+
+
+@functools.lru_cache(maxsize=None)
+def interval_placement(start_text: str, end_text: str, start_offset: str | None, end_offset: str | None,
+                       zone_name: str | None) -> tuple[int, int, date, date]:
+    start, end = epoch_ns(start_text), epoch_ns(end_text)
+    start_local = start + applied_seconds(zone_name, start_offset, start) * NS
+    end_local = end + applied_seconds(zone_name, end_offset, end) * NS
     first = EPOCH_DATE + timedelta(days=start_local // DAY_NS)
     last = EPOCH_DATE + timedelta(days=end_local // DAY_NS)
     if last > first and end_local % DAY_NS == 0:
@@ -1608,7 +1615,8 @@ class R6ReadingRevisions(Checks):
     def test_revisions_from_the_real_processor_are_read(self) -> None:
         dates = {"steps-minimal": DAY, "steps-maximal": DAY, "steps-zero-and-negative-offsets": DAY,
                  "steps-leap-days": date(2000, 3, 1)}
-        self.assertEqual(set(STEPS_VECTORS), set(dates))
+        # The shared inventory may grow; this test needs only these four vectors.
+        self.assertLessEqual(set(dates), set(STEPS_VECTORS))
         for k, (name, day) in enumerate(sorted(dates.items())):
             with self.subTest(vector=name):
                 r = vector_rec(name, 71 + k)
@@ -1660,6 +1668,10 @@ class R6ReadingRevisions(Checks):
             "processor version": at(("processor_version",), "interpret-steps@2"),
             "policy identity": at(("policy_identity",), FALLBACK_IDENTITY),
             "body version": at(("body_schema", "body_version"), 2),
+            "body version true": at(("body_schema", "body_version"), True),
+            "body version as text": at(("body_schema", "body_version"), "1"),
+            "body version null": at(("body_schema", "body_version"), None),
+            "no body version": without(("body_schema", "body_version")),
             "body record type": at(("body_schema", "record_type"), "weight"),
             "body schema extra key": at(("body_schema", "numeric_fields"), []),
             "record identity": at(("record_id",), "2"),
@@ -1672,6 +1684,13 @@ class R6ReadingRevisions(Checks):
             "no end": without(("time", "end")),
             "no start": without(("time", "start")),
             "no time": without(("time",)),
+            "instant shape": at(("time", "shape"), "instant"),
+            "no shape": without(("time", "shape")),
+            "shape null": at(("time", "shape"), None),
+            "shape in another case": at(("time", "shape"), "Interval"),
+            "shape true": at(("time", "shape"), True),
+            "end null": at(("time", "end"), None),
+            "time an array": at(("time",), []),
             "no start instant": without(("time", "start", "instant")),
             "no end applied offset": without(("time", "end", "applied_offset")),
             "no end local date": without(("time", "end", "local_date")),
@@ -1698,6 +1717,7 @@ class R6ReadingRevisions(Checks):
                 for state in ("revision", "quarantine"):
                     bad = dataclasses.replace(ev(dataclasses.replace(r, state=state)), last_revision=changed)
                     self.refused(INVALID, arguments(items=others + [bad]))
+                    self.window_refused(DAY, others + [bad])
         # Re-encoding the real header unchanged is accepted, so each case above fails for its one change.
         self.derived([r], items=[dataclasses.replace(item, last_revision=header(lambda h: None))])
 
@@ -2438,72 +2458,93 @@ class R15HealthDataFree(Checks):
 
 # ---- R16 ----
 
-def scale_recs() -> list[Rec]:
-    """200,000 records on DAY under a three-origin combination policy: 170,000 disjoint 300 ms intervals, 20,000
-    that each overlap two of them, 6,000 crossings at both midnights, 2,000 from an excluded origin, and 2,000
-    without a usable revision."""
+SCALE_STATES = ("quarantine", "failed", "conflict", "policy-pending", "unmodeled", "failed-after-revision")
+
+
+def scale_plan() -> list[tuple[Rec, int, tuple[str, ...]]]:
+    """R16's day as 24,500 template records, each with the number of records that share its interval and the store
+    states those records cycle through. Under a three-origin combination policy:
+
+    - 20,000 single disjoint intervals: 19,980 of 3 s, 4 s apart, and 20 touching 5-minute buckets that end at the
+      next local midnight;
+    - 2,000 intervals of 4 s, 20 records each, that each also overlap two of the disjoint ones;
+    - 1,000 crossings at both midnights, 40 records each;
+    - 500 intervals from an excluded origin, 100 records each;
+    - 1,000 intervals without a usable revision, 50 records each, in six store states.
+    """
     rng = random.Random(16)
     origins = (ORIGIN_A, ORIGIN_B, ORIGIN_C)
     day_start = epoch_ns(utc_text(w("00:00"), "+00:00"))
     out = []
 
-    def add(start: int, end: int, origin: str, state: str = "revision") -> None:
-        out.append(Rec(len(out) + 1, ns_text(start), ns_text(end), rng.randrange(1, 1_000_001), origin,
-                       "+00:00", "+00:00", None, state))
+    def template(start: int, end: int, origin: str, copies: int = 1, states=("revision",)) -> None:
+        out.append((Rec(len(out) + 1, ns_text(start), ns_text(end), rng.randrange(1, 1_000_001), origin,
+                        "+00:00", "+00:00", None, states[0]), copies, tuple(states)))
 
-    slot = 500 * 10**6
-    for k in range(170_000):
-        add(day_start + k * slot, day_start + k * slot + 300 * 10**6, rng.choice(origins))
-    for k in rng.sample(range(169_999), 20_000):
-        add(day_start + k * slot + 200 * 10**6, day_start + k * slot + 600 * 10**6, rng.choice(origins))
-    for k in range(6_000):
+    slot = 4 * NS
+    for k in range(19_980):
+        template(day_start + k * slot, day_start + k * slot + 3 * NS, rng.choice(origins))
+    for k in range(20):
+        end = day_start + DAY_NS - k * 300 * NS
+        template(end - 300 * NS, end, rng.choice(origins))
+    for k in rng.sample(range(19_979), 2_000):
+        template(day_start + k * slot + 2 * NS, day_start + k * slot + 6 * NS, rng.choice(origins), 20)
+    for k in range(1_000):
         at = day_start if k % 2 else day_start + DAY_NS
-        add(at - rng.randrange(1, 5 * 60) * NS, at + rng.randrange(1, 5 * 60) * NS, rng.choice(origins))
-    for k in range(2_000):
+        template(at - rng.randrange(1, 300) * NS, at + rng.randrange(1, 300) * NS, rng.choice(origins), 40)
+    for k in range(500):
         start = day_start + rng.randrange(0, 86_000) * NS
-        add(start, start + 10 * NS, ORIGIN_D)
-    states = ("quarantine", "failed", "conflict", "policy-pending", "unmodeled", "failed-after-revision")
-    for k in range(2_000):
+        template(start, start + 10 * NS, ORIGIN_D, 100)
+    for k in range(1_000):
         start = day_start + rng.randrange(0, 86_000) * NS
-        add(start, start + 10 * NS, rng.choice(origins), states[k % len(states)])
-    # Ends at the next local midnight stay on DAY.
-    for k in range(0, 40, 2):
-        out[-1 - k] = dataclasses.replace(out[-1 - k], start=ns_text(day_start + DAY_NS - 60 * NS),
-                                          end=ns_text(day_start + DAY_NS))
-    rng.shuffle(out)
+        turn = k % len(SCALE_STATES)
+        template(start, start + 10 * NS, rng.choice(origins), 50, SCALE_STATES[turn:] + SCALE_STATES[:turn])
     return out
 
 
-def scale_slice(start: int, stop: int) -> None:
-    """Write the real revisions of scale records [start, stop) to stdout, for a parallel build."""
-    out = [(r.record_id, dataclasses.astuple(build_revision(r))) for r in scale_recs()[start:stop]]
-    sys.stdout.buffer.write(pickle.dumps(out))
+def replicated(revision: StepsRevision, source: Rec, copy: Rec, source_digest: str | None = None) -> StepsRevision:
+    """The source's real revision for a copy with another record identity and the same projection otherwise.
+
+    Only the header values that the identity determines change: the record, selection, and evidence identities, the
+    Source Identity, and the projection digest. They become what the processor writes for the copy, which the R16
+    test confirms on a sample.
+    """
+    old, new = ids(source), ids(copy)
+    header = revision.header_bytes
+    for key, before, after in (
+        ("record_id", source.record_id, copy.record_id),
+        ("selection_id", old[0], new[0]),
+        ("evidence_id", old[0] + 3, new[0] + 3),
+        ("source_identity", f"synthetic-steps-{source.record_id}", f"synthetic-steps-{copy.record_id}"),
+        ("projection_sha256", source_digest or sha(projection_bytes(source)), sha(projection_bytes(copy))),
+    ):
+        token = f'"{key}":"{before}"'.encode()
+        assert header.count(token) == 1, key
+        header = header.replace(token, f'"{key}":"{after}"'.encode())
+    return StepsRevision(new[1], new[0], revision.processor_version, revision.policy_identity, header,
+                         revision.body_bytes)
 
 
 @functools.lru_cache(maxsize=1)
 def scale_input() -> tuple[list[Rec], dict[int, StepsRevision], list[StepsEvidence]]:
-    """The scale records, their revisions from the published processor, and their store facts. The 200,000
-    revisions are built in parallel processes, each running the same processor on its own slice."""
-    recs = scale_recs()
-    workers = max(1, min(8, os.cpu_count() or 1))
-    if workers == 1:
-        revisions = {r.record_id: build_revision(r) for r in recs}
-    else:
-        env = dict(os.environ)
-        env["PYTHONDONTWRITEBYTECODE"] = "1"
-        env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(HERE), env.get("PYTHONPATH", "")]))
-        bounds = [len(recs) * k // workers for k in range(workers + 1)]
-        processes = [subprocess.Popen(
-            [sys.executable, "-c", f"import test_derive_daily_steps_1 as t; t.scale_slice({start}, {stop})"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, cwd=str(ROOT))
-            for start, stop in zip(bounds, bounds[1:])]
-        revisions = {}
-        for process in processes:
-            data, errors = process.communicate(timeout=900)
-            if process.returncode != 0:
-                raise AssertionError(f"scale build failed ({process.returncode}):\n{errors.decode()[-3000:]}")
-            revisions.update((record_id, StepsRevision(*fields)) for record_id, fields in pickle.loads(data))
-    assert len(revisions) == len(recs)
+    """The 200,000 scale records, their revisions, and their store facts. Each template's revision comes from the
+    published processor; the other records sharing its interval get it under their own identities."""
+    plan = scale_plan()
+    rng = random.Random(61)
+    free = list(range(len(plan) + 1, SCALE_SIZE + 1))
+    rng.shuffle(free)
+    identities = iter(free)
+    recs, revisions = [], {}
+    for template, copies, states in plan:
+        revision = build_revision(template)
+        digest = sha(projection_bytes(template))
+        recs.append(template)
+        revisions[template.record_id] = revision
+        for k in range(1, copies):
+            copy = dataclasses.replace(template, record_id=next(identities), state=states[k % len(states)])
+            recs.append(copy)
+            revisions[copy.record_id] = replicated(revision, template, copy, digest)
+    rng.shuffle(recs)
     return recs, revisions, [facts(r, revisions[r.record_id]) for r in recs]
 
 
@@ -2511,6 +2552,14 @@ class R16Scale(Checks):
     def test_large_day_is_derived(self) -> None:
         recs, revisions, items = scale_input()
         self.assertEqual(len(items), SCALE_SIZE)
+        self.assertEqual(len({r.record_id for r in recs}), SCALE_SIZE)
+        # A replicated revision is exactly what the processor writes for its record.
+        templates = {template.record_id for template, _, _ in scale_plan()}
+        for r in random.Random(62).sample([r for r in recs if r.record_id not in templates], 64):
+            real = build_revision(r)
+            self.assertEqual((revisions[r.record_id].header_bytes, revisions[r.record_id].body_bytes),
+                             (real.header_bytes, real.body_bytes))
+            self.assertEqual(revisions[r.record_id], real)
         combination = [policy(70, (ORIGIN_A, ORIGIN_B, ORIGIN_C))]
         expected = model(DAY, recs, combination, POSITIONS, revisions=lambda r: revisions[r.record_id])
         timer = hasattr(signal, "setitimer") and hasattr(signal, "SIGALRM")
@@ -2531,8 +2580,9 @@ class R16Scale(Checks):
         self.assertLess(elapsed, SCALE_LIMIT_SECONDS)
         self.check_summary(result, expected, readable=False)
         coverage = result.header.coverage
-        self.assertGreater(coverage.contributing, 100_000)
-        self.assertGreater(coverage.unresolved, 40_000)
+        self.assertGreater(coverage.contributing, 15_000)
+        self.assertGreater(coverage.unresolved, 80_000)
+        self.assertGreater(sum(dataclasses.astuple(coverage)), 140_000)
         self.assertEqual(result.header.evidence_conditions, ("source-conflict", "unallocatable-interval"))
 
 

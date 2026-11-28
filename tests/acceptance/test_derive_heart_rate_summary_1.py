@@ -301,7 +301,7 @@ def other(record_id: int, fact: str, placement: Outcome, *, origin: str = ORIGIN
     if fact == "failed":
         return RecordEvidence(record_id, selection_id, kind, origin, "projection", None, True, placement)
     if fact == "failed-after-revision":
-        # The earlier outcome is the last revision itself, so both readings of a record's span agree.
+        # The earlier outcome is the last revision itself; R7 places the record by its last revision either way.
         return RecordEvidence(record_id, selection_id, kind, origin, "projection", placement, True, placement)
     outcome_kind = "quarantine" if fact in ("quarantine", "failed-after-quarantine") else fact
     outcome = Outcome(8000 + record_id, outcome_kind, V, policy_identity, None, None, None)
@@ -352,7 +352,8 @@ def window_dates(day: date) -> list[date]:
 
 
 def span_of(record: RecordEvidence) -> tuple[date, date]:
-    placing = record.outcome if record.outcome is not None and record.outcome.kind == "revision" else record.last_revision
+    """A usable revision record is placed by its current revision; every other record by its last revision (R7)."""
+    placing = record.outcome if is_usable(record) else record.last_revision
     return placing.first_date, placing.last_date
 
 
@@ -420,8 +421,11 @@ def model(day: date, evidence, policies, processor_version: str = V) -> Expectat
             if when is None:
                 undated += 1
                 keep = any(r.record_id in admitted[w] for w in dates if on(r, w))
+            elif when in admitted:
+                keep = r.record_id in admitted[when]
             else:
-                keep = r.record_id in admitted.get(when, ())
+                # Dated outside the window: no window date can judge it, so it is always resolved (R8).
+                keep = True
             if keep:
                 observations.append((r.record_id, index, r.source_system_kind, r.origin, instant, bpm))
     by_instant: dict[int, list] = {}
@@ -601,10 +605,8 @@ GENERATED_FACTS = ("revision",) * 13 + ("failed", "failed-after-revision", "fail
 
 def generated_window(seed: int, *, fallback: bool = True) -> tuple[list[RecordEvidence], list[SelectionPolicy]]:
     """A seeded window around D: several origins and offsets, intervals across midnight, offsets that disagree on a
-    date, instants shared across records and dates, policies, and every processing fact.
-
-    A sample whose local date lies outside the window, or an undated one in a record whose span leaves the window,
-    gets an instant no other sample has: which of those samples the unit resolves is not pinned (see the spec)."""
+    date, instants shared across records and dates, including samples dated outside the window, policies, and every
+    processing fact."""
     rng = random.Random(seed)
     low, high = D - 2 * DAY, D + 2 * DAY
     origins = [A, B, C] + ([(KIND_B, ORIGIN_A)] if rng.random() < 0.3 else [])
@@ -614,6 +616,8 @@ def generated_window(seed: int, *, fallback: bool = True) -> tuple[list[RecordEv
         midnight = at(D + k * DAY)
         shared += [midnight + rng.randrange(-6, 6) * HOUR + rng.randrange(2) * NS for _ in range(3)]
         shared.append(midnight + 12 * HOUR + rng.randrange(2) * NS)
+    # Instants on D-3 and D+3, so samples dated outside the window meet undated and dated ones inside it.
+    shared += [at(D + k * DAY) + rng.randrange(-4, 5) * HOUR for k in (-2, 3) for _ in range(3)]
     shared = sorted(set(shared))
     bpms = rng.sample((58, 60, 61, 72, 73, 140), rng.randrange(2, 4))
     # Each shared instant has a usual value, so equal readings group more often than they tie.
@@ -625,24 +629,33 @@ def generated_window(seed: int, *, fallback: bool = True) -> tuple[list[RecordEv
         no_offsets = fallback and rng.random() < 0.1
         start_offset = "+00:00" if no_offsets else rng.choice(OFFSETS)
         end_offset = start_offset
-        if not no_offsets and rng.random() < 0.25:
-            end_offset = rng.choice([o for o in OFFSETS if offset_seconds(o) >= offset_seconds(start_offset)])
+        edge = rng.random()
+        if not no_offsets and (rng.random() < 0.25 or 0.25 <= edge < 0.35):
+            end_offset = rng.choice([o for o in OFFSETS if offset_seconds(o) > offset_seconds(start_offset)]
+                                    or [start_offset])
         while True:
-            start = at(D) + rng.randrange(-40, 34) * HOUR + rng.randrange(3600) * NS
-            end = start + rng.choice((0, 1, 2, 3, 5, 8, 11, 23, 30)) * HOUR + rng.randrange(3600) * NS
+            if edge < 0.15:
+                # Straddles the window's last date.
+                start = at(D + 2 * DAY) + rng.randrange(0, 20) * HOUR + rng.randrange(3600) * NS
+                end = start + rng.choice((23, 30, 47)) * HOUR
+            elif edge < 0.25:
+                # Straddles the window's first date.
+                start = at(D - 4 * DAY) + rng.randrange(0, 24) * HOUR + rng.randrange(3600) * NS
+                end = start + rng.choice((30, 47, 60)) * HOUR
+            elif edge < 0.35:
+                # From D past D+3, with offsets that disagree: undated samples meet samples dated outside the window.
+                start = at(D) + rng.randrange(0, 20) * HOUR + rng.randrange(3600) * NS
+                end = start + rng.choice((60, 71, 80)) * HOUR
+            else:
+                start = at(D) + rng.randrange(-40, 34) * HOUR + rng.randrange(3600) * NS
+                end = start + rng.choice((0, 1, 2, 3, 5, 8, 11, 23, 30, 47, 71)) * HOUR + rng.randrange(3600) * NS
             first, last = local_date_of(start, start_offset), local_date_of(end, end_offset)
             if first <= high and last >= low:
                 break
-        inside = low <= first and last <= high
         candidates = [s for s in shared if start <= s <= end]
         samples = []
         for _ in range(rng.randrange(0, 9)):
             instant = rng.choice(candidates) if candidates and rng.random() < 0.75 else rng.randrange(start, end + 1)
-            if instant in shared:
-                first_date, last_date = local_date_of(instant, start_offset), local_date_of(instant, end_offset)
-                if (first_date == last_date and not low <= first_date <= high) or (first_date != last_date
-                                                                                    and not inside):
-                    instant = rng.randrange(start, end + 1)
             samples.append((instant, usual[instant] if instant in usual and rng.random() < 0.8 else rng.choice(bpms)))
         if samples and rng.random() < 0.2:
             instant, _ = rng.choice(samples)
@@ -688,7 +701,7 @@ def generated_window(seed: int, *, fallback: bool = True) -> tuple[list[RecordEv
 @functools.cache
 def generated_windows() -> tuple[tuple[list[RecordEvidence], list[SelectionPolicy]], ...]:
     # Built once per process: every value in them is frozen, and no test changes the lists.
-    return tuple(generated_window(seed) for seed in range(90))
+    return tuple(generated_window(seed) for seed in range(120))
 
 
 # ---- Scenarios shared by several tests ----
@@ -941,6 +954,28 @@ def failure_cases() -> list[tuple[str, str, dict, str | None]]:
          window(evidence=[first, second, dataclasses.replace(quarantined, outcome=None)]), None),
         ("summary_contract refuses", VIOLATED, window(), "build_summary"),
         ("duplicate_observation_contract refuses", VIOLATED, window(), "resolve"),
+    ]
+
+
+def window_failure_cases() -> list[tuple[str, str, dict, str]]:
+    """Each refused call of evidence_window among marker evidence, built fresh."""
+    def window(local_date, evidence) -> dict:
+        return {"local_date": local_date, "evidence": evidence}
+
+    def marked() -> list:
+        return marker_window()["evidence"]
+
+    first = marked()[0]
+    return [
+        ("window: local date as datetime", INVALID, window(datetime(2026, 1, 15, 7, 35), marked()), "evidence_window"),
+        ("window: record identity 0", INVALID,
+         window(date(2026, 1, 15), [dataclasses.replace(first, record_id=0)] + marked()[1:]), "evidence_window"),
+        ("window: origin as bytes", INVALID,
+         window(date(2026, 1, 15), marked() + [dataclasses.replace(first, origin=MARKER_ORIGIN.encode())]),
+         "evidence_window"),
+        ("window: non-evidence element", INVALID, window(date(2026, 1, 15), [dataclasses.astuple(first)] + marked()),
+         "evidence_window"),
+        ("window: non-iterable evidence", INVALID, window(date(2026, 1, 15), first), "evidence_window"),
     ]
 
 
@@ -2182,6 +2217,20 @@ class R7Standings(Checks):
                 self.assertIn(2, standings(self.derived([anchor, quiet])))
                 self.assertIn(2, standings(self.derived([anchor, quiet], local_date=D - DAY)))
                 self.assertNotIn(2, standings(self.derived([anchor, quiet], local_date=D + DAY)))
+        # A failed record whose older outcome spans D and whose last revision spans D+1 is placed on D+1 only (settles).
+        older = spanning(1, D)
+        newer = spanning(1, D + DAY, outcome_id=9999)
+        failed = dataclasses.replace(other(1, "failed-after-revision", older), last_revision=newer)
+        self.assertEqual((failed.outcome.first_date, failed.last_revision.first_date), (D, D + DAY))
+        result = self.derived([failed])
+        self.assertEqual((standings(result), result.header.primary_state), ({}, "missing"))
+        result = self.derived([failed], local_date=D + DAY)
+        self.assertEqual((standings(result), result.header.primary_state), ({1: "failed"}, "failed"))
+        # The same for an older Quarantine or Unmodeled outcome: the outcome has no span, the last revision places it.
+        for kind in ("quarantine", "unmodeled"):
+            record = dataclasses.replace(placed(1, D + DAY, fact=kind), job_failed=True)
+            self.assertEqual(standings(self.derived([record])), {})
+            self.assertEqual(standings(self.derived([record], local_date=D + DAY)), {1: "failed"})
 
 
 # ---- R8 ----
@@ -2314,6 +2363,24 @@ class R8ResolvingAndPlacing(Checks):
         self.assertIn((2, 1), {(o.record_id, o.index) for o in given})
         self.assertNotIn(5, {o.record_id for o in given})
         self.assertNotIn(6, {o.record_id for o in given})
+        # A sample dated outside the window is resolved too (settles). One undated sample (start +00:00, end +03:00)
+        # and one dated D+4 share 2026-01-19T22:30:00Z: they tie, so both records are attributed to D.
+        instant = at(D + 4 * DAY, 22, 30)
+        undated = series(21, [(instant, 72)], start=at(D, 12), end=at(D + 5 * DAY, 1), offset="+00:00",
+                         end_offset="+03:00")
+        later = series(22, [(instant, 73)], start=at(D, 12), end=at(D + 5 * DAY, 1), offset="+00:00")
+        self.assertNotIn("local_date", json.loads(undated.outcome.body_bytes)["samples"][0])
+        self.assertEqual(json.loads(later.outcome.body_bytes)["samples"][0]["local_date"], (D + 4 * DAY).isoformat())
+        with spying("resolve") as boundary:
+            result = self.derived([undated, later])
+        self.assertEqual(sorted((o.record_id, o.index) for o in boundary[0][0]), [(21, 0), (22, 0)])
+        self.assertEqual(standings(result), {21: "unresolved", 22: "unresolved"})
+        self.assertEqual(result.header.evidence_conditions, ("equal-time-conflict", "unallocatable-interval"))
+        # With one value, the two are a group across dates: still both unallocatable on D, with no tie.
+        same = series(22, [(instant, 72)], start=at(D, 12), end=at(D + 5 * DAY, 1), offset="+00:00")
+        result = self.derived([undated, same])
+        self.assertEqual(standings(result), {21: "unresolved", 22: "unresolved"})
+        self.assertEqual(result.header.evidence_conditions, ("unallocatable-interval",))
         # A group across midnight is one resolution, seen once: records 3 (on D, A) and 8 (on D+1, B) share it.
         shared = [res for res in expect.resolutions if {m[0] for m in res.members} == {3, 8}]
         self.assertEqual(len(shared), 1)
@@ -2669,6 +2736,11 @@ class R12Summary(Checks):
             stats["ties on D"] += sum(1 for res in expect.resolutions if res.tie and res.placed_on == D)
             stats["unplaced on D"] += len(expect.concerning)
             stats["cross-date"] += sum(1 for res in expect.resolutions if len(res.dated) >= 2)
+            low, high = D - 2 * DAY, D + 2 * DAY
+            outside = [res for res in expect.resolutions if len(res.members) >= 2
+                       and any(not low <= when <= high for when in res.dated)]
+            stats["outside the window"] += len(outside)
+            stats["outside the window, on D"] += sum(1 for res in outside if res in expect.concerning)
             stats["undated"] += expect.undated
             stats["selection-unresolved D"] += D in expect.unsettled
             stats["policy on D"] += expect.policy is not None
@@ -2679,7 +2751,8 @@ class R12Summary(Checks):
         for name, least in (("contributing", 40), ("unresolved", 40), ("in-conflict", 5), ("failed", 5),
                             ("quarantined", 5), ("policy-pending", 3), ("groups", 10), ("ties on D", 5),
                             ("unplaced on D", 10), ("cross-date", 5), ("undated", 20), ("selection-unresolved D", 10),
-                            ("policy on D", 20), ("value", 20), ("pending", 2)):
+                            ("policy on D", 20), ("value", 20), ("pending", 2),
+                            ("outside the window", 30), ("outside the window, on D", 2)):
             self.assertGreaterEqual(stats[name], least, name)
 
 
@@ -2746,15 +2819,20 @@ class R13Scale(Checks):
 class R14HealthDataFree(Checks):
     def captured(self, arguments: dict, stand_in: str | None) -> HeartRateSummaryFailure:
         # assertRaises clears the traceback, so the failure is caught by hand while its traceback is attached.
-        context = refusing(stand_in) if stand_in else contextlib.nullcontext([])
+        # The stand-in "evidence_window" calls that operation instead of the derivation.
+        window = stand_in == "evidence_window"
+        context = refusing(stand_in) if stand_in and not window else contextlib.nullcontext([])
         with context as calls:
             try:
-                derive(**arguments)
+                if window:
+                    evidence_window(**arguments)
+                else:
+                    derive(**arguments)
             except HeartRateSummaryFailure as failure:
-                if stand_in:
+                if stand_in and not window:
                     self.assertTrue(calls, "the stand-in was not called through its module")
                 return failure
-        self.fail("derive_heart_rate_summary did not raise HeartRateSummaryFailure")
+        self.fail("the operation did not raise HeartRateSummaryFailure")
 
     def check_failure(self, failure: HeartRateSummaryFailure, name: str, arguments: dict) -> None:
         self.assertIs(type(failure), HeartRateSummaryFailure)
@@ -2801,20 +2879,8 @@ class R14HealthDataFree(Checks):
         cases = [case for case in failure_cases() if case[3] is None]
         self.assertEqual({case[1] for case in cases}, {INVALID, UNSUPPORTED, PENDING})
         self.check_cases(cases)
-        # The evidence window's refusals too.
-        for name, arguments in (("window local date", {"local_date": datetime(2026, 1, 15), "evidence": ()}),
-                                ("window element", {"local_date": D,
-                                                    "evidence": [dataclasses.astuple(marker_window()["evidence"][0])]})):
-            with self.subTest(name):
-                try:
-                    evidence_window(**arguments)
-                except HeartRateSummaryFailure as failure:
-                    self.assertEqual(failure.args, (INVALID,))
-                    self.assertIsNone(failure.__cause__)
-                    self.assertIsNone(failure.__context__)
-                    self.assert_marker_free("".join(traceback.format_exception(failure)))
-                else:
-                    self.fail("evidence_window did not refuse")
+        # The evidence window's refusals get the same checks, walker included.
+        self.check_cases(window_failure_cases())
 
     def test_upstream_defect_is_invariant_violated(self) -> None:
         cases = [case for case in failure_cases() if case[3] is not None]

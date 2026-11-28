@@ -189,7 +189,7 @@ Proposed tests: `test_value_exists_exactly_with_a_contributor`, `test_states_and
 
 - The body is the canonical bytes of `{"steps": n}`, where `n` is the exact integer sum of the contributing counts.
 - It is present exactly when at least one record contributes.
-- A sum above 2^53 − 1 cannot be written exactly under `summary-contract@1` R11, and is `daily-steps-total-out-of-range` (Decision 11).
+- The total's domain is the integers from 1 to 2^53 − 1, every one of which is exact in binary64. A larger sum is `daily-steps-total-out-of-range` (Decision 11). This is this unit's own bound: `summary-contract@1` R11 accepts any canonical finite binary64 token, including 2^53 itself, but above 2^53 − 1 not every integer is exact, so a total there could not be trusted to be the exact sum.
 
 Proposed tests: `test_body_is_the_exact_sum`, `test_body_is_canonical_and_absent_without_value`, `test_total_beyond_safe_integer_is_refused`.
 
@@ -287,6 +287,7 @@ Each item is the drafter's recommendation for the Operator to approve or change.
 11. **A total too large to write exactly.** `summary-contract@1` R11 allows only numbers that are exact in binary64, so integers up to 2^53 − 1 (about 9 quadrillion).
     - **Recommended:** refuse with `daily-steps-total-out-of-range`. A real day cannot reach it: each record holds at most 1,000,000 steps, so it needs billions of records in one day.
     - Alternative: write the total as decimal text. Always exact, but `compose-steps-range` must parse text for a case that cannot happen.
+    - Correction after the implementer's review, with the decision unchanged: `summary-contract@1` R11 accepts every canonical finite binary64 number, so 2^53 itself would be accepted. The cap of 2^53 − 1 is this unit's chosen exact-integer domain, the largest range in which every integer is exact in binary64, not an upstream impossibility (R13).
 
 12. **Which processor versions this version reads.**
     - **Recommended:** `interpret-steps@1` only. A new Steps processor version means a new body version, so a new version of this unit must read it. Until then the caller gets `daily-steps-processor-unsupported`.
@@ -312,7 +313,7 @@ The inputs cell and the dependencies are unchanged.
 ## Ground rules
 
 - **Data.** Python only, standard library plus the published `summary_contract`, `interpret_steps`, and `interpret_source_projection`. All identities, origins, instants, counts, and dates are synthetic. No store is opened.
-- **Revisions.** Every revision the suite uses is built through the published `interpret` with `interpret_steps.PROCESSOR`, from hand-built Steps projections, with synthetic Fallback Timezone Policies where offsets are absent. Tests that need bad bytes change real bytes.
+- **Revisions.** Every revision the suite uses is built through the published `interpret` with `interpret_steps.PROCESSOR`, from hand-built Steps projections, with synthetic Fallback Timezone Policies where offsets are absent. Tests that need bad bytes change real bytes. R16's day reuses each processor revision for the records that share its interval, under their own identities (Freeze prerequisites).
 - **Model.** The suite has its own short reference model of R7–R13 and compares every summary's bytes with it, including on generated days with many origins, crossings, and overlaps.
 - **Markers.** Distinctive counts and origin names show that no failure or `repr` carries them.
 - **Unbound inputs, reviewed rather than frozen.** The binding is the contract, this spec, the suite, the runner, and the effects declaration. These stay outside it:
@@ -326,7 +327,7 @@ The inputs cell and the dependencies are unchanged.
 After Gate A, the executable pack adds:
 - the suite `tests/acceptance/test_derive_daily_steps_1.py`: 57 tests, one per proposed name in R1–R16, grouped by requirement;
 - the runner `tests/acceptance/run_derive_daily_steps_1.sh`, which runs only this suite;
-- no fixture files. The suite reads the four Steps vectors in `projection/v1/vectors/positive.json` and builds every other projection by hand;
+- no fixture files. The suite reads four named Steps vectors in `projection/v1/vectors/positive.json`, requiring only that they are present, and builds every other projection by hand;
 - the Interface stub `src/activity_tracker_portal/derive_daily_steps.py`:
   - the real constants, with `PROCESSOR_VERSION` read from `interpret_steps.PROCESSOR`;
   - the real frozen dataclasses `StepsRevision`, `StepsOutcome`, `StepsEvidence`, and `SelectionPolicy`, with the R15 representations: `StepsRevision`'s two byte fields, `StepsEvidence`'s source-system kind and origin, and `SelectionPolicy`'s origins and both dates have `repr=False`;
@@ -342,6 +343,8 @@ After Gate A, the executable pack adds:
 
 **Fixtures.** Every revision comes from the published `interpret` with `interpret_steps.PROCESSOR`, through a `ProcessingInput` the suite builds from the projection bytes. Absent offsets use a synthetic Fallback Timezone Policy for `Asia/Kolkata`, `Pacific/Chatham`, or `UTC`. Bad bytes are real bytes, decoded, changed in one place, and re-encoded canonically. A body change also updates the header's `body_sha256`, so each case has exactly one fault. A second source-system kind cannot come from the processor, which always writes `health-connect`. It is made the same way.
 
+R16 builds 24,500 template revisions through the processor. The other 175,500 records each share a template's projection except for their own record identity. They reuse its revision with only the identity-determined header values changed: record, selection, and evidence identities, Source Identity, and projection digest. The test rebuilds 64 sampled copies through the processor and requires byte-identical results, so every record's bytes are what the processor writes for it.
+
 **Refinements the tests pin beyond the approved text.** These are the drafter's choices, for the approver to confirm or escalate. No test needed a change to approved semantics.
 - **Origins** (*settles*): an origin is the `(source_system_kind, origin)` pair, both for counting origins under R7 and for a policy's membership. The same origin text under two kinds is two origins.
 - **Several origins with no policy** (*settles*): R10 applies only to records that pass R7, so overlaps among several unselected origins are not judged. Such a day reports `selection-unresolved`, and `unallocatable-interval` only when one of its records crosses a date (R9 applies on its own).
@@ -356,8 +359,11 @@ After Gate A, the executable pack adds:
   - `body_schema` has exactly its two keys;
   - the body has exactly the one key `count`, holding a JSON integer, so `4321.0` and `4.321e3` are refused;
   - a missing `time`, `start`, `end`, `instant`, `applied_offset`, or `local_date` is refused, as are an unparseable instant and either endpoint's wrong local date;
+  - `time.shape` must be exactly `"interval"`: `"instant"`, another case, `true`, `null`, and a missing shape are refused, as are a `null` end and a `time` that is not an object;
+  - `body_schema.body_version` must be the JSON integer `1`: `true`, `"1"`, `null`, and a missing version are refused, so a check that `True == 1` passes is wrong;
+  - every R6 case is refused by `derive_daily_steps` and by `evidence_window`, for a record with a current revision and for one placed by an older revision;
   - re-encoding a real header unchanged is accepted, so the unit may not require the processor's exact byte form beyond what R6 lists. Not pinned: canonical form of header bytes, duplicate keys, or other offset spellings.
-- **Count bound** (*settles*): the unit reads `interpret_steps.COUNT_MIN` and `COUNT_MAX` through that module when it reads a body. A real day cannot reach 2^53, so R13's refusal is provoked by widening `COUNT_MAX` to 2^53 − 1 for the processor and the unit together. Totals of exactly 2^53 − 1 are accepted. 2^53 is refused, although `summary-contract@1` alone would accept it. Counts that do not contribute never reach the limit.
+- **Count bound** (*settles*): the unit reads `interpret_steps.COUNT_MIN` and `COUNT_MAX` through that module when it reads a body. A real day cannot reach 2^53, so R13's refusal is provoked by widening `COUNT_MAX` to 2^53 − 1 for the processor and the unit together. Totals of exactly 2^53 − 1 are accepted. 2^53 is refused, although `summary-contract@1` alone would accept it: the bound is this unit's exact-integer domain, not an upstream limit (R13, and the correction under Decision 11). Counts that do not contribute never reach the limit.
 - **Placement (R8):** midnight is judged under the end's applied offset, to the nanosecond, and spelled in any of the four instant precisions. An end at local midnight on the start's own date, after an offset change, stays on that one date. The `steps-zero-and-negative-offsets` vector is such a case. A backward offset jump spans every date from the end's to the start's. A whole day from midnight to midnight is on one date.
 - **Records without a usable revision (R11):** a failed, quarantined, Policy-Pending, Unmodeled, or conflicting record whose last revision crosses a date is listed on each date it touches. It reports no condition, because R9 speaks of a current revision. A failed record's entry carries its latest selection. An Unmodeled record alone gives `unresolved` with no condition.
 - **Watermark (R14):** the header's watermark equals what `summary_contract.build_summary` builds from the same positions, which are given in any order and as any iterable. Refused positions include none at all, a repeated installation, sequence 0, `True`, or text, naive times, a `date` for a time, and processing before receipt. Each is refused on a measured, missing, unresolved, and pending day.
@@ -370,11 +376,17 @@ After Gate A, the executable pack adds:
   "Holds" means what the walker of `duplicate-observation-contract@1` can reach, which the suite reuses unchanged. It cannot open itertools iterators, which lost `__reduce__` in Python 3.14, or other C-level objects that expose nothing. Those are a residual. The suite does not count shared vocabulary strings as input, such as `"none"`, `"revision"`, `"projection"`, and the processor version. An implementation's own constants may be those same objects.
 - **Representations:** the suite checks that no origin, source-system kind (*settles*: it is treated like the origin), count, instant, offset, date, or byte content appears. Identities, kinds, versions, and flags remain. The stub also shows each revision's policy identity, which is an identity.
 - **R16:**
-  - the day has 200,000 records under a three-origin combination policy: 170,000 disjoint 300 ms intervals, 20,000 that each overlap two of them, 6,000 crossings at both midnights, 2,000 from an excluded origin, and 2,000 without a usable revision, 20 of which end at the next midnight;
-  - the limit is 150 s of wall time for one call, in the test process. Where the platform has `SIGALRM`, a timer stops a call that runs past it;
-  - the reference implementation took 6.9 to 11.1 s on the drafting machine (Apple M2), so the limit is about 14 times its slowest run;
-  - the 200,000 revisions are built by the published processor in up to eight parallel processes, about 18 s, before the timed call;
-  - "sorts once and is otherwise linear" is not checked directly. A quadratic overlap search fails the limit.
+  - the day has 200,000 records under a three-origin combination policy, from 24,500 template intervals:
+    - 20,000 single disjoint intervals: 19,980 of 3 s, 4 s apart, and 20 touching 5-minute buckets that end at the next local midnight;
+    - 2,000 intervals of 4 s, 20 records each, each also overlapping two disjoint ones;
+    - 1,000 crossings at both midnights, 40 records each;
+    - 500 intervals from an excluded origin, 100 records each;
+    - 1,000 intervals without a usable revision, 50 records each, cycling through six store states;
+  - so the unit reads 200,000 revisions, attributes 150,000, and sorts the 60,000 single-day candidate intervals, of which about 16,000 contribute;
+  - the limit is 300 s of wall time for one call, in the test process. Where the platform has `SIGALRM`, a timer stops a call that runs past it;
+  - the reference implementation took 21 to 26 s of wall time, and 11 to 12 s of CPU, on the drafting machine (Apple M2) while three other suites ran at a load average above 100. The limit is more than ten times the slowest of those runs. Unloaded, the same implementation took 6.9 to 11.1 s on the earlier 200,000-record day;
+  - "sorts once and is otherwise linear" is not checked directly. A quadratic overlap search, about 2 × 10^10 comparisons, fails the limit;
+  - the fixture runs in the test process, with no child processes. It costs about 22 s of CPU on a loaded machine, against about 94 s for building all 200,000 revisions through the processor. The suite peaks at about 640 MB of memory.
 - **Scope map:** the R1 test requires the row to say "any summary-contract primary state" (Decision 14), "day-crossing", "overlapping", "unresolved", and "exact Steps total". It bans no wording.
 - **The purity test** is `duplicate-observation-contract@1`'s, unchanged in its guards:
   - it runs in a subprocess with an audit hook;
@@ -387,20 +399,27 @@ After Gate A, the executable pack adds:
 
   It preloads `summary_contract`, `interpret_steps`, `interpret_source_projection`, and `unittest.mock`, and builds every input through the processor before the calls begin. It then runs the scenario twice and checks both runs. The scenario holds 18 calls: eight derivations that give summaries, eight refusals covering every failure name (including the upstream stand-in and a widened total), and two `evidence_window` calls, one of them refused. Both runs must be equal.
 
-**Passability.** A throwaway reference implementation, kept outside the repository, passes all 57 tests. Each of 75 incorrect implementations fails at least one test. Two more pass:
+**Passability.** A throwaway reference implementation, kept outside the repository, passes all 57 tests. The whole suite took 62 s and 41 s of CPU at a load average near 200. Each of 77 incorrect implementations fails at least one test. Two more pass:
 - one totals the counts as floats. It is equivalent here: a float sum of positive integers is exact for every total up to 2^53 − 1, and anything larger is refused either way;
 - one keeps the input in an `itertools.chain` in the raising frame. The walker cannot open it, so this is a residual.
 
-The 75 are:
+The 77 are:
 - **Decisions 1 and 2, crossings and midnight:** a crossing count given whole to the start date or to the end date; a crossing placed only on its start date; a crossing split in proportion to its time on each date; ends at midnight not half-open; midnight judged under the start's offset or in UTC; instants truncated to microseconds.
 - **Decisions 3–6, origins and overlaps:** overlaps deduplicated, summed, or settled by keeping the longest; touching intervals treated as overlapping; overlap judged only against the previous interval; a combination policy treated as unresolved; overlaps judged across several unselected origins; only cross-origin overlaps unresolved; crossings blocking overlapping contributors; a crossing not counted as an origin; origins counted by text only, from every attributed record, or across all dates; a policy matched by origin text only; excluded records listed; inclusive policy bounds made exclusive; the first of two applicable policies used.
 - **Decision 7, standings:** a failed job using its older revision or keeping its quarantine; a failed entry keeping its outcome; Unmodeled quarantined or left out; Policy-Pending unresolved.
 - **Decisions 8 and 13, pending and upstream:** a pending record refused as input-invalid, or left out; pending checked before caller faults; an upstream defect refused as input-invalid; a `SummaryContractFailure` reaching the caller; no positions check before deriving; `build_summary` imported directly.
 - **Decisions 10–12, the body and versions:** the total written as a JSON float; unresolved counts included; no out-of-range check, or one off by one; the count bound read at import or not at all; processor support checked after the evidence's versions, or refused as input-invalid; versions not checked.
-- **Validation:** no local-date check; no body-digest check; a revision outcome with another policy identity accepted; contradictions checked only on the date; mappings accepted; `evidence_window` unchecked, or reaching a day either side.
+- **Validation:** no local-date check; no body-digest check; no interval-shape check; `body_version` compared so that `true` passes (Sol's two survivors); a revision outcome with another policy identity accepted; contradictions checked only on the date; mappings accepted; `evidence_window` unchecked, or reaching a day either side.
 - **State and input:** mutating the input list; a result cache shared between calls; a quadratic overlap search, stopped by R16's timer.
 - **Failures:** raising inside the handler; raising `from None`; keeping the caller's exception as context; keeping the input in the raising frame, in a closure cell, a lambda default, a list iterator, a generator, or a `functools.partial`; keeping a parsed total in the raising frame; raising from a deeper frame that holds the input.
 - **Purity:** reading the clock; reading the clock only on a refusal path; reading `os.environb`; calling `os.getenv`; calling `os.stat` on the module's own file; reading the host timezone database; logging.
+
+**Implementer review resolutions.** Sol's read-only review of the pack at b4ee017 found no test that a correct implementation could not pass. It made three should-fix findings and two notes, and each is resolved:
+1. **Vector inventory (should-fix).** `test_revisions_from_the_real_processor_are_read` required the four Steps vectors to be the whole shared inventory, so adding a vector to `projection/v1` would fail this pack. It now requires only that the four it uses are present.
+2. **R6 gaps (should-fix).** No case changed or removed `time.shape`, and `body_version` was compared in a way that let JSON `true` pass as `1`. The suite now refuses an `"instant"`, missing, `null`, `true`, or differently cased shape, a `null` end, a `time` that is not an object, and a `body_version` of `true`, `"1"`, `null`, or none. Every R6 case now also runs through `evidence_window`. Both of Sol's surviving mutants now fail: ignoring the shape, and accepting `true` as the version.
+3. **Scale-fixture subprocesses (should-fix).** The parallel build started up to eight workers with no cleanup on timeout, worker failure, or bad output. The suite no longer starts any. R16 now builds 24,500 template revisions through the processor in the test process, and gives the records that share a template's interval its revision under their own identities. A sampled rebuild through the processor confirms those bytes exactly (see "Fixtures"). This removes the cleanup problem, cuts the fixture's CPU about fourfold, and keeps 200,000 real revisions to read, 150,000 records to attribute, and 60,000 intervals to sort.
+4. **CI resources (note).** With no child processes, the suite no longer depends on `os.cpu_count()` or a container's CPU quota, and its peak memory is about 640 MB in one process. R16's limit rose from 150 s to 300 s, so it stays more than ten times a reference run even on a heavily loaded machine (see "R16"). A quadratic search still fails it by orders of magnitude.
+5. **Safe-integer rationale (note).** R13 said a total above 2^53 − 1 cannot be written under `summary-contract@1` R11. R11 in fact accepts 2^53 as a canonical binary64 token. R13 now states the cap as this unit's own exact-integer domain, and Decision 11 carries a correction note. The behavior and the tests are unchanged. The approver should still confirm the `COUNT_MAX` read-through-module rule (under "Count bound") as an implementation constraint at freeze.
 
 The implementer reviews the pack read-only for tests that a correct implementation could not pass, and those findings are resolved before freeze. The approver then confirms at Gate B that the pack carries this draft, that RED is genuine, that the effects declaration is empty as the contract says, and that the residuals below are complete.
 

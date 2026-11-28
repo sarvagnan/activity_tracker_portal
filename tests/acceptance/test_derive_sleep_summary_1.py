@@ -80,6 +80,9 @@ VIOLATED = "sleep-summary-invariant-violated"
 STANDINGS = ("contributing", "unresolved", "in-conflict", "policy-pending", "failed", "quarantined")
 
 HC = "health-connect"
+# Another source-system kind, as in the sibling Weight pack. Its records share origin strings with Health Connect
+# ones but are other origins: an origin is the (source_system_kind, origin) pair.
+OTHER_KIND = "synthetic-kind"
 ORIGIN_A = "org.synthetic.sleep.alpha"
 ORIGIN_B = "org.synthetic.sleep.beta"
 ORIGIN_C = "org.synthetic.sleep.gamma"
@@ -211,7 +214,7 @@ class Night:
 
     `stages` holds (start_ns, end_ns, code) in source order. Offsets are minutes, or None to let the fallback `zone`
     attribute that endpoint. `outcome` is the latest outcome's kind, or None. `ids` overrides the selection, outcome,
-    and last-revision identities.
+    and last-revision identities. `kind` is the record's source-system kind.
     """
 
     record_id: int
@@ -230,6 +233,7 @@ class Night:
     identity: str | None = None
     ids: tuple = ()
     width: int | None = None
+    kind: str = HC
 
     @property
     def selection_id(self) -> int:
@@ -333,8 +337,12 @@ def interpreted(night: Night, record_id: int, selection_id: int) -> CanonicalRev
 
 def revision_of(night: Night, outcome_id: int, selection_id: int) -> SleepOutcome:
     revision = interpreted(night, night.record_id, selection_id)
-    return SleepOutcome(outcome_id, "revision", revision.processor_version, revision.policy_identity,
-                        revision.header_bytes, revision.body_bytes)
+    header = revision.header_bytes
+    if night.kind != HC:
+        # The published processor writes only Health Connect revisions; the header names the record's own kind.
+        header = encoded({**json.loads(header), "source_system_kind": night.kind})
+    return SleepOutcome(outcome_id, "revision", revision.processor_version, revision.policy_identity, header,
+                        revision.body_bytes)
 
 
 def evidence_of(night: Night) -> SleepEvidence:
@@ -345,8 +353,20 @@ def evidence_of(night: Night) -> SleepEvidence:
         outcome = None
     else:
         outcome = SleepOutcome(night.outcome_id, night.outcome, VERSION, night.policy_identity, None, None)
-    return SleepEvidence(night.record_id, HC, night.origin, night.selection_id, night.selection, outcome,
+    return SleepEvidence(night.record_id, night.kind, night.origin, night.selection_id, night.selection, outcome,
                          night.job_failed, last)
+
+
+def with_stale_last_revision(item: Night, days: int = -3) -> SleepEvidence:
+    """The record's evidence with a separate, earlier last revision: the same record placed `days` away.
+
+    The published store gives a record whose outcome is a revision that same revision as its last revision; this
+    input separates them, so the placing revision and a non-placing one can be told apart."""
+    shift = days * DAY_NS
+    earlier = dataclasses.replace(item, start=item.start + shift, end=item.end + shift,
+                                  stages=tuple((s + shift, e + shift, code) for s, e, code in item.stages))
+    stale = revision_of(earlier, item.outcome_id - 10_000, max(1, item.selection_id - 1))
+    return dataclasses.replace(evidence_of(item), last_revision=stale)
 
 
 def standing(night: Night, standing_name: str) -> Night:
@@ -388,8 +408,10 @@ def simple(record_id: int, start: int, end: int, *stages, origin: str = ORIGIN_A
     return Night(record_id, start, end, tuple(stages), origin, **changes)
 
 
-def policy(policy_id: int, *origins: str, first: date | None = None, last: date | None = None) -> SelectionPolicy:
-    return SelectionPolicy(policy_id, tuple((HC, origin) for origin in origins), first, last)
+def policy(policy_id: int, *origins, first: date | None = None, last: date | None = None) -> SelectionPolicy:
+    """A policy over Health Connect origins, or over (kind, origin) pairs given as tuples."""
+    pairs = tuple(origin if isinstance(origin, tuple) else (HC, origin) for origin in origins)
+    return SelectionPolicy(policy_id, pairs, first, last)
 
 
 POSITIONS = (
@@ -412,7 +434,7 @@ def policy_for(policies, day: date):
 
 def admitted(item: Night, policies) -> bool:
     chosen = policy_for(policies, item.wake)
-    return chosen is None or (HC, item.origin) in chosen.origins
+    return chosen is None or (item.kind, item.origin) in chosen.origins
 
 
 def overlap(first: Night, second: Night) -> bool:
@@ -540,7 +562,7 @@ def model(local_date: date, nights, policies=(), positions=POSITIONS) -> Expecte
     reported: set[str] = set()
     chosen = policy_for(policies, local_date)
     # R7: several origins without a policy.
-    if chosen is None and len({(HC, item.origin) for item in day}) >= 2:
+    if chosen is None and len({(item.kind, item.origin) for item in day}) >= 2:
         unresolved.update(item.record_id for item in day)
         reported.add("selection-unresolved")
     # R10: a differently classified overlap on the wake date.
@@ -697,11 +719,16 @@ def generated_nights(seed: int) -> list[Night]:
         nights.append(standing(Night(record_id, start, end, generated_stages(rng, start, end), origin, offset,
                                      end_offset), facts))
         record_id += rng.choice((1, 1, 2, 9))
+    # In a quarter of the histories, some records share an origin string under another source-system kind.
+    kinds = random.Random(seed + 77_777)
+    if kinds.random() < 0.25:
+        nights = [dataclasses.replace(item, kind=OTHER_KIND) if kinds.random() < 0.35 else item for item in nights]
     return nights
 
 
 def generated_policies(seed: int) -> list[SelectionPolicy]:
     rng = random.Random(seed * 7 + 3)
+    extra = random.Random(seed * 7 + 5)
     if rng.random() < 0.5:
         return []
     out = []
@@ -709,6 +736,12 @@ def generated_policies(seed: int) -> list[SelectionPolicy]:
     for index in range(rng.randrange(1, 4)):
         length = rng.randrange(0, 3)
         origins = rng.choice(((ORIGIN_A,), (ORIGIN_B,), (ORIGIN_A, ORIGIN_B), (ORIGIN_A, ORIGIN_B, ORIGIN_C)))
+        # Some policies also list, or list only, origin A under the other kind.
+        roll = extra.random()
+        if roll < 0.15:
+            origins = origins + ((OTHER_KIND, ORIGIN_A),)
+        elif roll < 0.3:
+            origins = ((OTHER_KIND, ORIGIN_A),)
         first = None if index == 0 and rng.random() < 0.3 else cursor
         out.append(policy(700 + index, *origins, first=first, last=cursor + timedelta(days=length)))
         cursor = cursor + timedelta(days=length + rng.randrange(1, 3))
@@ -1476,6 +1509,35 @@ def with_bytes(item: SleepEvidence, header: bytes | None = None, body: bytes | N
     return dataclasses.replace(item, outcome=outcome, last_revision=last)
 
 
+def byte_faults(outcome: SleepOutcome) -> dict[str, dict]:
+    """Each fault R4 refuses in a revision's bytes, built from this revision's own bytes."""
+    header, body = outcome.header_bytes, outcome.body_bytes
+    record = json.loads(header)["record_id"]
+    spaced_body = body.replace(b":", b": ", 1)
+    return {
+        "space in header": dict(header=header.replace(b",", b", ", 1)),
+        "keys reordered": dict(header=json.dumps(dict(reversed(list(json.loads(header).items()))),
+                                                 ensure_ascii=False, separators=(",", ":")).encode()),
+        "escaped character": dict(header=header.replace(b'"sleep-session"', b'"sleep\\u002dsession"', 1)),
+        "trailing newline": dict(header=header + b"\n"),
+        "duplicate key": dict(header=b'{"body_schema":{},' + header[1:]),
+        "not UTF-8": dict(header=header.replace(b"sleep-session", b"sleep-sessi\xff", 1)),
+        "not JSON": dict(header=b"not json"),
+        "a JSON array": dict(header=b"[]"),
+        "another record type": dict(header=edited_header(outcome, record_type="heart-rate")),
+        "another body record type": dict(header=edited_header(outcome, body_schema__record_type="steps")),
+        "another record identity": dict(header=edited_header(outcome, record_id=str(int(record) + 1))),
+        "record identity spelled with a zero": dict(header=edited_header(outcome, record_id="0" + record)),
+        "an instant": dict(header=edited_header(outcome, time__shape="instant", time__end=DELETE)),
+        "no end": dict(header=edited_header(outcome, time__end=DELETE)),
+        "body digest": dict(header=edited_header(outcome, body_sha256=sha(b"{}"))),
+        "changed body": dict(body=encoded({**json.loads(body), "notes": "synthetic changed notes"})),
+        "body version 2": dict(header=edited_header(outcome, body_schema__body_version=2)),
+        "body not canonical": dict(header=edited_header(outcome, body_sha256=sha(spaced_body)), body=spaced_body),
+        "body not JSON": dict(header=edited_header(outcome, body_sha256=sha(b"not json")), body=b"not json"),
+    }
+
+
 class R4InputValidation(Checks):
     def base(self) -> tuple[list[Night], list[SleepEvidence]]:
         nights = [night(1), standing(night(2, shift=MIN), "quarantined"), standing(night(3), "in-conflict")]
@@ -1493,6 +1555,7 @@ class R4InputValidation(Checks):
         self.derived(DAY, nights)
         first, second = good[0], good[1]
         revision, quarantine = first.outcome, second.outcome
+        stale = with_stale_last_revision(nights[0])
         evidence_bad = {
             "record_id": (0, -1, True, False, 1.0, "1", None),
             "selection_id": (0, -2, True, 1.5, "50001", None),
@@ -1521,9 +1584,11 @@ class R4InputValidation(Checks):
                     changed = dataclasses.replace(revision, **{name: value})
                     self.refused_everywhere([dataclasses.replace(first, outcome=changed, last_revision=changed)]
                                             + good[1:])
-                    # The same faults in a last revision that places a record.
+                    # The same faults in a last revision that places a record, and in one that does not.
                     last = dataclasses.replace(second.last_revision, **{name: value})
                     self.refused_everywhere([first, dataclasses.replace(second, last_revision=last), good[2]])
+                    self.refused_everywhere([dataclasses.replace(stale, last_revision=dataclasses.replace(
+                        stale.last_revision, **{name: value}))] + good[1:])
         for name, value in (("outcome_id", 0), ("kind", "Quarantine"), ("processor_version", ""),
                             ("policy_identity", None), ("header_bytes", revision.header_bytes),
                             ("body_bytes", revision.body_bytes), ("header_bytes", b"")):
@@ -1576,68 +1641,27 @@ class R4InputValidation(Checks):
     def test_revision_bytes_are_checked(self) -> None:
         nights, good = self.base()
         first, second = good[0], good[1]
-        header = first.outcome.header_bytes
-        body = first.outcome.body_bytes
-        spaced_body = body.replace(b":", b": ", 1)
-        variants = {
-            "space in header": dict(header=header.replace(b",", b", ", 1)),
-            "keys reordered": dict(header=json.dumps(dict(reversed(list(json.loads(header).items()))),
-                                                     ensure_ascii=False, separators=(",", ":")).encode()),
-            "escaped character": dict(header=header.replace(b'"sleep-session"', b'"sleep\\u002dsession"', 1)),
-            "trailing newline": dict(header=header + b"\n"),
-            "duplicate key": dict(header=b'{"body_schema":{},' + header[1:]),
-            "not UTF-8": dict(header=header.replace(b"sleep-session", b"sleep-sessi\xff", 1)),
-            "not JSON": dict(header=b"not json"),
-            "a JSON array": dict(header=b"[]"),
-            "another record type": dict(header=edited_header(first.outcome, record_type="heart-rate")),
-            "another body record type": dict(header=edited_header(first.outcome, body_schema__record_type="steps")),
-            "another record identity": dict(header=edited_header(first.outcome, record_id="2")),
-            "record identity spelled with a zero": dict(header=edited_header(first.outcome, record_id="01")),
-            "an instant": dict(header=edited_header(first.outcome, time__shape="instant", time__end=DELETE)),
-            "no end": dict(header=edited_header(first.outcome, time__end=DELETE)),
-            "body digest": dict(header=edited_header(first.outcome, body_sha256=sha(b"{}"))),
-            "changed body": dict(body=body.replace(b'"stage":4', b'"stage":5', 1)),
-            "body version 2": dict(header=edited_header(first.outcome, body_schema__body_version=2)),
-            "body not canonical": dict(header=edited_header(first.outcome, body_sha256=sha(spaced_body)),
-                                       body=spaced_body),
+        # Record 1 with a separate, valid, earlier last revision: accepted, and placed by its outcome (R6).
+        stale = with_stale_last_revision(nights[0])
+        self.derived(DAY, nights, evidence=[stale] + good[1:])
+        self.window(DAY, nights, evidence=[stale] + good[1:])
+        placements = {
+            # The outcome is the revision that places the record, and is also its last revision.
+            "placing outcome": (first.outcome, lambda changed: [dataclasses.replace(
+                first, outcome=changed, last_revision=changed)] + good[1:]),
+            # A quarantined record is placed by its last revision.
+            "placing last revision": (second.last_revision, lambda changed: [
+                first, dataclasses.replace(second, last_revision=changed), good[2]]),
+            # Every supplied revision is read, including a last revision that places nothing (settles).
+            "non-placing last revision": (stale.last_revision, lambda changed: [
+                dataclasses.replace(stale, last_revision=changed)] + good[1:]),
         }
-        for name, change in variants.items():
-            with self.subTest(name):
-                self.refused_everywhere([with_bytes(first, **change)] + good[1:])
-            with self.subTest(name, placed_by="last revision"):
-                last_change = dict(change)
-                if "header" in change and name not in ("not JSON", "a JSON array"):
-                    # Rebuild the same fault from the last revision's own header.
-                    source = second.last_revision
-                    rebuilt = {
-                        "space in header": source.header_bytes.replace(b",", b", ", 1),
-                        "trailing newline": source.header_bytes + b"\n",
-                        "duplicate key": b'{"body_schema":{},' + source.header_bytes[1:],
-                        "escaped character": source.header_bytes.replace(b'"sleep-session"',
-                                                                         b'"sleep\\u002dsession"', 1),
-                        "not UTF-8": source.header_bytes.replace(b"sleep-session", b"sleep-sessi\xff", 1),
-                        "keys reordered": json.dumps(dict(reversed(list(json.loads(source.header_bytes).items()))),
-                                                     ensure_ascii=False, separators=(",", ":")).encode(),
-                    }
-                    if name in rebuilt:
-                        last_change["header"] = rebuilt[name]
-                    else:
-                        fields = {"another record type": dict(record_type="heart-rate"),
-                                  "another body record type": dict(body_schema__record_type="steps"),
-                                  "another record identity": dict(record_id="7"),
-                                  "record identity spelled with a zero": dict(record_id="02"),
-                                  "an instant": dict(time__shape="instant", time__end=DELETE),
-                                  "no end": dict(time__end=DELETE),
-                                  "body digest": dict(body_sha256=sha(b"{}")),
-                                  "body version 2": dict(body_schema__body_version=2),
-                                  "body not canonical": dict(body_sha256=sha(
-                                      second.last_revision.body_bytes.replace(b":", b": ", 1)))}[name]
-                        last_change["header"] = edited_header(source, **fields)
-                if name == "changed body":
-                    last_change["body"] = second.last_revision.body_bytes.replace(b'"stage":4', b'"stage":5', 1)
-                if name == "body not canonical":
-                    last_change["body"] = second.last_revision.body_bytes.replace(b":", b": ", 1)
-                self.refused_everywhere([first, with_bytes(second, **last_change), good[2]])
+        for placement, (source, evidence) in placements.items():
+            for name, change in byte_faults(source).items():
+                with self.subTest(name, revision=placement):
+                    self.refused_everywhere(evidence(dataclasses.replace(
+                        source, header_bytes=change.get("header", source.header_bytes),
+                        body_bytes=change.get("body", source.body_bytes))))
         # The published positive vectors themselves read as revisions.
         for vector_name, vector in SLEEP_VECTORS.items():
             with self.subTest(vector=vector_name):
@@ -1827,13 +1851,23 @@ class R5EvidenceWindow(Checks):
 
     def test_evidence_window_is_stable_under_a_wider_read(self) -> None:
         def read(nights, low, high):
-            # The store returns every record whose placing revision's local dates meet the range.
-            return [item for item in nights if min(item.start_date, item.wake) <= high
-                    and max(item.start_date, item.wake) >= low]
+            # operational-store@6's summary-evidence read, exactly: a record whose last revision's start local
+            # date is on or before the range's last date and whose end local date is on or after its first. A
+            # reversed span, whose start date follows its end date, is not normalized.
+            return [item for item in nights if item.start_date <= high and item.wake >= low]
 
+        # Starts at 01:00 on DAY + 1 (+14:00) and ends at 01:00 on DAY (-12:00): the store's read of DAY alone
+        # misses it, but it cannot widen the window, and the window's read returns it.
+        reversed_span = simple(6000, at(DAY, 11), at(DAY, 13), (at(DAY, 11), at(DAY, 13), 5), start_offset=14 * 60,
+                               end_offset=-12 * 60)
+        self.assertEqual((reversed_span.start_date, reversed_span.wake), (DAY + ONE, DAY))
+        self.assertEqual(read([reversed_span], DAY, DAY), [])
+        self.assertEqual(self.window(DAY, []), self.window(DAY, [reversed_span]))
+        self.assertEqual(read([reversed_span], *self.window(DAY, [])), [reversed_span])
         for seed in range(16):
             nights = generated_nights(900 + seed) + [standing(simple(
-                5000, at(DAY - 3 * ONE, 20), at(DAY, 1), (at(DAY - ONE, 22), at(DAY, 1), 4)), "contributing")]
+                5000, at(DAY - 3 * ONE, 20), at(DAY, 1), (at(DAY - ONE, 22), at(DAY, 1), 4)), "contributing"),
+                reversed_span]
             for local_date in GENERATED_DATES:
                 with self.subTest(seed=seed, date=local_date.isoformat()):
                     narrow = read(nights, local_date, local_date)
@@ -1922,6 +1956,12 @@ class R6WakeDateAttribution(Checks):
                 self.assertEqual(len(standings_of(self.derived(DAY - ONE, [item, night(1)]))), 1)
                 self.assertEqual(standings_of(self.derived(DAY, [item, night(1)])), {1: "contributing"})
                 self.assertEqual(self.derived(DAY - 2 * ONE, [item]).header.primary_state, "missing")
+        # A record whose outcome is a revision is placed by that revision, not by a separate last revision (R6).
+        current = night(5)
+        separate = with_stale_last_revision(current, days=-3)
+        self.assertEqual(standings_of(self.derived(DAY, [current], evidence=[separate])), {5: "contributing"})
+        self.assertEqual(self.derived(DAY - 3 * ONE, [current], evidence=[separate]).header.primary_state, "missing")
+        self.window(DAY, [current], evidence=[separate])
 
     def test_sessions_of_other_dates_do_not_contribute(self) -> None:
         nights = [night(1), night(2, DAY - ONE), night(3, DAY + ONE), simple(4, at(DAY, 7), at(DAY, 9),
@@ -1940,6 +1980,9 @@ class R7SourceSelection(Checks):
         self.assertEqual(standings_of(summary), {1: "contributing", 2: "contributing"})
         self.assertEqual((summary.header.primary_state, summary.header.evidence_conditions,
                           summary.header.source_selection_policy), ("measured", (), None))
+        # Records of one origin under another source-system kind are one origin too.
+        other = self.derived(DAY, [night(1, kind=OTHER_KIND), night(2, shift=10 * MIN, kind=OTHER_KIND)])
+        self.assertEqual(standings_of(other), {1: "contributing", 2: "contributing"})
 
     def test_several_origins_without_a_policy_are_unresolved(self) -> None:
         # Two origins, even without any overlap: all of the day's eligible sessions are unresolved (Decision 6).
@@ -1951,6 +1994,10 @@ class R7SourceSelection(Checks):
         with_quarantine = self.derived(DAY, [night(1), nap, standing(night(4), "quarantined")])
         self.assertEqual(with_quarantine.header.primary_state, "quarantined")
         self.derived(DAY, [night(1), nap, night(5, origin=ORIGIN_C, shift=2 * MIN)])
+        # One origin string under two source-system kinds is two origins (settles).
+        summary = self.derived(DAY, [night(1), night(2, shift=MIN, kind=OTHER_KIND)])
+        self.assertEqual(standings_of(summary), {1: "unresolved", 2: "unresolved"})
+        self.assertEqual(summary.header.evidence_conditions, ("selection-unresolved",))
 
     def test_policy_excludes_unlisted_origins(self) -> None:
         nights = [night(1), night(2, origin=ORIGIN_B, shift=5 * MIN),
@@ -1963,6 +2010,13 @@ class R7SourceSelection(Checks):
         self.assertEqual((summary.header.primary_state, summary.header.evidence_conditions), ("measured", ()))
         only_b = self.derived(DAY, nights[:1] + nights[2:3] + nights[4:], [policy(9, ORIGIN_B)])
         self.assertEqual(standings_of(only_b), {3: "quarantined", 5: "in-conflict", 6: "contributing"})
+        # A listed pair matches only with its source-system kind: origin A under another kind is another origin.
+        other_only = self.derived(DAY, [night(1)], [policy(9, (OTHER_KIND, ORIGIN_A))])
+        self.assertEqual((other_only.header.primary_state, standings_of(other_only)), ("missing", {}))
+        both = [night(1), night(2, shift=MIN, kind=OTHER_KIND), standing(night(3, kind=OTHER_KIND), "quarantined")]
+        self.assertEqual(standings_of(self.derived(DAY, both, [policy(9, ORIGIN_A)])), {1: "contributing"})
+        self.assertEqual(standings_of(self.derived(DAY, both, [policy(9, (OTHER_KIND, ORIGIN_A))])),
+                         {2: "contributing", 3: "quarantined"})
 
     def test_policy_combination_admits_listed_origins(self) -> None:
         nights = [night(1), night(2, origin=ORIGIN_B, shift=30 * MIN), night(3, origin=ORIGIN_C, shift=HOUR)]
@@ -1976,6 +2030,11 @@ class R7SourceSelection(Checks):
         self.assertEqual(totals["overlap_ns"], str(8 * HOUR))
         everything = self.derived(DAY, nights, [policy(4, ORIGIN_C, ORIGIN_B, ORIGIN_A)])
         self.assertEqual(set(standings_of(everything).values()), {"contributing"})
+        # A combination of one origin string under two kinds.
+        kinds = self.derived(DAY, [night(1), night(2, shift=MIN, kind=OTHER_KIND)],
+                             [policy(4, ORIGIN_A, (OTHER_KIND, ORIGIN_A))])
+        self.assertEqual((standings_of(kinds), kinds.header.evidence_conditions),
+                         ({1: "contributing", 2: "contributing"}, ()))
 
     def test_origin_count_ignores_records_without_a_usable_revision(self) -> None:
         for facts in ("quarantined", "failed", "failed-after-revision", "policy-pending", "unmodeled", "in-conflict"):
@@ -1991,6 +2050,9 @@ class R7SourceSelection(Checks):
         # Origins excluded by the date's policy are not counted.
         summary = self.derived(DAY, [night(1), night(2, origin=ORIGIN_B)], [policy(3, ORIGIN_A, first=DAY)])
         self.assertEqual(standings_of(summary), {1: "contributing"})
+        # Nor is origin A under another kind, without a usable revision.
+        summary = self.derived(DAY, [night(1), standing(night(2, shift=MIN, kind=OTHER_KIND), "quarantined")])
+        self.assertEqual(standings_of(summary), {1: "contributing", 2: "quarantined"})
 
     def test_policy_is_chosen_by_the_wake_date(self) -> None:
         # Both sessions start on DAY - 1; the policy of DAY admits only B, the policy of DAY - 1 only A.
@@ -2076,6 +2138,11 @@ class R8Standings(Checks):
         touching = standing(simple(5, at(DAY, 6, 30), at(DAY, 9), start_offset=-600, end_offset=-600), "pending")
         self.derived(DAY, [night(1), touching])
         self.derived(DAY, [standing(night(1), "quarantined"), neighbour])
+        # Its own date's policy matches its source-system kind as well as its origin.
+        other_kind = dataclasses.replace(neighbour, kind=OTHER_KIND)
+        self.derived(DAY, [night(1), other_kind], [policy(4, ORIGIN_A, first=DAY - ONE)])
+        self.refused(PENDING, DAY, [night(1), other_kind], [policy(4, ORIGIN_A, (OTHER_KIND, ORIGIN_A),
+                                                                   first=DAY - ONE)])
         # Excluded by the day's own policy: no failure. On another date with no overlap: no failure.
         self.derived(DAY, [night(1), dataclasses.replace(pending, origin=ORIGIN_B)], [policy(7, ORIGIN_A)])
         self.derived(DAY, [night(1), standing(night(8, DAY - 3 * ONE), "pending")])
@@ -2301,6 +2368,11 @@ class R11OverlapsAcrossWakeDates(Checks):
         # But a neighbour its own date's policy admits does, even when the day's policy would exclude it.
         policies = [policy(1, ORIGIN_B, last=DAY - ONE), policy(2, ORIGIN_A, first=DAY)]
         self.assertEqual(standings_of(self.derived(DAY, [east, west], policies)), {1: "unresolved"})
+        # Its own date's policy matches the neighbour's source-system kind as well as its origin.
+        other_west = dataclasses.replace(west, kind=OTHER_KIND)
+        self.assertEqual(standings_of(self.derived(DAY, [east, other_west], policies)), {1: "contributing"})
+        policies = [policy(1, (OTHER_KIND, ORIGIN_B), last=DAY - ONE), policy(2, ORIGIN_A, first=DAY)]
+        self.assertEqual(standings_of(self.derived(DAY, [east, other_west], policies)), {1: "unresolved"})
 
     def test_cross_date_overlap_never_double_counts_in_a_range(self) -> None:
         unallocatable = 0

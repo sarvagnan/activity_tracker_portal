@@ -71,7 +71,7 @@ These mirror the store field for field. `refresh-summary-state` builds them from
 
 For a summary on date **D**:
 - **Window**: the dates from D − 2 to D + 2, clipped to years 1 to 9999.
-- **Span** of a record: the dates from `first_date` to `last_date` of its outcome when that is a `revision`, and otherwise of its `last_revision`. A record is **placed** on each date of its span.
+- **Span** of a record: the dates from `first_date` to `last_date` of its outcome when it is a usable revision record (below), and otherwise of its `last_revision`, as R7 says. A failed record is placed by its `last_revision` even when its older outcome is a revision with another span. A record is **placed** on each date of its span.
 - A record has a **usable current revision** when its latest selection is a projection, its latest outcome is a Canonical Revision, and its last Processing Job did not fail. Such a record is a **usable revision record**. Only these records have samples this unit reads.
 - A sample's **date** is the `local_date` in its revision body. A sample without one is **undated** (`interpret-heart-rate@1` R4).
 - A **resolution** is one contribution or one unresolved tie returned by `resolve`. It is **placed on E** when every member has a date and all are E. Otherwise it is **unplaced**, and its **candidate dates** are its dated members' dates plus every date in the span of each undated member's record.
@@ -162,7 +162,12 @@ Proposed tests: `test_standing_follows_processing_facts`, `test_failed_job_overr
 
 ### R8 — Resolving and placing samples
 
-- The **observations** are the samples of usable revision records, each as a `duplicate_observation_contract.Observation` with its record identity, its index in `samples`, its kind and origin, its instant in nanoseconds, and its beats per minute as an `int`. A dated sample is included when its record is admitted on its date. An undated sample is included when its record is admitted on at least one date of its span.
+- The **observations** are the samples of usable revision records, each as a `duplicate_observation_contract.Observation` with its record identity, its index in `samples`, its kind and origin, its instant in nanoseconds, and its beats per minute as an `int`. Admission is judged only on the window's dates:
+  - a sample dated inside the window is included when its record is admitted on its date;
+  - a sample dated outside the window is always included. No date of the window can judge it, and leaving it out could miss a tie that touches D;
+  - an undated sample is included when its record is admitted on at least one window date of its span. R4 makes every span meet the window.
+
+  So the observations, and the result, depend only on the evidence passed, which `evidence_window` fixes.
 - One call to `resolve` takes the observations of the whole window, so a duplicate across midnight is seen once (`duplicate-observation-contract@1` Decision 10).
 - A resolution placed on D belongs to D alone.
 - An unplaced resolution belongs to no date. Every record with a member in it is `unresolved`, with `unallocatable-interval`, on each of the resolution's candidate dates that lies in that record's span and on which the record is admitted. If the resolution is a tie, `equal-time-conflict` is reported as well (Decisions 3, 8, and 9).
@@ -355,15 +360,20 @@ After Gate A, the executable pack adds:
 
 **RED, against the stub.**
 - 6 tests pass, because they read only the contract, the effects declaration, the scope map, and the constants, or build the dataclasses directly: the three R1 tests, `test_constants_are_exact`, `test_values_are_frozen`, and `test_reprs_carry_no_bodies_or_origins`.
-- The other 58 fail, with 531 failing entries, counting subtests. Every failure is the stub's `NotImplementedError`. That includes `test_upstream_defect_is_invariant_violated`, because the stub never reaches `build_summary` or `resolve`, and the two subprocess tests, which compute their expected text in the test process first.
+- The other 58 fail, with 586 failing entries, counting subtests. Every failure is the stub's `NotImplementedError`. That includes `test_upstream_defect_is_invariant_violated`, because the stub never reaches `build_summary` or `resolve`, and the two subprocess tests, which compute their expected text in the test process first.
 - `tests/unit`, `tests/governance`, and the bound runners of the three dependencies still pass.
 
 **How the suite builds its inputs.** Every Canonical Revision body comes from the published `interpret_source_projection.interpret` with `interpret_heart_rate.PROCESSOR`. Its inputs are synthetic `projection/v1` Heart Rate records built on the `heart-rate-maximal` positive vector. R5 also derives each of the four Heart Rate positive vectors end to end; `heart-rate-minimal`, which has no offsets, goes through a UTC Fallback Timezone Policy. An `Outcome`'s dates are the revision's endpoint local dates, and its policy identity is the revision's. Outcomes of the other kinds are built by hand, since the store holds no body for them. Only the malformed bodies that R5 refuses are written by hand.
 
-**How the suite checks results.** Most tests compare the whole summary with a model of R6–R11 written in the suite, in plain tuples. The suite's own RFC 8785 encoder writes the `summary-contract@1` header and manifest from the model's facts. Each test then compares the header, manifest, and body bytes and the summary digest, and checks that `decode_summary` of the bytes gives an equal summary. Most tests also state their expected standings, conditions, and values directly. The model also runs on 90 seeded windows:
+**How the suite checks results.** Most tests compare the whole summary with a model of R6–R11 written in the suite, in plain tuples. The suite's own RFC 8785 encoder writes the `summary-contract@1` header and manifest from the model's facts. Each test then compares the header, manifest, and body bytes and the summary digest, and checks that `decode_summary` of the bytes gives an equal summary. Most tests also state their expected standings, conditions, and values directly. The model also runs on 120 seeded windows:
 - each window has one to four origins, five offsets from −10:00 to +13:00, endpoint offsets that disagree on a date, intervals across midnight, and instants shared across records and dates;
+- some series straddle the window's first or last date, or run from D past D + 3, so samples dated outside the window share instants with samples inside it;
 - each window has policies that select one origin, combine two, or are open-ended, and every processing fact;
-- across the windows the model sees 45 contributing and 91 unresolved records, 14 in conflict, 43 failed, 31 quarantined, and 9 Policy-Pending; 19 counted Duplicate Groups; 8 ties on D; 23 resolutions that cannot be placed but touch D; 7 resolutions across dates; 62 undated samples; 23 dates D that are selection-unresolved; and 5 windows with pending evidence.
+- across the windows the model sees:
+  - records: 42 contributing, 169 unresolved, 29 in conflict, 42 failed, 33 quarantined, and 11 Policy-Pending;
+  - resolutions: 14 counted Duplicate Groups, 9 ties on D, 136 resolutions that cannot be placed but touch D, and 12 resolutions across dates;
+  - 83 resolutions with a member dated outside the window, 4 of them touching D;
+  - 285 undated samples, 37 dates D that are selection-unresolved, and 10 windows with pending evidence.
 
 **Refinements the tests pin beyond the approved text.** These are the drafter's choices, for the approver to confirm or escalate. No test needed a change to approved semantics.
 - **Values** (*settles*): every field is required. The dataclasses do not check their fields, so the suite can build invalid values; `derive_heart_rate_summary` and `evidence_window` check them.
@@ -389,7 +399,7 @@ After Gate A, the executable pack adds:
   - an empty `samples` list is valid.
 - **Instants:** a 3- or 6-digit fraction is padded to nanoseconds, so `12:00:00.500Z`, `12:00:00.500000Z`, and `12:00:00.500000000Z` are one instant.
 - **Origins** (*settles*): an origin is the pair of source-system kind and origin. One origin text under two kinds is two origins, both for admission and for the count of available origins.
-- **Dates outside the window:** not pinned. Admission is defined only on the window's dates. Two readings stay open: whether a sample dated outside the window is passed to `resolve`, and whether an undated sample is, when its record's span leaves the window and the record is admitted on no window date. The generated windows give such samples instants no other sample has, so either reading gives the same summary. The model passes neither.
+- **Dates outside the window** (*settles*, after the implementer's review). Admission is judged only on the window's dates. A sample of a usable revision record that is dated outside the window is always resolved. An undated sample is resolved when its record is admitted on at least one window date of its span. So a tie is never missed because of where the boundary falls, and the result depends only on the evidence passed, which `evidence_window` fixes. R8 now says this. The fixture: D = 2026-01-15, one undated sample against a sample dated D + 4 at 2026-01-19T22:30:00Z. They tie, so both records are `unresolved` on D, with `equal-time-conflict` and `unallocatable-interval`. With one value, they form a group across dates, and both records stay unallocatable on D with no tie. The generated windows no longer avoid such collisions.
 - **Selection-unresolved D:** every usable revision record placed on D and not excluded is `unresolved`, even one with no sample on D (R6), and not only those R9 would attribute.
 - **Resolutions that cannot be placed:** a record admitted on one of the candidate dates in its span is `unresolved` there, even with no sample on that date (R8, R9). The suite shows this with one origin whose offset changes between two series.
 - **Upstream stand-ins** (R14):
@@ -399,13 +409,14 @@ After Gate A, the executable pack adds:
   - the refusals tried are `summary-input-invalid`, `summary-state-inconsistent`, and `summary-bytes-invalid` from `build_summary`, and `duplicate-observation-input-invalid` from `resolve`.
 - **`build_summary`:** the summary returned is the very object the last call to `summary_contract.build_summary` returned. That call names `MEASURE`, `RECORD_TYPE`, the date, `DERIVATION_VERSION`, the processor version, and D's policy, and passes the caller's positions.
 - **`resolve`:** when the window has observations, it is called exactly once, with exactly the model's observations. Each is an `Observation` with an `int` instant and an `int` value. Whether `resolve` is called when there are none is not pinned.
-- **The span of a failed record:** the Terms place a record by its outcome's span when that outcome is a revision, but R7 places every record that is not a usable revision record by its `last_revision`. The two disagree only for a failed record whose earlier outcome is a revision other than its last revision. The suite never builds one: a failed record with an earlier revision has that revision as its last revision. The approver should settle which reading holds.
+- **The span of a failed record** (*settles*, after the implementer's review). Every record that is not a usable revision record, failed records included, is placed by its `last_revision`'s span, as R7 says. This is the rule all four derive units share; `derive-sleep-summary@1` Decision 2 also places such records by their last revision. The Terms now say so, and the model follows it. The fixture: a failed record whose older outcome spans D and whose last revision spans D + 1. It has no entry on D, where the summary is `missing`, and is `failed` on D + 1. A failed record whose older outcome is a Quarantine or an Unmodeled outcome is placed the same way. Not pinned: a usable revision record whose last revision differs from its current revision; such a record is placed by its current revision.
 - **The ends of the calendar:** `evidence_window` clips at 0001-01-01 and 9999-12-31, and `derive_heart_rate_summary` derives dates at both ends.
 - **`evidence_window`'s checks** (*settles*): it refuses a `local_date` that is not a `date` (a `datetime` included), an `evidence` that is not iterable, an element that is not a `RecordEvidence`, and a field outside its domain. Not pinned: whether it refuses repeated records, records outside the window, or pending records.
 - **Overlapping policies:** two policies that both meet the window and share any date also share a date inside the window, so a check made only inside the window and the text agree. No test needs a policy pair that overlaps only outside it.
 - **Failures** (*settles*, as in `duplicate-observation-contract@1` R12):
   - no `__cause__` and no `__context__`, checked in a normal call, while the caller handles a `ValueError`, and while it handles a `JSONDecodeError`;
-  - the suite checks 21 kinds of refused call among marker arguments: 17 input-invalid, one processor-unsupported, one evidence-pending, and two invariant-violated through the stand-ins. It also checks the refusals of `evidence_window`;
+  - the suite checks 21 kinds of refused call among marker arguments: 17 input-invalid, one processor-unsupported, one evidence-pending, and two invariant-violated through the stand-ins;
+  - it checks five kinds of `evidence_window` refusal the same way, walker included, in all three caller contexts. They are a `datetime` date, record identity 0, an origin given as bytes, an element that is not a `RecordEvidence`, and evidence that is not iterable;
   - markers sit in record, selection, outcome, and policy identities, and in the kind, origin, policy identity, installation, sample instant, and processor version;
   - the walker is that suite's, unchanged, with its itertools residual. Strings that the unit's own constants may share with the input by interning are not counted as input objects: the outcome and selection kinds, `"none"`, `"health-connect"`, and the processor version. The processor version argument counts only in the processor-unsupported case, where it carries a marker.
 - **Representations:** the suite checks that no kind of source system, origin, sample instant, or body text appears in a value's `repr`, and that a failure's `repr` is exactly its class and name.
@@ -422,15 +433,13 @@ After Gate A, the executable pack adds:
   - it builds its scenarios through the published processor before the calls begin. They use explicit offsets only, so building them reads no time-zone data;
   - it runs every scenario twice and checks both runs. The scenarios are 16 valid windows and seven refusals, plus one invariant-violated call through a refusing `resolve` stand-in.
 
-**Passability.** A throwaway reference implementation, kept outside the repository, passes all 64 tests. Each of 55 incorrect implementations fails at least one test. The full suite was also run on 17 of them, without stopping at the first failure, to confirm that the tests aimed at each rule kill it. Two more pass, as expected:
-- one lazily imports `email.utils` during a call, as a correct implementation may;
-- one passes samples dated outside the window to `resolve`, which is not pinned (above).
+**Passability.** A throwaway reference implementation, kept outside the repository, passes all 64 tests. Each of 59 incorrect implementations fails at least one test. The full suite was also run on 17 of them, without stopping at the first failure, to confirm that the tests aimed at each rule kill it. One more passes, as expected: it lazily imports `email.utils` during a call, as a correct implementation may. Sol's two mutants from the review also fail: a wrong sum, and an `evidence_window` that keeps its input in the raising frame. The second fails all 15 of the `evidence_window` failure checks.
 
 Two candidate mutants were found to be equivalent and were replaced:
 - a manifest built in input order, which `build_summary` sorts;
 - a `datetime` accepted by the derivation's own check, which the positions check through `build_summary` still refuses as input-invalid.
 
-The 55 are:
+The 59 are:
 - **Operator decisions:**
   - a tied sample withholding only itself, with the record left `contributing` (Decision 2);
   - an Unmodeled outcome read as `quarantined`, or reported with a condition (Decision 7);
@@ -452,15 +461,24 @@ The 55 are:
   - `duplicate-grouped` reported for a group inside one record;
   - an excluded record given an entry;
   - with no policy, the first usable record's origin winning;
-  - a sample's date taken from its UTC instant.
+  - a sample's date taken from its UTC instant;
+  - samples dated outside the window left out of `resolve`;
+  - a failed record placed by its older revision outcome.
 - **Reading and validation:**
   - no canonical-form check; a sample date outside its span accepted; a fraction not padded to nanoseconds; bodies of excluded records not read;
   - positions read twice from a one-shot iterator; records outside the window accepted; an unsupported processor reported as input-invalid; `evidence_window` accepting a `datetime`.
-- **Failures:** a caller's exception kept as context; `raise ... from None` inside the handler; the input kept in the raising frame in a lambda default, a list iterator, or a generator; the inner refusal kept.
+- **Failures:** a caller's exception kept as context; `raise ... from None` inside the handler; the input kept in the raising frame in a lambda default, a list iterator, or a generator; the inner refusal kept; `evidence_window` keeping its arguments, or its loop variable, in the raising frame.
 - **Purity and input:**
   - a clock read on the refusal path behind a broad boundary;
   - `os.environb.get`, `os.getenv`, and `os.stat` during a call;
   - the input list sorted in place.
+
+**Implementer review resolutions.** Sol's read-only review of the pack at b4ee017 made two blocking findings and one should-fix. None needed a new Operator decision: the first two clarify Decisions 7–10 within their intent, and the approver confirms them at Gate B.
+1. **The window boundary in R8 (blocking).** The two readings left open gave different manifests and conditions on D. Sol's fixture showed it: an undated sample against a sample dated D + 4. Resolved (*settles*, above): every sample of every record passed that is dated outside the window is resolved. R8 now says so, the model and reference follow it, the fixture is in `test_window_observations_are_resolved_together`, and the generated windows now produce such collisions: 83 resolutions, 4 of them touching D. Sol's alternate implementation, which leaves such samples out, now fails, as does a mutant of the reference that does the same.
+2. **The placement of a failed record (blocking).** The Terms and R7 disagreed for a failed record whose older outcome spans other dates than its last revision. Resolved (*settles*, above): every record that is not a usable revision record is placed by its `last_revision`, as R7 says and as the four derive units share. The Terms and the model now say so. The fixture, in `test_other_records_are_placed_by_their_last_revision`, gives `missing` on D and `failed` on D + 1. A mutant placed by the older outcome fails.
+3. **`evidence_window` failures (should-fix).** Its refusals were checked only for their name, cause, context, and formatted text. They now go through the same checker as the derivation's, walker included, in all three caller contexts, over five kinds of refusal. Sol's helper-only leak mutant fails 15 checks. The check also caught the drafter's own reference, which kept its loop variable in the raising frame.
+
+RED was re-run against the stub (6 pass, 58 fail with 586 entries, all the stub's `NotImplementedError`), and `tests/governance` passes.
 
 The implementer reviews the pack read-only for tests that a correct implementation could not pass, and those findings are resolved before freeze. The approver then confirms at Gate B that the pack carries this draft, that RED is genuine, that the effects declaration is empty as the contract says, and that the residuals below are complete.
 

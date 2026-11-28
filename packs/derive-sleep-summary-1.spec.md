@@ -371,8 +371,8 @@ After Gate A, the executable pack adds:
 
 **RED, against the stub.**
 - 7 tests pass, because they read only the contract, the effects declaration, the scope map, the projection/v1 model, and the constants, or build the dataclasses directly: the three R1 tests, the two R3 tests, `test_values_are_frozen`, and `test_reprs_carry_no_times_values_or_origins`.
-- The other 62 fail, with 544 failing entries, counting subtests:
-  - 543 are the stub's `NotImplementedError`, including in `test_upstream_defect_is_invariant_violated`, because the stub never reaches `build_summary`;
+- The other 62 fail, with 396 failing entries, counting subtests:
+  - 395 are the stub's `NotImplementedError`, including in `test_upstream_defect_is_invariant_violated`, because the stub never reaches `build_summary`;
   - one is the closing count of `test_cross_date_overlap_never_double_counts_in_a_range`, which requires more than 10 of its days to report `unallocatable-interval`. Every subtest before it raised the stub's `NotImplementedError`, so the count is 0.
 - `tests/unit` (156 tests), `tests/governance` (112), and the bound runners of `summary-contract@1` (60) and `interpret-sleep-session@1` (27) still pass.
 
@@ -387,25 +387,34 @@ After Gate A, the executable pack adds:
 - The model also runs on generated histories:
   - 40 seeded histories, each derived on seven dates, so 280 derivations;
   - up to 28 sessions each, with overlaps, touching sessions, sessions across midnight and across offsets, every standing, and random policies;
+  - in a quarter of the histories some records share origin A's string under a second source-system kind, `synthetic-kind`, and some generated policies list origin A under that kind;
   - the test requires more than 60 days with a body, more than 100 contributing sessions, and more than 10 days with each reported condition and each standing that does not contribute.
 
   R5, R11, and R13 use further seeds.
 - The Interface's body example is reproduced byte for byte.
 - The three projection/v1 positive Sleep Session vectors are derived.
+- A record of the second kind has a revision the published processor built, with its header's `source_system_kind` set to that kind and re-encoded as RFC 8785, as in the sibling Weight pack.
 
 **Refinements the tests pin beyond the approved text.** These are the drafter's choices, for the approver to confirm or escalate. No test needed a change to approved semantics.
 - **Unsupported processor first** (*settles*): an unsupported `processor_version` is `sleep-summary-processor-unsupported` before the evidence is read. That holds whether the evidence is empty, recorded under that version, recorded under another version, or holds a pending record. Not pinned: an unsupported version together with malformed evidence, policies, positions, or `local_date`, and a `processor_version` that is not a `str`.
 - **Input faults before pending** (*settles*): any fault that is `sleep-summary-input-invalid`, including refused positions, wins over `sleep-summary-evidence-pending`. Retrying cannot fix the input.
 - **Version consistency covers every item**: an outcome or last revision under another processor version is refused even when its record is placed on another date.
-- **Revision bytes** (*settles*). For a placing revision, each of these is `sleep-summary-input-invalid`:
+- **Origins** (*settles*): an origin is the `(source_system_kind, origin)` pair, as in the sibling Weight pack. That holds both when a policy lists origins and when a date's eligible sessions are counted under R7:
+  - a policy that lists origin A only under another kind does not admit a Health Connect record from origin A, so the day is `missing`;
+  - two eligible sessions with one origin string under two kinds are two origins. Without a policy, the day is `selection-unresolved`;
+  - a pending or eligible neighbour of another date is matched by its own date's policy in the same way.
+
+  Not pinned: a header whose `source_system_kind` differs from the evidence's.
+- **Revision bytes** (*settles*). R4 reads every supplied revision, not only the one that places the record. That covers a record's outcome revision, and its `last_revision` whether or not it places the record. For any of them, each of these is `sleep-summary-input-invalid`, in both operations:
   - the header or body is not strict RFC 8785: spaces, reordered keys, an escaped character, a trailing newline, a duplicate key, bytes that are not UTF-8, not JSON, or not an object;
   - the header's `record_type` or its `body_schema.record_type` is not `sleep-session`;
   - its `record_id` is not the record's identity in the decimal form the processor writes. `"01"` is refused for record 1;
   - `time.shape` is not `interval`, or `time.end` is missing;
-  - the body digest differs from `body_sha256`, or `body_schema.body_version` is not 1.
+  - the body digest differs from `body_sha256`, the body is not JSON or not canonical, or `body_schema.body_version` is not 1.
+
+  The field-domain faults of R4 are refused in a non-placing `last_revision` too. The published store gives a record whose outcome is a revision that same revision as its last revision; the suite separates them with an earlier, valid last revision of the same record, which is accepted.
 
   Not pinned:
-  - the bytes of a `last_revision` when the record's outcome is itself a revision. The suite always passes the same revision for both;
   - a header whose processor version, origin, selection, or policy identity differs from the evidence fields;
   - stage validity, and stage codes outside 0–7.
 - **Domains** (*settles*):
@@ -426,7 +435,7 @@ After Gate A, the executable pack adds:
   - it checks the evidence as R4 does, except against a processor version, which it does not take;
   - it returns a `tuple` of two `date`s.
 
-  The R5 test also shows that deriving from the window's read gives the same summary as deriving from the whole history.
+  The R5 test also shows that deriving from the window's read gives the same summary as deriving from the whole history. Its simulated read is `operational-store@6`'s summary-evidence query exactly: a record whose last revision's start local date is on or before the range's last date, and whose end local date is on or after its first. A reversed span is not normalized.
 - **Conditions accumulate** (*settles*): R7, R10, and R11 apply independently. A day can report `selection-unresolved` and `classification-conflict` together. Under R11, a session of `local_date` reports `classification-conflict` when one of its asleep stages overlaps an awake or out-of-bed stage of the overlapping session of the other date, or the reverse.
 - **Pending neighbours**: a pending record of another date stops the derivation only when:
   - its last revision overlaps an eligible session of `local_date`, not merely touches it;
@@ -437,6 +446,7 @@ After Gate A, the executable pack adds:
   - two identical stages of one code count as that code, not as mixed;
   - sessions sort by start, end, and record identity as numbers;
   - `start_time` and `end_time` keep the header's text and fraction width.
+- **Placement with a separate last revision**: a record whose outcome is a revision is placed by that revision even when its `last_revision` is a different revision on another date, as R6 says. This input does not arise from the published store.
 - **Header**: the header names the policy of `local_date` even on a `missing` day.
 - **Representations** (*settles*): R15 says no `repr` shows a date, so `SelectionPolicy`'s `first_date` and `last_date` have `repr=False` as well as `origins`. The Interface named only `origins`.
 - **Failures** (*settles*): as in `duplicate-observation-contract@1`, `__context__` is `None` as well as `__cause__`. The suite checks 31 failure cases among marker evidence: 29 are `sleep-summary-input-invalid`, 12 of them through `evidence_window`; one is `sleep-summary-processor-unsupported`; and one is `sleep-summary-evidence-pending`. Each is checked three ways: in a normal call, while the caller handles a `ValueError`, and while it handles a `JSONDecodeError`. The markers are in record identities, origins, titles, notes, Source Identities, instants, and the local date.
@@ -445,8 +455,31 @@ After Gate A, the executable pack adds:
   - the day is 200 sessions of 500 stages, 100,000 in all, from two origins under a combination policy;
   - each session overlaps the next four, with mixed-stage, unstaged, and unknown time, and no class conflict;
   - the limit is 60 s of wall time for one call, in the test process, and where the platform has `SIGALRM` a timer stops a call that runs past it;
-  - the reference implementation took 1.1 to 1.3 s on the drafting machine (Apple M2), so the limit is about 46 times its slowest run.
+  - the reference implementation took 1.1 to 1.3 s on the drafting machine (Apple M2), so the limit is about 46 times its slowest run. The implementer's independent implementation took 6.1 s there under concurrent load, about a tenth of the limit.
 - **Scope map**: the R1 test requires the row to say "wake date" in its purpose. Its outputs must include "same-wake-date cross-session overlaps unioned", "overlaps across wake dates unresolved", "gaps unclassified", "differently classified overlap unresolved", and "time never double-counted". It bans no other wording.
+
+**Implementer review resolutions.** Sol's read-only review of the pack at b4ee017 found no test that a correct implementation could not pass; Sol's independent implementation passed all 69. It made two should-fix findings and one note, and each is resolved:
+1. **Source-system kind (should-fix).** Every fixture used `health-connect`, so policy membership matched by the origin string alone, ignoring the kind, passed every test. Origins are now settled as `(source_system_kind, origin)` pairs (see "Origins" above). Fixtures with one origin string under two kinds cover:
+   - policy admission, including a combination over both kinds;
+   - the no-policy origin count;
+   - the origin count with an ineligible record of the other kind;
+   - a pending neighbour and an eligible neighbour excluded by their own date's policy.
+
+   The generated histories and policies use the second kind too. The model carries each record's kind. Sol's mutant fails, and so does one that counts R7's origins by origin string.
+2. **Non-placing `last_revision` (should-fix).** A `last_revision` that does not place its record was never read, and the drafter had left its bytes unpinned. This is now settled the other way, under R4's wording: every supplied revision's bytes are validated (see "Revision bytes" above). The revision-bytes test applies its 19 byte faults to three revisions in both operations:
+   - the placing outcome;
+   - a placing last revision;
+   - a separate, earlier last revision of a record whose outcome is a revision.
+
+   The field-domain test adds that last revision. Sol's mutant fails. Sol's further diagnostic, placement always by `last_revision`, now fails too, because R6's placement by the outcome's revision is tested with that separate last revision.
+3. **R5's simulated read (note).** The test widened a reversed local-date span, where the start date follows the end date, before matching it to the range; the published query does not. The simulation now matches `operational-store@6` exactly. A fixture that starts at +14:00 on the next date and ends at −12:00 on the wake date shows three things:
+   - the store's read of the wake date alone misses it;
+   - it cannot widen the window, because its start date is later;
+   - the window's read returns it.
+
+   R5's sentence "Every record placed on `local_date` meets `local_date` itself" holds for the session's span, not for that query. The approver may want it qualified. The derivation is unaffected, so this pack does not change the approved text.
+
+Nothing else in the suite changed, and no test needed a change to approved semantics.
 
 **Purity and failure tests.** As in `summary-contract@1` and `duplicate-observation-contract@1`, and copied from the latter:
 - a subprocess with an audit hook;
@@ -460,7 +493,7 @@ It preloads `summary_contract` and `interpret_sleep_session`. It builds the scen
 
 **Passability.**
 - A throwaway reference implementation, kept outside the repository, passes all 69 tests.
-- Each of 70 incorrect implementations fails at least one test:
+- Each of 74 incorrect implementations fails at least one test:
   - **Operator decisions:**
     - an Unmodeled outcome counted as quarantined, refused, or treated as eligible;
     - a combination policy admitting only its first origin.
@@ -497,6 +530,11 @@ It preloads `summary_contract` and `interpret_sleep_session`. It builds the scen
     - sessions sorted by record text;
     - a body `record_id` taken from the outcome identity.
   - **Identities:** an entry taking the last revision's outcome identity; the header without its policy.
+  - **From the implementer review:**
+    - policy membership matched by the origin string alone, ignoring the source-system kind;
+    - R7's origins counted by origin string alone;
+    - a non-placing `last_revision` not read;
+    - placement always by `last_revision`.
   - **Validation:**
     - a `datetime` `local_date` accepted;
     - the header's record identity not checked;

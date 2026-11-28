@@ -368,7 +368,8 @@ After Gate A, the executable pack adds:
   - shared and adjacent instants, spelled with zero, three, six, or nine fraction digits;
   - offsets from −12:00 to +14:00, and fallback attribution;
   - every status;
-  - up to two policies that start and end inside the window, some of them combining.
+  - up to two policies that start and end inside the window, some of them combining;
+  - in a quarter of the windows, records that share an origin string under a second source-system kind.
 
   Each window is derived for the summary date and for the dates on either side. The suite checks that the windows together reach every primary state, every standing, every condition, a withheld latest point, and a group across dates.
 
@@ -400,7 +401,7 @@ After Gate A, the executable pack adds:
   - headers and bodies with duplicate keys, `NaN` or `Infinity`, invalid UTF-8, trailing text, or a top level that is not an object are refused;
   - a body's mass may be written as an integer token, as `interpret-weight@1` writes `72610.0`;
   - not pinned: whitespace outside RFC 8785, and masses outside `interpret-weight@1`'s bounds.
-- **Origins** (*settles*): an origin is the `(source_system_kind, origin)` pair. A policy whose pair has another source-system kind does not admit the record.
+- **Origins** (*settles*): an origin is the `(source_system_kind, origin)` pair, both when a policy lists origins and when the origins of a date's usable records are counted. A policy whose pair has another source-system kind does not admit the record, and two usable records with one origin string under two kinds are two origins, so without a policy the date is selection-unresolved. The suite's model carries each record's kind, and a quarter of the generated windows give some records a second kind.
 - **Pending:** a pending item anywhere in the window makes the derivation pending. That includes one on a neighbouring date and one whose origin the policy excludes, as R5's "every item in the window" says.
 - **Overlap:** two policies that share a date inside the window are refused. An overlap only outside the window is not pinned.
 - **`evidence_window`** (*settles*):
@@ -424,8 +425,9 @@ After Gate A, the executable pack adds:
 - **Decoder** (*settles*):
   - it refuses a summary of another derivation or measure pair even when the summary has no body;
   - it refuses any argument that is not a `HealthSummary`;
+  - it refuses a body with no resolved point, with or without ties, because R11 builds a body only when the day has a value;
   - beyond unknown keys, unsorted points or records, and a `latest` that breaks R10, it refuses these in points, ties, or `latest`: record identities that are empty, repeated, not decimal strings, or written with a leading zero; an instant of another width or with an offset; one instant both resolved and tied; and a mass that is not a number;
-  - not pinned: a body with no points, and a hand-built `HealthSummary` whose bytes disagree with its header.
+  - not pinned: a hand-built `HealthSummary` whose bytes disagree with its header.
 - **Representations** (*settles*): `source_system_kind` is hidden like the origin, as in `duplicate-observation-contract@1`. The stub also hides `WeightOutcome.policy_identity`, but the suite does not require it.
 - **Failures:** R16 says no `__cause__` and no `__context__`, and the suite checks both. It checks 21 refusals among marker inputs:
   - all four failure names;
@@ -445,9 +447,11 @@ After Gate A, the executable pack adds:
   It preloads `summary_contract`, `duplicate_observation_contract`, `interpret_weight`, `interpret_source_projection`, and `tzdata`. It builds the scenarios' revisions before the calls begin, because the published processor reads `tzdata` resources. It then runs 20 scenarios twice and checks both runs and that they are equal. The scenarios include seven refused derivations, a refused window, and a refused decode.
 - **Timing:** no test has a time limit. The subprocesses' 600 s timeout only guards against a hang.
 
-**Passability.** A throwaway reference implementation, kept outside the repository, passes all 66 tests in about 3 s on the drafting machine (Apple M2). Each of 75 of 76 incorrect implementations fails at least one test. The one that passes keeps the input in an `itertools.chain` in the raising frame. The walker cannot open it, so it is a residual, as in `duplicate-observation-contract@1`. One gap was found and closed while drafting: the decoder's instant-width checks covered only ties, so a decoder lenient about point and `latest` instants passed. The suite now checks all three.
+**Passability.** A throwaway reference implementation, kept outside the repository, passes all 66 tests in about 3 s on the drafting machine (Apple M2). Of 79 incorrect implementations, 77 fail at least one test. Two pass, and both are residuals:
+- one keeps the input in an `itertools.chain` in the raising frame. The walker cannot open it, as in `duplicate-observation-contract@1`;
+- one calls `resolve` correctly, then discards its result and regroups the observations itself (implementer review, note 3). One gap was found and closed while drafting: the decoder's instant-width checks covered only ties, so a decoder lenient about point and `latest` instants passed. The suite now checks all three.
 
-The 75 are:
+The 77 are:
 - **Settled decisions:**
   - Decision 2: `latest` falls back to the last resolved point; or a tied last instant withholds the whole value;
   - Decision 3: an earlier tie's records are left off the manifest; or they contribute with no condition;
@@ -457,7 +461,7 @@ The 75 are:
   - pending raised as `weight-series-input-invalid`, only on the summary date, only for admitted origins, or before input faults;
   - a refused position raised as `weight-series-invariant-violated`, or not checked before deriving;
   - an upstream refusal after the check raised as `weight-series-input-invalid`, or passed through;
-  - origins counted over every record of the date, or over the whole window;
+  - origins counted over every record of the date, over the whole window, or by origin string without the source-system kind (implementer review, finding 1);
   - an outcome winning over a failed job, or a failed job before a Source Conflict.
 - **Window and resolution:**
   - `WINDOW_DAYS` of 1;
@@ -471,7 +475,7 @@ The 75 are:
   - a point listing group members of other dates;
   - `duplicate-grouped` reported from a group with one record on the day;
   - neighbouring ties in the day's body;
-  - the decoder returning whole masses as `int`, skipping the `latest` check, accepting other derivations, sorting records as text, or accepting any instant width.
+  - the decoder returning whole masses as `int`, skipping the `latest` check, accepting other derivations, sorting records as text, accepting any instant width, or accepting a body with no points (implementer review, finding 2).
 - **Placement and selection:**
   - neighbouring records attributed;
   - excluded records attributed;
@@ -510,6 +514,17 @@ The 75 are:
   - `os.stat` of the module's own file;
   - logging.
 
+**Implementer review resolutions.** Sol's read-only review of the pack at b4ee017 found no blocking finding and no test that a correct implementation could not pass. It made two should-fix findings and two notes, and each is resolved:
+1. **Origin pairs without a policy (should-fix).** The model counted a date's available origins by origin string, and every synthetic record had the Health Connect kind. So an implementation that counted origin strings passed every test. The model now carries each record's source-system kind and counts and matches `(source_system_kind, origin)` pairs. The suite adds:
+   - in `test_several_origins_without_policy_are_unresolved`, two usable records with one origin string under two kinds, which are `unresolved` with `selection-unresolved`, and same-pair controls under each kind, which are `measured`;
+   - in `test_policy_admits_only_its_origins`, a policy that names the second kind and admits only that kind's record;
+   - in a quarter of the generated windows, records of the second kind.
+
+   The published processor writes only Health Connect revisions, so a second-kind record's header is a processor-built header with `source_system_kind` edited to match its item. Sol's mutant now fails.
+2. **A body with no points (should-fix).** The decoder test left this unpinned, though R11 builds a body only when the day has a resolved point. R13's test now refuses `{"latest":null,"points":[],"ties":[]}`, and the same body with two ties, through both a built and a stored summary. A decoder that accepts them fails.
+3. **Consuming the resolver's result (note).** An implementation that calls `resolve` correctly, then discards its result and regroups the observations itself, gives the same summaries and passes. This is added to the residuals for implementation review, not tested.
+4. **Traceback and purity limits (note).** No change. Sol confirmed that the walker and the purity guards are `duplicate-observation-contract@1`'s and that the `itertools.chain` residual is as described. Sol also noted that a decoder may accept one record identity at two distinct instants; the suite does not pin that.
+
 The implementer reviews the pack read-only for tests a correct implementation could not pass, and those findings are resolved before freeze. The approver then confirms at Gate B that the pack carries this draft, that RED is genuine, that the effects declaration is empty as the contract says, and that the residuals below are complete.
 
 ## Residuals
@@ -517,6 +532,7 @@ The implementer reviews the pack read-only for tests a correct implementation co
 Not mechanically provable here; the approver confirms these in implementation review:
 - no clock, I/O, environment, or logging; a C-level clock read cannot be intercepted;
 - the module never opens a store;
+- the derivation builds its points, ties, and standings from the result of its one `duplicate_observation_contract.resolve` call and does not decide equality, grouping, or ties itself. The suite checks that `resolve` is called once with exactly the eligible observations and that its refusal is translated, but an implementation that discards the result and regroups the same observations itself gives the same summaries, so this is checked in implementation review;
 - no failure's traceback keeps input inside an object the walker cannot open;
 - against `operational-store@6`: a record whose current outcome is a revision is returned with that revision as its last revision (Decision 7).
 

@@ -82,6 +82,8 @@ PENDING = "weight-series-evidence-pending"
 INVARIANT = "weight-series-invariant-violated"
 
 HC = "health-connect"
+# Another source-system kind. Its records share origin strings with Health Connect ones but are other origins.
+OTHER_KIND = "synthetic-kind"
 ORIGIN_A = "org.synthetic.scale"
 ORIGIN_B = "org.synthetic.phone"
 ORIGIN_C = "org.synthetic.watch"
@@ -269,6 +271,12 @@ class Rec:
     outcome_identity: str = "none"
     placed_on: date | None = None
     vector: str | None = None
+    kind: str = HC
+
+    @property
+    def pair(self) -> tuple[str, str]:
+        """The record's origin: its source-system kind and origin together."""
+        return (self.kind, self.origin)
 
     @property
     def ns(self) -> int:
@@ -307,6 +315,9 @@ def revision_of(rec: Rec) -> tuple[bytes, bytes, str]:
         def place(value):
             value["time"]["start"]["local_date"] = rec.placed_on.isoformat()
         header = edited(header, place)
+    if rec.kind != HC:
+        # The published processor writes only Health Connect revisions; the header names the record's own kind.
+        header = edited(header, lambda value: value.__setitem__("source_system_kind", rec.kind))
     return header, body, identity
 
 
@@ -321,7 +332,7 @@ def evidence_of(rec: Rec) -> WeightEvidence:
     else:
         outcome = None
     return WeightEvidence(
-        rec.record_id, HC, rec.origin, current, "conflict" if rec.status.startswith("conflict") else "projection",
+        rec.record_id, rec.kind, rec.origin, current, "conflict" if rec.status.startswith("conflict") else "projection",
         outcome, rec.status.startswith("failed") or rec.status == "conflict-failed", last_revision)
 
 
@@ -413,10 +424,10 @@ def model(recs, policies=(), day: date = D, positions=POSITIONS) -> Expected:
         found = [item for item in policies if applies(item, on)]
         if found:
             listed = set(found[0].origins)
-            here = [rec for rec in here if (HC, rec.origin) in listed]
+            here = [rec for rec in here if rec.pair in listed]
             selectable = len(found[0].origins) == 1
         else:
-            selectable = len({rec.origin for rec in here if rec.usable}) <= 1
+            selectable = len({rec.pair for rec in here if rec.usable}) <= 1
         kept += here
         for rec in here:
             if rec.usable:
@@ -505,7 +516,7 @@ def model(recs, policies=(), day: date = D, positions=POSITIONS) -> Expected:
         "body_sha256": None if body_bytes is None else sha(body_bytes),
     })
     observations = tuple(sorted(
-        (Observation(rec.record_id, 0, HC, rec.origin, rec.ns, rec.mass) for rec in eligible),
+        (Observation(rec.record_id, 0, rec.kind, rec.origin, rec.ns, rec.mass) for rec in eligible),
         key=lambda o: o.record_id))
     across = any(len(dates_at[point.instant_ns]) >= 2 for point in points)
     return Expected(None, tuple(entries), frozenset(reported), policy_id, state, tuple(sorted(conditions)), body,
@@ -550,6 +561,12 @@ def generated_window(seed: int) -> tuple[list[Rec], tuple[SelectionPolicy, ...]]
         if not dates[0] <= rec.date <= dates[-1]:
             rec = dataclasses.replace(rec, offset="+00:00")
         recs.append(rec)
+    # In a quarter of the windows, some records share an origin string under another source-system kind. A separate
+    # generator keeps the other windows as they were.
+    kinds = random.Random(seed * 7 + 1)
+    if seed % 4 == 0:
+        recs = [dataclasses.replace(rec, kind=OTHER_KIND) if rec.origin == ORIGIN_A and kinds.random() < 0.35 else rec
+                for rec in recs]
     policies = []
     if rng.random() < 0.55:
         cut = rng.randrange(1, 5)
@@ -1793,10 +1810,15 @@ class R7SourceSelection(Checks):
                 self.assertEqual(expected.state, "measured")
                 self.assertEqual(json.loads(summary.header_bytes)["source_selection_policy"], "8")
         # An origin pair is matched whole: the policy's source-system kind must match too.
-        other_kind = SelectionPolicy(8, None, None, (("synthetic-kind", ORIGIN_A),))
-        summary = derive_weight_series(local_date=D, processor_version=PV, evidence=evidence(recs[:1]),
-                                       policies=(other_kind,), positions=POSITIONS)
+        other_kind = SelectionPolicy(8, None, None, ((OTHER_KIND, ORIGIN_A),))
+        summary, _ = self.derived(recs[:1], (other_kind,))
         self.assertEqual(json.loads(summary.evidence_bytes)["evidence"], [])
+        mixed = [Rec(1, "2026-01-15T07:15:00Z"), Rec(5, "2026-01-15T07:15:00Z", "72610", kind=OTHER_KIND)]
+        for admitted, kept in ((HC, 1), (OTHER_KIND, 5)):
+            with self.subTest(kind=admitted):
+                summary, expected = self.derived(mixed, (SelectionPolicy(8, None, None, ((admitted, ORIGIN_A),)),))
+                self.assertEqual(self.standings(summary), {kept: "contributing"})
+                self.assertEqual(expected.state, "measured")
 
     def test_excluded_records_are_not_attributed(self) -> None:
         excluded = [Rec(k + 2, f"2026-01-15T0{k}:30:00Z", origin=ORIGIN_B, status=status)
@@ -1845,6 +1867,19 @@ class R7SourceSelection(Checks):
         self.assertIsNone(summary.body_bytes)
         summary, expected = self.derived(recs[:3])
         self.assertEqual((expected.state, expected.conditions), ("unresolved", ("selection-unresolved",)))
+        # An origin is the source-system kind and the origin together: one origin string under two kinds is two
+        # origins, and the same pair twice is one.
+        two_kinds = [Rec(1, "2026-01-15T07:15:00Z"), Rec(2, "2026-01-15T08:00:00Z", kind=OTHER_KIND)]
+        summary, expected = self.derived(two_kinds)
+        self.assertEqual(self.standings(summary), {1: "unresolved", 2: "unresolved"})
+        self.assertEqual((expected.state, expected.conditions), ("unresolved", ("selection-unresolved",)))
+        self.assertIsNone(summary.body_bytes)
+        for kind in (HC, OTHER_KIND):
+            with self.subTest(same_pair=kind):
+                same = [dataclasses.replace(rec, kind=kind) for rec in two_kinds]
+                summary, expected = self.derived(same)
+                self.assertEqual(self.standings(summary), {1: "contributing", 2: "contributing"})
+                self.assertEqual((expected.state, expected.conditions), ("measured", ()))
         # Each date counts its own origins: two single-origin dates still resolve, and their tie reaches both.
         neighbour = [Rec(6, "2026-01-15T23:30:00Z", offset="+01:00"),
                      Rec(7, "2026-01-15T23:30:00Z", "72610", origin=ORIGIN_C)]
@@ -2245,6 +2280,7 @@ class R11ValueAndState(Checks):
         self.assertTrue(any(e.body is not None and e.body.latest is None for e in expectations))
         self.assertTrue(any(e.grouped_across_dates for e in expectations))
         self.assertTrue(any(len(recs) == 40 for recs, _ in windows))
+        self.assertTrue(any(rec.kind == OTHER_KIND and rec.usable for recs, _ in windows for rec in recs))
         for number, (recs, policies) in enumerate(windows):
             with self.subTest(window=number):
                 self.derived(recs, policies)
@@ -2432,6 +2468,11 @@ class R13Decoder(Checks):
             "points not a list": bad(points=point(t2)),
             "ties not a list": bad(ties={"instant": t0, "record_ids": ["3"]}),
             "latest not an object": bad(latest=5),
+            # R11: a body exists only when the day has a resolved point.
+            "no points": {"latest": None, "points": [], "ties": []},
+            "no points, with ties": {"latest": None, "points": [],
+                                     "ties": [{"instant": t0, "record_ids": ["3", "41"]},
+                                              {"instant": t2, "record_ids": ["9"]}]},
         }
         for name, value in bodies.items():
             with self.subTest(body=name):
