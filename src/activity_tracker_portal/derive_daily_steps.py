@@ -7,15 +7,22 @@ attributed record keeps one summary-contract@1 standing, and the summary is
 built through summary_contract.build_summary
 (packs/derive-daily-steps-1.spec.md).
 
-This is the Interface stub of the executable acceptance pack: the constants,
-values, and failure are real, and both operations raise NotImplementedError.
+Intervals are compared as integer nanoseconds. Summary construction and its
+canonical encoding remain owned by the published summary contract.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, datetime
+
+from functools import wraps
+import hashlib
+from inspect import signature
+import json
+import re
+from typing import Any
 
 from . import interpret_steps, summary_contract
 
@@ -98,6 +105,198 @@ class SelectionPolicy:
     last_date: date | None = field(repr=False)
 
 
+
+def _failure_boundary(operation: Callable[..., Any]) -> Callable[..., Any]:
+    """Expose only a fresh named failure, after discarding all input frames."""
+    parameters = signature(operation)
+
+    @wraps(operation)
+    def checked(*args: Any, **kwargs: Any) -> Any:
+        parameters.bind(*args, **kwargs)
+        try:
+            return operation(*args, **kwargs)
+        except DailyStepsFailure as exc:
+            failure = exc.failure
+        except Exception:
+            failure = "daily-steps-input-invalid"
+        del args, kwargs
+        # A caller may itself be handling an input-bearing exception. Clear the
+        # context in this new exception's handler before the bare re-raise.
+        try:
+            raise DailyStepsFailure(failure)
+        except DailyStepsFailure as exc:
+            exc.__context__ = None
+            raise
+
+    return checked
+
+
+def _require(condition: bool) -> None:
+    if not condition:
+        raise DailyStepsFailure("daily-steps-input-invalid")
+
+
+def _identity(value: Any) -> None:
+    _require(type(value) is int and value > 0)
+
+
+def _text(value: Any) -> None:
+    _require(isinstance(value, str) and bool(value))
+
+
+def _items(value: Iterable[Any]) -> Iterable[Any]:
+    _require(not isinstance(value, (str, bytes, Mapping)))
+    return iter(value)
+
+
+def _decimal_text(value: int) -> str:
+    # Identities are unbounded positive integers, independent of the runtime's
+    # optional integer-to-text digit limit.
+    chunks = []
+    while value >= 1_000_000_000:
+        value, remainder = divmod(value, 1_000_000_000)
+        chunks.append(f"{remainder:09d}")
+    return str(value) + "".join(reversed(chunks))
+
+
+_NS = 1_000_000_000
+_DAY_NS = 86400 * _NS
+_INSTANT = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,9}))?Z")
+_OFFSET = re.compile(r"([+-])([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?")
+
+
+def _endpoint(endpoint: Any) -> tuple[int, int, bool]:
+    """Read exactly the instant, applied offset and local date required by R6."""
+    _require(isinstance(endpoint, dict))
+    instant = endpoint["instant"]
+    match = _INSTANT.fullmatch(instant) if isinstance(instant, str) else None
+    _require(match is not None)
+    year, month, day, hour, minute, second = map(int, match.groups()[:6])
+    value = datetime(year, month, day, hour, minute, second)
+    fraction = int((match[7] or "").ljust(9, "0"))
+    # An ordinal-based origin avoids float timestamps and range-edge UTC
+    # conversions. Only differences/order matter, so no epoch subtraction.
+    instant_ns = ((value.toordinal() * 86400 + hour * 3600 + minute * 60 + second)
+                  * _NS + fraction)
+    offset = endpoint["applied_offset"]
+    match = _OFFSET.fullmatch(offset) if isinstance(offset, str) else None
+    _require(match is not None)
+    hours, minutes, seconds = int(match[2]), int(match[3]), int(match[4] or "0")
+    _require(hours <= 18 and minutes < 60 and seconds < 60
+             and (hours < 18 or minutes == seconds == 0))
+    shift = (hours * 3600 + minutes * 60 + seconds) * (-1 if match[1] == "-" else 1)
+    ordinal, within_day = divmod(instant_ns + shift * _NS, _DAY_NS)
+    local = endpoint["local_date"]
+    _require(isinstance(local, str) and date.fromordinal(ordinal).isoformat() == local)
+    return instant_ns, ordinal, within_day == 0
+
+
+def _revision(item: StepsEvidence) -> tuple[int, int, int, int, int]:
+    revision = item.last_revision
+    _require(isinstance(revision, StepsRevision))
+    _identity(revision.outcome_id)
+    _identity(revision.selection_id)
+    _text(revision.processor_version)
+    _text(revision.policy_identity)
+    _require(revision.processor_version == PROCESSOR_VERSION)
+    _require(isinstance(revision.header_bytes, bytes) and bool(revision.header_bytes))
+    _require(isinstance(revision.body_bytes, bytes) and bool(revision.body_bytes))
+    header = json.loads(revision.header_bytes)
+    body = json.loads(revision.body_bytes)
+    _require(isinstance(header, dict) and isinstance(body, dict))
+    _require(header["record_type"] == RECORD_TYPE
+             and header["processor_version"] == revision.processor_version
+             and header["policy_identity"] == revision.policy_identity
+             and header["record_id"] == _decimal_text(item.record_id)
+             and header["selection_id"] == _decimal_text(revision.selection_id)
+             and header["source_system_kind"] == item.source_system_kind
+             and header["origin"] == item.origin
+             and header["body_sha256"] == hashlib.sha256(revision.body_bytes).hexdigest())
+    schema = header["body_schema"]
+    _require(isinstance(schema, dict) and set(schema) == {"record_type", "body_version"}
+             and schema["record_type"] == RECORD_TYPE
+             and type(schema["body_version"]) is int and schema["body_version"] == 1)
+    _require(set(body) == {"count"} and type(body["count"]) is int
+             and interpret_steps.COUNT_MIN <= body["count"] <= interpret_steps.COUNT_MAX)
+    time = header["time"]
+    _require(isinstance(time, dict) and time["shape"] == "interval")
+    start, start_day, _ = _endpoint(time["start"])
+    end, end_day, midnight = _endpoint(time["end"])
+    if midnight and end_day > start_day:
+        end_day -= 1
+    return start, end, min(start_day, end_day), max(start_day, end_day), body["count"]
+
+
+def _evidence(evidence: Iterable[StepsEvidence]) -> list[tuple[StepsEvidence, tuple[int, int, int, int, int]]]:
+    result = []
+    seen = set()
+    for item in _items(evidence):
+        _require(isinstance(item, StepsEvidence))
+        _identity(item.record_id)
+        _identity(item.selection_id)
+        _text(item.source_system_kind)
+        _text(item.origin)
+        _require(item.record_id not in seen)
+        seen.add(item.record_id)
+        _require(item.selection_kind in ("projection", "conflict") and type(item.job_failed) is bool)
+        _require(item.selection_kind != "conflict" or (item.outcome is None and not item.job_failed))
+        interval = _revision(item)
+        outcome = item.outcome
+        if outcome is not None:
+            _require(isinstance(outcome, StepsOutcome))
+            _identity(outcome.outcome_id)
+            _text(outcome.processor_version)
+            _text(outcome.policy_identity)
+            _require(outcome.processor_version == PROCESSOR_VERSION)
+            _require(outcome.kind in ("revision", "quarantine", "policy-pending", "unmodeled"))
+            if outcome.kind == "revision":
+                revision = item.last_revision
+                _require(outcome.outcome_id == revision.outcome_id
+                         and item.selection_id == revision.selection_id
+                         and outcome.policy_identity == revision.policy_identity)
+        result.append((item, interval))
+    return result
+
+
+def _policy(local_date: date, policies: Iterable[SelectionPolicy]) -> SelectionPolicy | None:
+    applicable = None
+    seen = set()
+    for policy in _items(policies):
+        _require(isinstance(policy, SelectionPolicy))
+        _identity(policy.policy_id)
+        _require(policy.policy_id not in seen)
+        seen.add(policy.policy_id)
+        _require(policy.measure == MEASURE and policy.record_type == RECORD_TYPE)
+        _require(policy.first_date is None or type(policy.first_date) is date)
+        _require(policy.last_date is None or type(policy.last_date) is date)
+        _require(policy.first_date is None or policy.last_date is None
+                 or policy.first_date <= policy.last_date)
+        _require(isinstance(policy.origins, tuple) and bool(policy.origins))
+        origins = set()
+        for origin in policy.origins:
+            _require(isinstance(origin, tuple) and len(origin) == 2)
+            _text(origin[0])
+            _text(origin[1])
+            _require(origin not in origins)
+            origins.add(origin)
+        if ((policy.first_date is None or policy.first_date <= local_date)
+                and (policy.last_date is None or policy.last_date >= local_date)):
+            _require(applicable is None)
+            applicable = policy
+    return applicable
+
+
+def _entry(item: StepsEvidence, standing: str) -> summary_contract.EvidenceEntry:
+    if standing == "in-conflict":
+        return summary_contract.EvidenceEntry(item.record_id, item.selection_id, None, standing, None, None)
+    if standing == "failed":
+        return summary_contract.EvidenceEntry(item.record_id, item.selection_id, None, standing, PROCESSOR_VERSION, None)
+    outcome = item.outcome
+    return summary_contract.EvidenceEntry(item.record_id, item.selection_id, outcome.outcome_id,
+                                          standing, outcome.processor_version, outcome.policy_identity)
+
+
+@_failure_boundary
 def derive_daily_steps(
     *,
     local_date: date,
@@ -107,9 +306,91 @@ def derive_daily_steps(
     positions: Iterable[summary_contract.DeliveryPosition],
 ) -> summary_contract.HealthSummary:
     """Derive the candidate daily Steps Health Summary for one local date (R4-R14)."""
-    raise NotImplementedError("derive-daily-steps@1")
+    _require(type(local_date) is date)
+    _text(processor_version)
+    if processor_version != PROCESSOR_VERSION:
+        raise DailyStepsFailure("daily-steps-processor-unsupported")
+    positions = tuple(_items(positions))
+    # Ask the published owner to validate positions before any pending decision.
+    try:
+        summary_contract.build_summary(
+            measure=MEASURE, record_type=RECORD_TYPE, local_date=local_date,
+            derivation_version=DERIVATION_VERSION, processor_version=processor_version,
+            source_selection_policy=None, evidence=(), reported_conditions=(),
+            positions=positions, body=None)
+    except summary_contract.SummaryContractFailure:
+        raise DailyStepsFailure("daily-steps-input-invalid")
+    records = _evidence(evidence)
+    policy = _policy(local_date, policies)
+    admitted = set(policy.origins) if policy is not None else None
+    day = local_date.toordinal()
+    attributed = [(item, interval) for item, interval in records
+                  if interval[2] <= day <= interval[3]
+                  and (admitted is None or (item.source_system_kind, item.origin) in admitted)]
+    origins = {(item.source_system_kind, item.origin) for item, _ in attributed
+               if item.selection_kind == "projection" and not item.job_failed
+               and item.outcome is not None and item.outcome.kind == "revision"}
+    selection_unresolved = policy is None and len(origins) > 1
+    entries = []
+    candidates = []
+    conditions = set()
+    for item, interval in attributed:
+        if item.selection_kind == "conflict":
+            entries.append(_entry(item, "in-conflict"))
+        elif item.job_failed:
+            entries.append(_entry(item, "failed"))
+        elif item.outcome is None:
+            raise DailyStepsFailure("daily-steps-evidence-pending")
+        elif item.outcome.kind != "revision":
+            standing = {"quarantine": "quarantined", "policy-pending": "policy-pending",
+                        "unmodeled": "unresolved"}[item.outcome.kind]
+            entries.append(_entry(item, standing))
+        else:
+            crossing = interval[2] != interval[3]
+            if selection_unresolved:
+                conditions.add("selection-unresolved")
+            if crossing:
+                conditions.add("unallocatable-interval")
+            if crossing or selection_unresolved:
+                entries.append(_entry(item, "unresolved"))
+            else:
+                candidates.append((interval[0], interval[1], item, interval[4]))
+    # One sort, then a sweep of connected overlap components. Keeping the
+    # component's furthest end catches nesting as well as overlap chains.
+    candidates.sort(key=lambda candidate: (candidate[0], candidate[1]))
+    total = 0
+    component_start = 0
+    while component_start < len(candidates):
+        component_end = component_start + 1
+        reach = candidates[component_start][1]
+        while component_end < len(candidates) and candidates[component_end][0] < reach:
+            reach = max(reach, candidates[component_end][1])
+            component_end += 1
+        overlapping = component_end - component_start > 1
+        if overlapping:
+            conditions.add("unallocatable-interval")
+        for index in range(component_start, component_end):
+            _, _, item, count = candidates[index]
+            entries.append(_entry(item, "unresolved" if overlapping else "contributing"))
+            if not overlapping:
+                total += count
+        component_start = component_end
+    if total > 2**53 - 1:
+        raise DailyStepsFailure("daily-steps-total-out-of-range")
+    body = b'{"steps":' + str(total).encode("ascii") + b'}' if total else None
+    try:
+        return summary_contract.build_summary(
+            measure=MEASURE, record_type=RECORD_TYPE, local_date=local_date,
+            derivation_version=DERIVATION_VERSION, processor_version=processor_version,
+            source_selection_policy=policy.policy_id if policy is not None else None,
+            evidence=entries, reported_conditions=conditions, positions=positions, body=body)
+    except summary_contract.SummaryContractFailure:
+        raise DailyStepsFailure("daily-steps-invariant-violated")
 
 
+@_failure_boundary
 def evidence_window(*, local_date: date, evidence: Iterable[StepsEvidence]) -> tuple[date, date]:
-    """The inclusive local dates whose evidence and policies the caller must pass for a date (R4)."""
-    raise NotImplementedError("derive-daily-steps@1")
+    """Validate the supplied evidence and return the exact one-date Steps window."""
+    _require(type(local_date) is date)
+    _evidence(evidence)
+    return local_date, local_date
