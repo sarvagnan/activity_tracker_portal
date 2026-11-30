@@ -140,12 +140,29 @@ def _input_facts(value):
     _require(False)
 
 
+def _prepare_positions(positions):
+    # Match summary-contract@1's UTC conversion while caller timezone hooks
+    # are still untrusted. Only detached UTC timestamps enter calculation.
+    result = []
+    for position in positions:
+        _require(type(position) is summary_contract.DeliveryPosition)
+        times = []
+        for value in (position.receipt_time, position.processed_at):
+            _require(type(value) is datetime and value.utcoffset() is not None)
+            times.append(value.astimezone(timezone.utc))
+        result.append(summary_contract.DeliveryPosition(
+            position.installation_id, position.sequence, *times))
+    return tuple(result)
+
+
 def _prepare_inputs(inputs):
     # Consume ALL caller iterables before checking any of the resulting facts.
     # A caller failure here is input-invalid regardless of its class or payload.
     for name in ("evidence", "policies", "positions"):
         if name in inputs:
             inputs[name] = tuple(_items(inputs[name]))
+    if "positions" in inputs:
+        inputs["positions"] = _prepare_positions(inputs["positions"])
     for value in inputs.values():
         _input_facts(value)
     if "local_date" in inputs:

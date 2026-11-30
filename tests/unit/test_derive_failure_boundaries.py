@@ -1,11 +1,12 @@
 """Synthetic regressions for caller-raised derive failures and traceback privacy."""
 
 from dataclasses import replace
-from datetime import date, datetime, timezone, tzinfo
+from datetime import date, datetime, timedelta, timezone, tzinfo
 import hashlib
 import traceback
 import unittest
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 from activity_tracker_portal import (
     derive_daily_steps,
@@ -442,12 +443,8 @@ class DeriveFailureBoundaryTests(unittest.TestCase):
                 with ExitCheck():
                     raise ValueError(MARKER_TEXT)
 
-    def test_record_subclasses_and_timezone_hooks_are_refused(self):
+    def test_record_subclasses_are_refused_without_running_hooks(self):
         calls = []
-        class CallerTimezone(tzinfo):
-            def utcoffset(self, value):
-                calls.append("utcoffset")
-                raise BaseException(MARKER_TEXT)
         for module, public, derive, version in UNITS:
             operation, arguments = valid_inputs(module)
             item = arguments["evidence"][0]
@@ -456,14 +453,169 @@ class DeriveFailureBoundaryTests(unittest.TestCase):
                     calls.append(name)
                     raise ValueError(MARKER_TEXT)
             subclass = object.__new__(CallerRecord)
-            position = arguments["positions"][0]
-            hostile_time = datetime(2026, 1, 15, tzinfo=CallerTimezone())
-            for changed in (
-                dict(arguments, evidence=(subclass,)),
-                dict(arguments, positions=(replace(position, receipt_time=hostile_time),)),
-            ):
-                self.assert_safe_failure(module, public, operation, changed, MARKER_TEXT, subclass)
+            self.assert_safe_failure(module, public, operation, dict(arguments, evidence=(subclass,)),
+                                     MARKER_TEXT, subclass)
             self.assertEqual(calls, [])
+
+    def test_watermarks_match_published_builder_and_utc_equivalents(self):
+        class RepeatedHour(tzinfo):
+            # Equivalent to summary-contract@1's synthetic repeated-hour zone.
+            def utcoffset(self, value):
+                wall = value.replace(tzinfo=None, fold=0)
+                if wall < datetime(2026, 11, 1, 1):
+                    return timedelta(hours=-4)
+                if wall >= datetime(2026, 11, 1, 2):
+                    return timedelta(hours=-5)
+                return timedelta(hours=-5 if value.fold else -4)
+
+        class CustomOffset(tzinfo):
+            def utcoffset(self, value):
+                return timedelta(hours=5, minutes=45, seconds=12, microseconds=345)
+
+        cases = []
+        for zone in (RepeatedHour(), CustomOffset(), timezone(timedelta(hours=-3, minutes=-30)),
+                     ZoneInfo("America/New_York"), timezone.utc):
+            cases.append((datetime(2026, 11, 1, 1, 45, tzinfo=zone),
+                          datetime(2026, 11, 1, 1, 15, fold=1, tzinfo=zone)
+                          if isinstance(zone, (RepeatedHour, ZoneInfo)) else
+                          datetime(2026, 11, 1, 2, 15, tzinfo=zone)))
+        # UTC normalization may reach, but must not overflow, either calendar end.
+        cases.extend((moment, moment) for moment in (
+            datetime(1, 1, 1, tzinfo=timezone.utc),
+            datetime(9999, 12, 31, 23, 59, 59, 999999, tzinfo=timezone.utc)))
+        for module, public, derive, version in UNITS:
+            operation, base = valid_inputs(module)
+            for receipt, processed in cases:
+                with self.subTest(unit=module.__name__, zone=type(receipt.tzinfo).__name__, year=receipt.year):
+                    positions = (summary_contract.DeliveryPosition("synthetic", 1, receipt, processed),)
+                    normalized = (replace(positions[0], receipt_time=receipt.astimezone(timezone.utc),
+                                          processed_at=processed.astimezone(timezone.utc)),)
+                    # Match all canonical bytes and digest with measured evidence.
+                    self.assertEqual(operation(**dict(base, positions=positions)),
+                                     operation(**dict(base, positions=normalized)))
+                    # Independently exercise the published builder on the original
+                    # caller timestamps, including its UTC/fold validation.
+                    expected = summary_contract.build_summary(
+                        measure=module.MEASURE, record_type=module.RECORD_TYPE, local_date=base["local_date"],
+                        derivation_version=module.DERIVATION_VERSION, processor_version=version,
+                        source_selection_policy=None, evidence=(), reported_conditions=(),
+                        positions=positions, body=None)
+                    self.assertEqual(operation(**dict(base, evidence=(), policies=(), positions=positions)), expected)
+
+    def test_timezone_hooks_finish_before_trusted_builds(self):
+        for module, public, derive, version in UNITS:
+            calls = []
+            class CallerTimezone(tzinfo):
+                def utcoffset(self, value):
+                    calls.append(value.fold)
+                    # Match the two calls the published contract makes per timestamp.
+                    if len(calls) > 4:
+                        raise module._Refusal(MARKER_TEXT)
+                    return timedelta(hours=5, minutes=30)
+                def dst(self, value):
+                    raise BaseException(MARKER_TEXT)
+                def tzname(self, value):
+                    raise BaseException(MARKER_TEXT)
+                def fromutc(self, value):
+                    raise BaseException(MARKER_TEXT)
+            operation, base = valid_inputs(module)
+            moment = datetime(2026, 1, 15, tzinfo=CallerTimezone())
+            positions = (replace(base["positions"][0], receipt_time=moment, processed_at=moment),)
+            real = summary_contract.build_summary
+            builds = []
+            def check_trusted(**kwargs):
+                builds.append(1)
+                self.assertEqual(len(calls), 4)
+                for position in kwargs["positions"]:
+                    self.assertIs(position.receipt_time.tzinfo, timezone.utc)
+                    self.assertIs(position.processed_at.tzinfo, timezone.utc)
+                return real(**kwargs)
+            with mock.patch.object(summary_contract, "build_summary", check_trusted):
+                self.assertEqual(operation(**dict(base, positions=positions)).header.primary_state, "measured")
+            self.assertEqual(len(builds), 2)
+            self.assertEqual(len(calls), 4)
+
+    def test_hostile_timezone_callbacks_are_input_invalid_without_leaking(self):
+        class CallerFailure(BaseException):
+            pass
+        for module, public, derive, version in UNITS:
+            operation, base = valid_inputs(module)
+            for hook in ("utcoffset", "dst", "tzname", "fromutc"):
+                for bad in (ValueError(MARKER_TEXT), CallerFailure(MARKER_TEXT),
+                            module._Refusal(module.FAILURES[2]), public(module.FAILURES[2]),
+                            object(), None, timedelta(days=1), -timedelta(days=1)):
+                    def invoke(*args):
+                        if isinstance(bad, BaseException):
+                            raise bad
+                        return bad
+                    # Conversion to UTC normally calls only utcoffset. Delegate
+                    # from it to each other caller hook to cover failures there;
+                    # unused hooks are allowed (and never run), as tested above.
+                    methods = {hook: invoke}
+                    if hook != "utcoffset":
+                        methods["utcoffset"] = lambda self, value: getattr(self, hook)(value)
+                    zone = type("HostileTimezone", (tzinfo,), methods)()
+                    for field in ("receipt_time", "processed_at"):
+                        with self.subTest(unit=module.__name__, hook=hook, bad=type(bad).__name__, field=field):
+                            positions = (replace(base["positions"][0],
+                                                 **{field: datetime(2026, 1, 15, tzinfo=zone)}),)
+                            self.assert_safe_failure(module, public, operation, dict(base, positions=positions),
+                                                     MARKER_TEXT, zone)
+            for moment in (datetime(2026, 1, 15),
+                           datetime(1, 1, 1, tzinfo=timezone(timedelta(hours=1))),
+                           datetime(9999, 12, 31, 23, tzinfo=timezone(timedelta(hours=-1)))):
+                positions = (replace(base["positions"][0], receipt_time=moment, processed_at=moment),)
+                self.assert_safe_failure(module, public, operation, dict(base, positions=positions),
+                                         MARKER_TEXT, moment)
+
+    def test_weight_unsupported_precedes_malformed_evidence_and_traversal(self):
+        module, public, operation, version = UNITS[3]
+        _, base = valid_inputs(module)
+        item = base["evidence"][0]
+        evidence_cases = [(object(),)]
+        evidence_cases.extend((replace(item, **{field: object()}),) for field in (
+            "record_id", "source_system_kind", "origin", "selection_id", "selection_kind", "outcome",
+            "job_failed", "last_revision"))
+        evidence_cases.append(RaisingIterable(module._Refusal, module.FAILURES[2], "iter"))
+        for evidence in evidence_cases:
+            with self.subTest(evidence=type(evidence).__name__):
+                self.assert_safe_failure(module, public, operation,
+                                         dict(base, processor_version="interpret-weight@2", evidence=evidence),
+                                         MARKER_TEXT, evidence, module.FAILURES[1])
+
+    def test_pinned_processor_order_with_evidence_under_unsupported_version(self):
+        # Steps/Heart Rate pin unsupported when all evidence versions match it;
+        # Sleep also pins unsupported before reading evidence or waiting for it.
+        for module, public, operation, version in UNITS[:3]:
+            _, base = valid_inputs(module)
+            item = base["evidence"][0]
+            unsupported = version.rsplit("@", 1)[0] + "@2"
+            item = replace(item, last_revision=replace(item.last_revision, processor_version=unsupported),
+                           outcome=replace(item.outcome, processor_version=unsupported))
+            self.assert_safe_failure(module, public, operation,
+                                     dict(base, processor_version=unsupported, evidence=(item,)),
+                                     MARKER_TEXT, item, module.FAILURES[1])
+            self.assert_safe_failure(module, public, operation,
+                                     dict(base, processor_version=unsupported,
+                                          evidence=(replace(item, outcome=None),)),
+                                     MARKER_TEXT, item, module.FAILURES[1])
+
+    def test_steps_and_sleep_input_faults_precede_pending(self):
+        # Heart Rate explicitly leaves multiple-fault precedence open.
+        for module, public, operation, version in (UNITS[0], UNITS[2]):
+            _, base = valid_inputs(module)
+            pending = replace(base["evidence"][0], outcome=None)
+            _, second = valid_inputs(module, record_id=2, hour=9)
+            for changes in (
+                {"positions": ()},
+                {"evidence": (pending, replace(second["evidence"][0], origin=object()))},
+                {"evidence": (pending, pending)},
+                {"policies": base["policies"] + (replace(base["policies"][0], policy_id=2),)},
+            ):
+                arguments = dict(base, evidence=(pending,))
+                arguments.update(changes)
+                self.assert_safe_failure(module, public, operation, arguments, MARKER_TEXT, pending)
+            self.assertIsInstance(module.evidence_window(local_date=base["local_date"], evidence=(pending,)), tuple)
 
 
 if __name__ == "__main__":
