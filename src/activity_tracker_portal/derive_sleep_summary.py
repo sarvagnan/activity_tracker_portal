@@ -150,7 +150,9 @@ def _read_revision(record_id, outcome):
     _require(header["record_type"] == RECORD_TYPE)
     _require(header["record_id"] == summary_contract._decimal_text(record_id))
     _require(header["body_schema"]["record_type"] == RECORD_TYPE)
-    _require(header["body_schema"]["body_version"] == 1)
+    body_version = header["body_schema"]["body_version"]
+    # Binary64 decoding represents JSON numbers as floats; bool is not a number.
+    _require(type(body_version) in (int, float) and body_version == 1)
     _require(header["body_sha256"] == hashlib.sha256(outcome.body_bytes).hexdigest())
     temporal = header["time"]
     _require(temporal["shape"] == "interval")
@@ -158,12 +160,14 @@ def _read_revision(record_id, outcome):
     start_text, end_text = start["instant"], end["instant"]
     # Stage validity and date attribution belong to the published processor.
     # Reading its instants preserves their exact nanoseconds and original text.
-    stages = tuple((parse_instant_ns(stage["start_time"]),
-                    parse_instant_ns(stage["end_time"]), int(stage["stage"]))
-                   for stage in body["stages"])
+    stages = []
+    for stage in body["stages"]:
+        _require(type(stage["stage"]) in (int, float))
+        stages.append((parse_instant_ns(stage["start_time"]),
+                       parse_instant_ns(stage["end_time"]), int(stage["stage"])))
     return _Revision(parse_instant_ns(start_text), parse_instant_ns(end_text),
                      date.fromisoformat(start["local_date"]), date.fromisoformat(end["local_date"]),
-                     start_text, end_text, stages)
+                     start_text, end_text, tuple(stages))
 
 
 def _outcome(value, processor_version):
