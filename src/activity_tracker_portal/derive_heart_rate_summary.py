@@ -13,9 +13,12 @@ builds (packs/derive-heart-rate-summary-1.spec.md).
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
-from datetime import date
+from dataclasses import dataclass, field, fields
+from datetime import date, datetime, timezone
+from functools import wraps
+from inspect import signature
 import re
+from zoneinfo import ZoneInfo
 
 from . import duplicate_observation_contract, summary_contract
 from .interpret_heart_rate import BPM_MAX, BPM_MIN
@@ -53,6 +56,10 @@ class HeartRateSummaryFailure(Exception):
     def __init__(self, failure: str) -> None:
         super().__init__(failure)
         self.failure = failure
+
+
+class _Refusal(Exception):
+    """A module refusal; trusted only after caller input has been checked."""
 
 
 # Representations show identities, kinds, flags, versions, policy identities,
@@ -103,9 +110,83 @@ _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _EPOCH_ORDINAL = date(1970, 1, 1).toordinal()
 
 
+# Only exact fact classes and built-in leaves may cross into calculation. In
+# particular, a dataclass instance does not make its untyped fields trustworthy.
+_FACT_FIELDS = tuple((cls, tuple(item.name for item in fields(cls))) for cls in (
+    Outcome, RecordEvidence, SelectionPolicy, summary_contract.DeliveryPosition,
+))
+
+
+def _input_facts(value):
+    kind = type(value)
+    if (value is None or kind is str or kind is int or kind is bool
+            or kind is bytes or kind is float or kind is date):
+        return
+    if kind is datetime:
+        # Exact standard timezone implementations cannot dispatch to caller code.
+        _require(type(value.tzinfo) is timezone or type(value.tzinfo) is ZoneInfo
+                 or value.tzinfo is None)
+        return
+    if kind is tuple:
+        for item in value:
+            _input_facts(item)
+        return
+    for cls, names in _FACT_FIELDS:
+        if kind is cls:
+            for name in names:
+                _input_facts(getattr(value, name))
+            return
+    _require(False)
+
+
+def _prepare_inputs(inputs):
+    # Consume ALL caller iterables before checking any of the resulting facts.
+    # A caller failure here is input-invalid regardless of its class or payload.
+    for name in ("evidence", "policies", "positions"):
+        if name in inputs:
+            inputs[name] = tuple(inputs[name])
+    for value in inputs.values():
+        _input_facts(value)
+    if "local_date" in inputs:
+        _require(type(inputs["local_date"]) is date)
+    if "processor_version" in inputs:
+        _require(type(inputs["processor_version"]) is str)
+
+
+def _failure_boundary(operation):
+    """Classify by execution phase, then discard every input-bearing frame."""
+    parameters = signature(operation)
+
+    @wraps(operation)
+    def checked(*args, **kwargs):
+        inputs = parameters.bind(*args, **kwargs)
+        trusted = False
+        try:
+            _prepare_inputs(inputs.arguments)
+            trusted = True
+            return operation(*inputs.args, **inputs.kwargs)
+        except (KeyboardInterrupt, SystemExit, GeneratorExit):
+            raise
+        except BaseException as exc:
+            failure = FAILURES[0]
+            # No caller code can run after preparation. Never inspect an
+            # exception from that phase, even one claiming an internal name.
+            if trusted and type(exc) is _Refusal:
+                failure = exc.args[0]
+        del args, kwargs, inputs
+        try:
+            raise HeartRateSummaryFailure(failure)
+        except HeartRateSummaryFailure as exc:
+            # Raising outside the input handler alone still chains a caller's
+            # active handler/throw/__exit__ exception. Clear it before re-raise.
+            exc.__context__ = None
+            raise
+    return checked
+
+
 def _require(condition: bool, failure: str = FAILURES[0]) -> None:
     if not condition:
-        raise HeartRateSummaryFailure(failure)
+        raise _Refusal(failure)
 
 
 def _positive(value: int) -> None:
@@ -254,7 +335,7 @@ def _derive(local_date: date, processor_version: str, evidence: Iterable[RecordE
         span = _span(record)
         _require(span.first_date <= last and span.last_date >= first)
         if record.selection_kind == "projection" and record.outcome is None and not record.job_failed:
-            raise HeartRateSummaryFailure(FAILURES[2])
+            raise _Refusal(FAILURES[2])
 
     days = [date.fromordinal(ordinal) for ordinal in range(first.toordinal(), last.toordinal() + 1)]
     available = {day: set() for day in days}
@@ -304,7 +385,7 @@ def _derive(local_date: date, processor_version: str, evidence: Iterable[RecordE
     try:
         resolution = duplicate_observation_contract.resolve(observations)
     except duplicate_observation_contract.DuplicateObservationFailure:
-        raise HeartRateSummaryFailure(FAILURES[3])
+        raise _Refusal(FAILURES[3])
 
     reasons: dict[int, set[str]] = {}
     placed_contributions = []
@@ -407,9 +488,10 @@ def _derive(local_date: date, processor_version: str, evidence: Iterable[RecordE
         return _build(local_date, processor_version, policy.policy_id if policy else None,
                       entries, conditions, positions, body)
     except summary_contract.SummaryContractFailure:
-        raise HeartRateSummaryFailure(FAILURES[3])
+        raise _Refusal(FAILURES[3])
 
 
+@_failure_boundary
 def derive_heart_rate_summary(
     *,
     local_date: date,
@@ -419,20 +501,7 @@ def derive_heart_rate_summary(
     positions: Iterable[summary_contract.DeliveryPosition],
 ) -> summary_contract.HealthSummary:
     """Derive the daily Heart Rate Health Summary for one local date (R2-R14)."""
-    try:
-        return _derive(local_date, processor_version, evidence, policies, positions)
-    except HeartRateSummaryFailure as exc:
-        failure = FAILURES[0]
-        if type(exc.failure) is str and exc.failure in FAILURES:
-            failure = FAILURES[FAILURES.index(exc.failure)]
-    except Exception:
-        failure = FAILURES[0]
-    del local_date, processor_version, evidence, policies, positions
-    try:
-        raise HeartRateSummaryFailure(failure)
-    except HeartRateSummaryFailure as exc:
-        exc.__context__ = None
-        raise
+    return _derive(local_date, processor_version, evidence, policies, positions)
 
 
 def _evidence_window(local_date: date, evidence: Iterable[RecordEvidence]) -> tuple[date, date]:
@@ -441,15 +510,7 @@ def _evidence_window(local_date: date, evidence: Iterable[RecordEvidence]) -> tu
     return window
 
 
+@_failure_boundary
 def evidence_window(*, local_date: date, evidence: Iterable[RecordEvidence]) -> tuple[date, date]:
     """The inclusive first and last local dates whose evidence and policies the caller must pass (R4)."""
-    try:
-        return _evidence_window(local_date, evidence)
-    except Exception:
-        pass
-    del local_date, evidence
-    try:
-        raise HeartRateSummaryFailure(FAILURES[0])
-    except HeartRateSummaryFailure as exc:
-        exc.__context__ = None
-        raise
+    return _evidence_window(local_date, evidence)

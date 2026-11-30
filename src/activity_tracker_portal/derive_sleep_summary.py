@@ -14,10 +14,13 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections.abc import Iterable
-from dataclasses import dataclass, field
-from datetime import date
+from dataclasses import dataclass, field, fields
+from datetime import date, datetime, timezone
 from functools import wraps
+from inspect import signature
 import hashlib
+
+from zoneinfo import ZoneInfo
 
 from . import summary_contract
 from ._interpret_nested_time import parse_instant_ns
@@ -54,6 +57,10 @@ class SleepSummaryFailure(Exception):
     def __init__(self, failure: str) -> None:
         super().__init__(failure)
         self.failure = failure
+
+
+class _Refusal(Exception):
+    """A module refusal; trusted only after caller input has been checked."""
 
 
 # Representations show identities, kinds, and flags only: never bytes, an
@@ -95,23 +102,76 @@ class SelectionPolicy:
     last_date: date | None = field(repr=False)
 
 
+# Only exact fact classes and built-in leaves may cross into calculation. In
+# particular, a dataclass instance does not make its untyped fields trustworthy.
+_FACT_FIELDS = tuple((cls, tuple(item.name for item in fields(cls))) for cls in (
+    SleepOutcome, SleepEvidence, SelectionPolicy, summary_contract.DeliveryPosition,
+))
+
+
+def _input_facts(value):
+    kind = type(value)
+    if (value is None or kind is str or kind is int or kind is bool
+            or kind is bytes or kind is float or kind is date):
+        return
+    if kind is datetime:
+        # Exact standard timezone implementations cannot dispatch to caller code.
+        _require(type(value.tzinfo) is timezone or type(value.tzinfo) is ZoneInfo
+                 or value.tzinfo is None)
+        return
+    if kind is tuple:
+        for item in value:
+            _input_facts(item)
+        return
+    for cls, names in _FACT_FIELDS:
+        if kind is cls:
+            for name in names:
+                _input_facts(getattr(value, name))
+            return
+    _require(False)
+
+
+def _prepare_inputs(inputs):
+    # Consume ALL caller iterables before checking any of the resulting facts.
+    # A caller failure here is input-invalid regardless of its class or payload.
+    for name in ("evidence", "policies", "positions"):
+        if name in inputs:
+            _require(not isinstance(inputs[name], (str, bytes, bytearray)))
+            inputs[name] = tuple(inputs[name])
+    for value in inputs.values():
+        _input_facts(value)
+    if "local_date" in inputs:
+        _require(type(inputs["local_date"]) is date)
+    if "processor_version" in inputs:
+        _require(type(inputs["processor_version"]) is str)
+
+
 def _failure_boundary(operation):
-    """Expose only a fresh named failure, after discarding all input frames."""
+    """Classify by execution phase, then discard every input-bearing frame."""
+    parameters = signature(operation)
+
     @wraps(operation)
     def checked(*args, **kwargs):
+        inputs = parameters.bind(*args, **kwargs)
+        trusted = False
         try:
-            return operation(*args, **kwargs)
-        except SleepSummaryFailure as exc:
-            failure = (exc.failure if type(exc.failure) is str and exc.failure in FAILURES
-                       else "sleep-summary-input-invalid")
-        except Exception:
-            failure = "sleep-summary-input-invalid"
-        del args, kwargs
-        # A caller may itself be handling an input-bearing exception. Clear that
-        # context inside the new exception's handler, as summary-contract does.
+            _prepare_inputs(inputs.arguments)
+            trusted = True
+            return operation(*inputs.args, **inputs.kwargs)
+        except (KeyboardInterrupt, SystemExit, GeneratorExit):
+            raise
+        except BaseException as exc:
+            failure = FAILURES[0]
+            # No caller code can run after preparation. Never inspect an
+            # exception from that phase, even one claiming an internal name.
+            if trusted and type(exc) is _Refusal:
+                failure = exc.args[0]
+        del args, kwargs, inputs
         try:
             raise SleepSummaryFailure(failure)
         except SleepSummaryFailure as exc:
+            # Raising outside the input handler alone still chains a caller's
+            # active handler/throw/__exit__ exception. Clear it before re-raise.
             exc.__context__ = None
             raise
     return checked
@@ -119,7 +179,7 @@ def _failure_boundary(operation):
 
 def _require(condition):
     if not condition:
-        raise SleepSummaryFailure("sleep-summary-input-invalid")
+        raise _Refusal(FAILURES[0])
 
 
 def _positive(value):
@@ -403,7 +463,7 @@ def derive_sleep_summary(
 ) -> summary_contract.HealthSummary:
     """Derive the candidate Sleep Health Summary of one wake date (R4-R15)."""
     if processor_version not in SUPPORTED_PROCESSOR_VERSIONS:
-        raise SleepSummaryFailure("sleep-summary-processor-unsupported")
+        raise _Refusal(FAILURES[1])
     _require(type(local_date) is date)
     records = _evidence(evidence, processor_version)
     starts, policies = _policies(policies)
@@ -429,7 +489,7 @@ def derive_sleep_summary(
         if revision.wake_date == local_date:
             standings[identity] = standing
             if standing == "pending":
-                raise SleepSummaryFailure("sleep-summary-evidence-pending")
+                raise _Refusal(FAILURES[2])
             if standing == "contributing":
                 target.add(identity)
         if standing == "contributing":
@@ -440,7 +500,7 @@ def derive_sleep_summary(
     session_code = (-1,)
     target_union = _union(events, target, session_code)
     if _overlapping(events, pending, session_code, target_union):
-        raise SleepSummaryFailure("sleep-summary-evidence-pending")
+        raise _Refusal(FAILURES[2])
     conditions = set()
     unresolved = set()
     origins = {(records[identity][0].source_system_kind, records[identity][0].origin) for identity in target}
@@ -482,4 +542,4 @@ def derive_sleep_summary(
             evidence=entries, reported_conditions=conditions, positions=positions, body=body,
         )
     except summary_contract.SummaryContractFailure:
-        raise SleepSummaryFailure("sleep-summary-invariant-violated") from None
+        raise _Refusal(FAILURES[3]) from None

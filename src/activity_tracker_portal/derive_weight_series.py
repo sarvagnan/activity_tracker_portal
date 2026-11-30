@@ -11,12 +11,15 @@ its unresolved instants, and its latest point (packs/derive-weight-series-1.spec
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from dataclasses import dataclass, field, fields
+from datetime import date, datetime, timedelta, timezone
 from functools import wraps
+from inspect import signature
 import hashlib
 import math
 import re
+
+from zoneinfo import ZoneInfo
 
 from . import duplicate_observation_contract, interpret_weight, summary_contract
 
@@ -47,7 +50,7 @@ class WeightSeriesFailure(Exception):
 
 
 class _Refusal(Exception):
-    """An internal refusal, distinct from failures raised by caller iterables."""
+    """A module refusal; trusted only after caller input has been checked."""
 
 
 # Representations show identities, kinds, and counts only: never an instant, a
@@ -122,25 +125,77 @@ class WeightSeriesBody:
     ties: tuple[WeightTie, ...]
 
 
+# Only exact fact classes and built-in leaves may cross into calculation. In
+# particular, a dataclass instance does not make its untyped fields trustworthy.
+_FACT_FIELDS = tuple((cls, tuple(item.name for item in fields(cls))) for cls in (
+    RevisionBytes, WeightOutcome, WeightEvidence, SelectionPolicy, summary_contract.DeliveryPosition, summary_contract.HealthSummary, summary_contract.SummaryHeader, summary_contract.Coverage, summary_contract.DataWatermark,
+))
+
+
+def _input_facts(value):
+    kind = type(value)
+    if (value is None or kind is str or kind is int or kind is bool
+            or kind is bytes or kind is float or kind is date):
+        return
+    if kind is datetime:
+        # Exact standard timezone implementations cannot dispatch to caller code.
+        _require(type(value.tzinfo) is timezone or type(value.tzinfo) is ZoneInfo
+                 or value.tzinfo is None)
+        return
+    if kind is tuple:
+        for item in value:
+            _input_facts(item)
+        return
+    for cls, names in _FACT_FIELDS:
+        if kind is cls:
+            for name in names:
+                _input_facts(getattr(value, name))
+            return
+    _require(False)
+
+
+def _prepare_inputs(inputs):
+    # Consume ALL caller iterables before checking any of the resulting facts.
+    # A caller failure here is input-invalid regardless of its class or payload.
+    for name in ("evidence", "policies", "positions"):
+        if name in inputs:
+            if name == "positions":
+                _require(type(inputs[name]) is tuple)
+            inputs[name] = tuple(inputs[name])
+    for value in inputs.values():
+        _input_facts(value)
+    if "local_date" in inputs:
+        _require(type(inputs["local_date"]) is date)
+    if "processor_version" in inputs:
+        _require(type(inputs["processor_version"]) is str)
+
 
 def _failure_boundary(operation):
-    """Expose a fresh failure only after discarding every input-bearing frame."""
+    """Classify by execution phase, then discard every input-bearing frame."""
+    parameters = signature(operation)
+
     @wraps(operation)
     def checked(*args, **kwargs):
+        inputs = parameters.bind(*args, **kwargs)
+        trusted = False
         try:
-            return operation(*args, **kwargs)
-        except _Refusal as exc:
+            _prepare_inputs(inputs.arguments)
+            trusted = True
+            return operation(*inputs.args, **inputs.kwargs)
+        except (KeyboardInterrupt, SystemExit, GeneratorExit):
+            raise
+        except BaseException as exc:
             failure = FAILURES[0]
-            if (len(exc.args) == 1 and type(exc.args[0]) is str
-                    and exc.args[0] in FAILURES):
-                failure = FAILURES[FAILURES.index(exc.args[0])]
-        except Exception:
-            failure = FAILURES[0]
-        del args, kwargs
+            # No caller code can run after preparation. Never inspect an
+            # exception from that phase, even one claiming an internal name.
+            if trusted and type(exc) is _Refusal:
+                failure = exc.args[0]
+        del args, kwargs, inputs
         try:
             raise WeightSeriesFailure(failure)
         except WeightSeriesFailure as exc:
-            # `from None` would still retain a caller's active exception.
+            # Raising outside the input handler alone still chains a caller's
+            # active handler/throw/__exit__ exception. Clear it before re-raise.
             exc.__context__ = None
             raise
     return checked

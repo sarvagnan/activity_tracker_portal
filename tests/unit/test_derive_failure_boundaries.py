@@ -1,8 +1,11 @@
 """Synthetic regressions for caller-raised derive failures and traceback privacy."""
 
-from datetime import date, datetime, timezone
+from dataclasses import replace
+from datetime import date, datetime, timezone, tzinfo
+import hashlib
 import traceback
 import unittest
+from unittest import mock
 
 from activity_tracker_portal import (
     derive_daily_steps,
@@ -62,6 +65,52 @@ def boundary_call(module, derive, processor_version, input_name, iterable):
     return derive, arguments
 
 
+def valid_inputs(module, record_id=1, count=1, hour=7):
+    """Minimal synthetic canonical facts, independent of the bound test helpers."""
+    public, derive, version = next((public, derive, version)
+                                  for unit, public, derive, version in UNITS if unit is module)
+    operation, arguments = boundary_call(module, derive, version, "evidence", ())
+    day = arguments["local_date"]
+    start = f"2026-01-15T{hour:02d}:00:00Z"
+    end = f"2026-01-15T{hour + 1:02d}:00:00Z"
+    endpoint = lambda text: {"instant": text, "local_date": day.isoformat(), "applied_offset": "+00:00"}
+    origin = ("synthetic", "synthetic-origin")
+    if module is derive_heart_rate_summary:
+        body = summary_contract._encode({"samples": [
+            {"time": start, "local_date": day.isoformat(), "beats_per_minute": 72}]})
+        outcome = module.Outcome(record_id, "revision", version, "none", day, day, body)
+        item = module.RecordEvidence(record_id, record_id, *origin, "projection", outcome, False, outcome)
+        policy = module.SelectionPolicy(1, (origin,), None, None)
+    else:
+        value = ({"count": count} if module is derive_daily_steps else
+                 {"stages": []} if module is derive_sleep_summary else {"weight_grams": 72500.0})
+        body = summary_contract._encode(value)
+        temporal = ({"shape": "instant", "start": endpoint(start)} if module is derive_weight_series else
+                    {"shape": "interval", "start": endpoint(start), "end": endpoint(end)})
+        header = summary_contract._encode({
+            "record_type": module.RECORD_TYPE,
+            "body_schema": {"record_type": module.RECORD_TYPE, "body_version": 1},
+            "record_id": str(record_id), "selection_id": str(record_id),
+            "source_system_kind": origin[0], "origin": origin[1], "processor_version": version,
+            "policy_identity": "none", "body_sha256": hashlib.sha256(body).hexdigest(), "time": temporal,
+        })
+        if module is derive_daily_steps:
+            last = module.StepsRevision(record_id, record_id, version, "none", header, body)
+            outcome = module.StepsOutcome(record_id, "revision", version, "none")
+            item = module.StepsEvidence(record_id, *origin, record_id, "projection", outcome, False, last)
+            policy = module.SelectionPolicy(1, module.MEASURE, module.RECORD_TYPE, (origin,), None, None)
+        elif module is derive_sleep_summary:
+            outcome = module.SleepOutcome(record_id, "revision", version, "none", header, body)
+            item = module.SleepEvidence(record_id, *origin, record_id, "projection", outcome, False, outcome)
+            policy = module.SelectionPolicy(1, (origin,), None, None)
+        else:
+            outcome = module.WeightOutcome(record_id, "revision", version, "none", module.RevisionBytes(header, body))
+            item = module.WeightEvidence(record_id, *origin, record_id, "projection", outcome, False, outcome)
+            policy = module.SelectionPolicy(1, None, None, (origin,))
+    arguments.update(evidence=(item,), policies=(policy,))
+    return operation, arguments
+
+
 class DeriveFailureBoundaryTests(unittest.TestCase):
     def assert_no_reachable_marker(self, failure, implementation_tb, marker, payload):
         # Deliberately omit caller frames and frame back-links: callers own their
@@ -89,11 +138,12 @@ class DeriveFailureBoundaryTests(unittest.TestCase):
             if isinstance(value, BaseException):
                 pending.extend((value.args, value.__cause__, value.__context__))
 
-    def assert_safe_failure(self, module, failure_type, operation, arguments, marker, payload):
+    def assert_safe_failure(self, module, failure_type, operation, arguments, marker, payload, expected=None):
         # Inspect while attached: unittest.assertRaises clears the traceback.
         try:
             operation(**arguments)
         except failure_type as failure:
+            self.assertIs(failure.failure, module.FAILURES[0] if expected is None else expected)
             self.assertIs(type(failure.failure), str)
             self.assertIs(type(failure.args[0]), str)
             self.assertIn(failure.failure, module.FAILURES)
@@ -106,6 +156,8 @@ class DeriveFailureBoundaryTests(unittest.TestCase):
             self.assertIsNone(failure.__context__)
             implementation_tb = failure.__traceback__.tb_next
             self.assertIsNotNone(implementation_tb)
+            self.assertEqual(set(implementation_tb.tb_frame.f_locals),
+                             {"trusted", "failure", "operation", "parameters"})
             rendered = "".join(traceback.TracebackException(
                 type(failure), failure, implementation_tb, capture_locals=True,
             ).format())
@@ -167,6 +219,251 @@ class DeriveFailureBoundaryTests(unittest.TestCase):
                             with self.assertRaises(failure_type) as caught:
                                 operation(**arguments)
                             self.assertIs(caught.exception.failure, module.FAILURES[0])
+
+
+    def check_raised(self, exception_factory):
+        for module, failure_type, derive, version in UNITS:
+            for input_name in ("window-evidence", "evidence", "policies", "positions"):
+                for stage in ("iter", "next"):
+                    for inside_handler in (False, True):
+                        with self.subTest(unit=module.__name__, input=input_name,
+                                          stage=stage, handler=inside_handler):
+                            # Weight intentionally requires positions to be a tuple;
+                            # the hostile iterable must be refused without entering it.
+                            factory = lambda payload: exception_factory(module, failure_type)
+                            operation, arguments = boundary_call(
+                                module, derive, version, input_name,
+                                RaisingIterable(factory, MARKER_TEXT, stage),
+                            )
+                            if inside_handler:
+                                try:
+                                    raise ValueError(MARKER_TEXT)
+                                except ValueError:
+                                    self.assert_safe_failure(module, failure_type, operation, arguments,
+                                                             MARKER_TEXT, MARKER_TEXT)
+                            else:
+                                self.assert_safe_failure(module, failure_type, operation, arguments,
+                                                         MARKER_TEXT, MARKER_TEXT)
+
+    def test_forged_public_and_private_names_are_input_invalid(self):
+        for index in range(5):
+            for private in (False, True):
+                def forged(module, public):
+                    signal = getattr(module, "_Refusal", public) if private else public
+                    return signal(module.FAILURES[min(index, len(module.FAILURES) - 1)])
+                self.check_raised(forged)
+
+    def test_poisoned_exception_subclasses_are_never_inspected(self):
+        for private in (False, True):
+            for attribute in ("args", "failure", "__str__"):
+                def poison(module, public):
+                    base = getattr(module, "_Refusal", public) if private else public
+                    def explode(*args):
+                        raise ValueError(MARKER_TEXT)
+                    # Construct before poisoning: the public constructor assigns failure.
+                    subtype = type("PoisonedFailure", (base,), {})
+                    value = subtype(MARKER_TEXT)
+                    setattr(subtype, attribute, explode if attribute == "__str__" else property(explode))
+                    return value
+                self.check_raised(poison)
+
+    def test_non_control_base_exceptions_and_groups_are_input_invalid(self):
+        class CallerFailure(BaseException):
+            pass
+        factories = (
+            lambda module, public: CallerFailure(MARKER_TEXT),
+            lambda module, public: BaseExceptionGroup(MARKER_TEXT, [CallerFailure(MARKER_TEXT)]),
+            lambda module, public: ExceptionGroup(MARKER_TEXT, [ValueError(MARKER_TEXT)]),
+            lambda module, public: BaseExceptionGroup(MARKER_TEXT, [KeyboardInterrupt(MARKER_TEXT)]),
+        )
+        for factory in factories:
+            self.check_raised(factory)
+
+    def test_process_control_propagates(self):
+        for control in (KeyboardInterrupt, SystemExit, GeneratorExit):
+            for subtype in (control, type("CallerControl", (control,), {})):
+                for module, public, derive, version in UNITS:
+                    for input_name in ("window-evidence", "evidence", "policies", "positions"):
+                        if module is derive_weight_series and input_name == "positions":
+                            continue  # Its tuple-only API rejects this before iteration.
+                        for stage in ("iter", "next"):
+                            for inside_handler in (False, True):
+                                operation, arguments = boundary_call(
+                                    module, derive, version, input_name,
+                                    RaisingIterable(subtype, MARKER_TEXT, stage))
+                                def check():
+                                    try:
+                                        operation(**arguments)
+                                    except BaseException as failure:
+                                        self.assertIs(type(failure), subtype)
+                                    else:
+                                        self.fail("process control was swallowed")
+                                if inside_handler:
+                                    try:
+                                        raise ValueError(MARKER_TEXT)
+                                    except ValueError:
+                                        check()
+                                else:
+                                    check()
+
+
+    def test_nested_values_are_refused_before_caller_hooks_run(self):
+        class CallerFailure(BaseException):
+            pass
+        for hook in ("__eq__", "__hash__", "__len__", "__bool__", "__lt__"):
+            for raised in (ValueError, CallerFailure):
+                calls = []
+                def explode(*args):
+                    calls.append(hook)
+                    raise raised(MARKER_TEXT)
+                hostile_type = type("HostileText", (str,), {hook: explode})
+                hostile = hostile_type(MARKER_TEXT)
+                for module, public, derive, version in UNITS:
+                    operation, base = valid_inputs(module)
+                    item, policy, position = base["evidence"][0], base["policies"][0], base["positions"][0]
+                    mutations = [
+                        ("evidence", (replace(item, **{field: hostile}),))
+                        for field in ("source_system_kind", "origin", "selection_kind", "record_id", "job_failed")
+                    ]
+                    mutations += [
+                        ("evidence", (replace(item, last_revision=replace(item.last_revision, kind=hostile)),))
+                    ] if module is not derive_daily_steps else [
+                        ("evidence", (replace(item, outcome=replace(item.outcome, kind=hostile)),))
+                    ]
+                    mutations += [
+                        ("policies", (replace(policy, origins=((hostile, "origin"),)),)),
+                        ("policies", (replace(policy, policy_id=hostile),)),
+                        ("policies", (replace(policy, first_date=hostile),)),
+                        ("positions", (replace(position, installation_id=hostile),)),
+                        ("processor_version", hostile),
+                    ]
+                    for name, value in mutations:
+                        for inside_handler in (False, True):
+                            with self.subTest(unit=module.__name__, hook=hook, raised=raised.__name__, input=name,
+                                              handler=inside_handler):
+                                arguments = dict(base, **{name: value})
+                                def check():
+                                    self.assert_safe_failure(module, public, operation, arguments,
+                                                             MARKER_TEXT, hostile)
+                                    if name == "evidence":
+                                        self.assert_safe_failure(module, public, module.evidence_window,
+                                                                 {"local_date": base["local_date"], "evidence": value},
+                                                                 MARKER_TEXT, hostile)
+                                if inside_handler:
+                                    try:
+                                        raise ValueError(MARKER_TEXT)
+                                    except ValueError:
+                                        check()
+                                else:
+                                    check()
+                                self.assertEqual(calls, [])
+
+    def test_internal_named_refusals_keep_their_module_constants(self):
+        for module, public, derive, version in UNITS:
+            operation, base = valid_inputs(module)
+            # Establish that these synthetic facts yield a measured result.
+            self.assertEqual(operation(**base).header.primary_state, "measured")
+            cases = (
+                (module.FAILURES[0], dict(base, local_date=MARKER_TEXT)),
+                (module.FAILURES[1], dict(base, processor_version="synthetic-unsupported")),
+                (module.FAILURES[2], dict(base, evidence=(replace(base["evidence"][0], outcome=None),))),
+            )
+            for expected, arguments in cases:
+                for inside_handler in (False, True):
+                    if inside_handler:
+                        try:
+                            raise ValueError(MARKER_TEXT)
+                        except ValueError:
+                            self.assert_safe_failure(module, public, operation, arguments,
+                                                     MARKER_TEXT, MARKER_TEXT, expected)
+                    else:
+                        self.assert_safe_failure(module, public, operation, arguments,
+                                                 MARKER_TEXT, MARKER_TEXT, expected)
+            real = summary_contract.build_summary
+            for inside_handler in (False, True):
+                calls = []
+                def refuse_final(**kwargs):
+                    calls.append(1)
+                    if len(calls) == 2:
+                        raise summary_contract.SummaryContractFailure(MARKER_TEXT)
+                    return real(**kwargs)
+                with mock.patch.object(summary_contract, "build_summary", refuse_final):
+                    if inside_handler:
+                        try:
+                            raise ValueError(MARKER_TEXT)
+                        except ValueError:
+                            self.assert_safe_failure(module, public, operation, base,
+                                                     MARKER_TEXT, MARKER_TEXT, module.FAILURES[3])
+                    else:
+                        self.assert_safe_failure(module, public, operation, base,
+                                                 MARKER_TEXT, MARKER_TEXT, module.FAILURES[3])
+                self.assertEqual(len(calls), 2)
+        module = derive_daily_steps
+        operation, arguments = valid_inputs(module, count=2**53 - 1)
+        _, second = valid_inputs(module, record_id=2, count=2**53 - 1, hour=9)
+        arguments["evidence"] += second["evidence"]
+        with mock.patch.object(module.interpret_steps, "COUNT_MAX", 2**53 - 1):
+            for inside_handler in (False, True):
+                if inside_handler:
+                    try:
+                        raise ValueError(MARKER_TEXT)
+                    except ValueError:
+                        self.assert_safe_failure(module, module.DailyStepsFailure, operation, arguments,
+                                                 MARKER_TEXT, MARKER_TEXT, module.FAILURES[4])
+                else:
+                    self.assert_safe_failure(module, module.DailyStepsFailure, operation, arguments,
+                                             MARKER_TEXT, MARKER_TEXT, module.FAILURES[4])
+
+
+    def test_active_throw_and_exit_contexts_are_discarded(self):
+        for module, public, derive, version in UNITS:
+            for input_name in ("window-evidence", "evidence", "policies"):
+                operation, arguments = boundary_call(
+                    module, derive, version, input_name,
+                    RaisingIterable(getattr(module, "_Refusal"), module.FAILURES[2], "next"))
+                def suspended():
+                    try:
+                        yield
+                    except ValueError:
+                        self.assert_safe_failure(module, public, operation, arguments,
+                                                 MARKER_TEXT, MARKER_TEXT)
+                generator = suspended()
+                next(generator)
+                with self.assertRaises(StopIteration):
+                    generator.throw(ValueError(MARKER_TEXT))
+                test = self
+                class ExitCheck:
+                    def __enter__(self):
+                        return self
+                    def __exit__(self, *exception):
+                        test.assert_safe_failure(module, public, operation, arguments,
+                                                 MARKER_TEXT, MARKER_TEXT)
+                        return True
+                with ExitCheck():
+                    raise ValueError(MARKER_TEXT)
+
+    def test_record_subclasses_and_timezone_hooks_are_refused(self):
+        calls = []
+        class CallerTimezone(tzinfo):
+            def utcoffset(self, value):
+                calls.append("utcoffset")
+                raise BaseException(MARKER_TEXT)
+        for module, public, derive, version in UNITS:
+            operation, arguments = valid_inputs(module)
+            item = arguments["evidence"][0]
+            class CallerRecord(type(item)):
+                def __getattribute__(self, name):
+                    calls.append(name)
+                    raise ValueError(MARKER_TEXT)
+            subclass = object.__new__(CallerRecord)
+            position = arguments["positions"][0]
+            hostile_time = datetime(2026, 1, 15, tzinfo=CallerTimezone())
+            for changed in (
+                dict(arguments, evidence=(subclass,)),
+                dict(arguments, positions=(replace(position, receipt_time=hostile_time),)),
+            ):
+                self.assert_safe_failure(module, public, operation, changed, MARKER_TEXT, subclass)
+            self.assertEqual(calls, [])
 
 
 if __name__ == "__main__":

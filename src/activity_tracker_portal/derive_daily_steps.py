@@ -14,8 +14,8 @@ canonical encoding remain owned by the published summary contract.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
-from datetime import date, datetime
+from dataclasses import dataclass, field, fields
+from datetime import date, datetime, timezone
 
 from functools import wraps
 import hashlib
@@ -23,6 +23,8 @@ from inspect import signature
 import json
 import re
 from typing import Any
+
+from zoneinfo import ZoneInfo
 
 from . import interpret_steps, summary_contract
 
@@ -55,7 +57,7 @@ class DailyStepsFailure(Exception):
 
 
 class _Refusal(Exception):
-    """An internal refusal, distinct from failures raised by caller iterables."""
+    """A module refusal; trusted only after caller input has been checked."""
 
 
 # Representations show identities, kinds, versions, and flags only: never bytes,
@@ -109,32 +111,77 @@ class SelectionPolicy:
     last_date: date | None = field(repr=False)
 
 
+# Only exact fact classes and built-in leaves may cross into calculation. In
+# particular, a dataclass instance does not make its untyped fields trustworthy.
+_FACT_FIELDS = tuple((cls, tuple(item.name for item in fields(cls))) for cls in (
+    StepsRevision, StepsOutcome, StepsEvidence, SelectionPolicy, summary_contract.DeliveryPosition,
+))
 
-def _failure_boundary(operation: Callable[..., Any]) -> Callable[..., Any]:
-    """Expose only a fresh named failure, after discarding all input frames."""
+
+def _input_facts(value):
+    kind = type(value)
+    if (value is None or kind is str or kind is int or kind is bool
+            or kind is bytes or kind is float or kind is date):
+        return
+    if kind is datetime:
+        # Exact standard timezone implementations cannot dispatch to caller code.
+        _require(type(value.tzinfo) is timezone or type(value.tzinfo) is ZoneInfo
+                 or value.tzinfo is None)
+        return
+    if kind is tuple:
+        for item in value:
+            _input_facts(item)
+        return
+    for cls, names in _FACT_FIELDS:
+        if kind is cls:
+            for name in names:
+                _input_facts(getattr(value, name))
+            return
+    _require(False)
+
+
+def _prepare_inputs(inputs):
+    # Consume ALL caller iterables before checking any of the resulting facts.
+    # A caller failure here is input-invalid regardless of its class or payload.
+    for name in ("evidence", "policies", "positions"):
+        if name in inputs:
+            inputs[name] = tuple(_items(inputs[name]))
+    for value in inputs.values():
+        _input_facts(value)
+    if "local_date" in inputs:
+        _require(type(inputs["local_date"]) is date)
+    if "processor_version" in inputs:
+        _require(type(inputs["processor_version"]) is str)
+
+
+def _failure_boundary(operation):
+    """Classify by execution phase, then discard every input-bearing frame."""
     parameters = signature(operation)
 
     @wraps(operation)
-    def checked(*args: Any, **kwargs: Any) -> Any:
-        parameters.bind(*args, **kwargs)
+    def checked(*args, **kwargs):
+        inputs = parameters.bind(*args, **kwargs)
+        trusted = False
         try:
-            return operation(*args, **kwargs)
-        except _Refusal as exc:
+            _prepare_inputs(inputs.arguments)
+            trusted = True
+            return operation(*inputs.args, **inputs.kwargs)
+        except (KeyboardInterrupt, SystemExit, GeneratorExit):
+            raise
+        except BaseException as exc:
             failure = FAILURES[0]
-            if (len(exc.args) == 1 and type(exc.args[0]) is str
-                    and exc.args[0] in FAILURES):
-                failure = FAILURES[FAILURES.index(exc.args[0])]
-        except Exception:
-            failure = FAILURES[0]
-        del args, kwargs
-        # A caller may itself be handling an input-bearing exception. Clear the
-        # context in this new exception's handler before the bare re-raise.
+            # No caller code can run after preparation. Never inspect an
+            # exception from that phase, even one claiming an internal name.
+            if trusted and type(exc) is _Refusal:
+                failure = exc.args[0]
+        del args, kwargs, inputs
         try:
             raise DailyStepsFailure(failure)
         except DailyStepsFailure as exc:
+            # Raising outside the input handler alone still chains a caller's
+            # active handler/throw/__exit__ exception. Clear it before re-raise.
             exc.__context__ = None
             raise
-
     return checked
 
 
