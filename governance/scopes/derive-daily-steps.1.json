@@ -1,0 +1,115 @@
+{
+  "contract_schema": 1,
+  "scope": "derive-daily-steps",
+  "version": "1",
+  "kind": "leaf",
+  "purpose": "Derive one candidate daily Steps Health Summary for one local date as a pure, deterministic calculation over the evidence facts its caller hands in, without opaque deduplication or silent allocation: only Steps intervals from origins the Source Selection Policy admits, or from the one origin present when no policy applies, that lie within the date and share no time with another such interval contribute, and their exact integer step total is the body; intervals that cross the date's boundary, overlap, or come from several origins without a policy are unresolved rather than split, merged, or summed; every attributed Source Record keeps a summary-contract@1 standing, and a record still being processed makes the derivation retryable; and the summary is built through summary-contract@1's build_summary.",
+  "inputs": [
+    {
+      "name": "local_date",
+      "mode": "pure",
+      "description": "The local date of the summary, a date."
+    },
+    {
+      "name": "processor_version",
+      "mode": "pure",
+      "description": "The Steps processor version of the Processor Generation the caller derives under; derive-daily-steps@1 supports interpret-steps@1 only."
+    },
+    {
+      "name": "steps_evidence",
+      "mode": "pure",
+      "description": "Every Steps Source Record that operational-store@6's summary-evidence read places on or around the date, one item per record, as facts mirroring that read: record identity, source-system kind and origin, latest selection identity and kind, the latest outcome under the processor version for that selection with its kind, identity, processor version, and policy identity, whether the last Processing Job for that selection failed, and the record's last Canonical Revision with its identities and exact header and body bytes. Items that do not touch the date are ignored."
+    },
+    {
+      "name": "source_selection_policies",
+      "mode": "pure",
+      "description": "The Source Selection Policies live at the caller's target horizon for daily-steps and steps that the evidence read returned, each with its identity, measure, record type, origins, and inclusive local dates. Policies that do not include the date are ignored."
+    },
+    {
+      "name": "watermark_positions",
+      "mode": "pure",
+      "description": "The summary-contract@1 delivery positions the caller computed from operational-store@6's processed positions, passed to build_summary unchanged."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "daily_steps_summary",
+      "description": "A summary-contract@1 HealthSummary for measure daily-steps, record type steps, and the date, under derivation version derive-daily-steps@1, in whatever primary state summary-contract@1's rule gives: its evidence manifest lists every attributed record with its standing; it reports selection-unresolved and unallocatable-interval where they apply; and its body, present exactly when at least one record contributes, is the canonical JSON object holding the exact integer sum of contributing step counts."
+    },
+    {
+      "name": "evidence_window",
+      "description": "The inclusive local-date window whose summary evidence and Source Selection Policies the caller must pass for a date, from the evidence_window operation that all four derive units share: for Steps, the date itself (WINDOW_DAYS is 0)."
+    },
+    {
+      "name": "daily_steps_failure",
+      "description": "A named failure raised instead of a result, carrying only its name: no count, instant, date, origin, Source Identity, or record identity. A refusal from summary-contract@1 never reaches the caller: a refusal of the caller's watermark positions is daily-steps-input-invalid, and any other is daily-steps-invariant-violated, raised from a frame that holds no input, with no cause or context. A record still being processed is daily-steps-evidence-pending, which the caller retries."
+    }
+  ],
+  "named_failures": [
+    {
+      "name": "daily-steps-input-invalid",
+      "outcome": "invariant-refusal"
+    },
+    {
+      "name": "daily-steps-processor-unsupported",
+      "outcome": "refusal"
+    },
+    {
+      "name": "daily-steps-evidence-pending",
+      "outcome": "retryable"
+    },
+    {
+      "name": "daily-steps-invariant-violated",
+      "outcome": "invariant-refusal"
+    },
+    {
+      "name": "daily-steps-total-out-of-range",
+      "outcome": "refusal"
+    }
+  ],
+  "observable_effects": [],
+  "authority": {
+    "owns": [
+      "which Steps records are attributed to a local date, from their Canonical Revision's local dates, with an interval that ends exactly at local midnight belonging only to the earlier date",
+      "the rule that an interval spanning more than one local date is unresolved on every date it touches and is never split, apportioned, or attributed whole to one date",
+      "applying the Source Selection Policy that covers the date, including a policy that combines origins, and the rule that several origins with a usable current revision and no policy leave their records unresolved",
+      "the rule that selected intervals sharing any time are unresolved, never deduplicated, merged, or chosen between",
+      "each attributed record's summary-contract@1 standing from its evidence facts, in the order all four derive units share, with an Unmodeled outcome unresolved, and which reported evidence conditions apply",
+      "the required evidence window for a date, and the retryable failure for a record still being processed",
+      "the daily Steps body, version 1, and its exact integer total",
+      "reading interpret-steps@1 Canonical Revision header and body bytes for the facts this derivation needs",
+      "determinism and input-order independence of the result, and which failure content is free of health data"
+    ],
+    "does_not_own": [
+      "the summary header, evidence manifest, primary-state rule, coverage, computed conditions, watermark form, canonical bytes, and decoding, which summary-contract@1 owns",
+      "interpreting projections, the Steps body of a Canonical Revision, and local-date attribution of each endpoint, which interpret-steps@1 and interpret-source-projection@1 own",
+      "reading the store, paging evidence, computing processed positions and watermark times, and choosing the target, generation, and policy horizon, which operational-store@6 and refresh-summary-state own",
+      "recording Source Selection Policies and their dates, which set-source-selection-policy@1 and operational-store@5 own",
+      "Amendment exclusions, which reach the store in a later version and which the caller applies before calling",
+      "duplicate grouping of instant observations, which duplicate-observation-contract@1 owns for Heart Rate and Weight only",
+      "range totals and range coverage counts, which compose-steps-range and range-summary-contract@1 own",
+      "storing, publishing, retrying, and the publication conditions attached to a published summary",
+      "rendering and display units"
+    ]
+  },
+  "dependencies": [
+    {
+      "scope": "summary-contract",
+      "version": "1"
+    },
+    {
+      "scope": "interpret-steps",
+      "version": "1"
+    }
+  ],
+  "acceptance_oracle": {
+    "specification": "packs/derive-daily-steps-1.spec.md",
+    "executable_tests": {
+      "python": "tests/acceptance/test_derive_daily_steps_1.py"
+    },
+    "runner": "tests/acceptance/run_derive_daily_steps_1.sh",
+    "languages": [
+      "python"
+    ]
+  }
+}

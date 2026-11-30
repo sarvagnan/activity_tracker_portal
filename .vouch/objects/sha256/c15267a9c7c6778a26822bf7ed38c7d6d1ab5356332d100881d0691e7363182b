@@ -1,0 +1,1 @@
+{"actor":"sarvagnan","event":"UnitSpecified","event_format":2,"pack_digest":"","payload":{"depends_on":["summary-contract","duplicate-observation-contract","interpret-heart-rate"],"name":"derive-heart-rate-summary","version":"1"},"prev":"f6f96f9d88e693a2ca3b606012a43de8da24449cc16261a05fb4e7e9e09a3cc1","recorded_at":"2026-11-28T04:15:52+00:00","revision":710,"run_id":""}

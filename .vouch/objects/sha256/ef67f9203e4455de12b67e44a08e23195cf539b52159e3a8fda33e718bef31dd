@@ -1,0 +1,1 @@
+{"command_line":"tests/acceptance/run_derive_sleep_summary_1.sh","evidence_format":2,"kind":"red","outcome":"tests-failed","pack_digest":"8e11aa4dc1174404e3cf7b38c27576d42d5ec7c2d34c64da3deb9e107ce96bb2","parent":"GENESIS","recorded_at":"2026-11-28T08:59:52+00:00","sequence":1,"unit":{"name":"derive-sleep-summary","version":"1"}}

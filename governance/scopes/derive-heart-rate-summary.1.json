@@ -1,0 +1,111 @@
+{
+  "contract_schema": 1,
+  "scope": "derive-heart-rate-summary",
+  "version": "1",
+  "kind": "leaf",
+  "purpose": "Derive one candidate daily Heart Rate Health Summary for one local date as a pure, deterministic calculation over the processing facts of the Heart Rate Source Records placed near that date: apply the Source Selection Policy of each date, accepting for now only a policy that names a single origin, so that a combining policy, like several origins without a policy, leaves the date selection-unresolved, resolve the eligible samples through duplicate-observation-contract@1 so that exact duplicates contribute once and equal-time different values contribute nothing, place each sample on the local date interpret-heart-rate@1 gave it, give every record attributed to the date one summary-contract@1 standing, and return the summary that summary-contract@1 builds, whose body for a measured or partial date holds the exact integer sum, the usable sample count, the minimum, and the maximum beats per minute, with no interpolation, time weighting, resampling, or rounded mean.",
+  "inputs": [
+    {
+      "name": "local_date",
+      "mode": "pure",
+      "description": "The local date the summary describes."
+    },
+    {
+      "name": "processor_version",
+      "mode": "pure",
+      "description": "The Heart Rate processor version named by the Processor Generation the summary is built under; this version of the unit supports only interpret-heart-rate@1."
+    },
+    {
+      "name": "heart_rate_evidence",
+      "mode": "pure",
+      "description": "One item per Heart Rate Source Record that operational-store@6's summary-evidence read places within the window evidence_window gives, two dates either side of the local date, carried as this unit's own values: the record and selection identities, the source-system kind and origin, the selection kind, the latest outcome under the processor version with its kind, policy identity, and, for a Canonical Revision, its local-date span and exact body bytes, whether the last Processing Job failed, and the last Canonical Revision that places the record. No Source Identity."
+    },
+    {
+      "name": "source_selection_policies",
+      "mode": "pure",
+      "description": "The Source Selection Policies for the heart-rate-summary measure and heart-rate record type that are live at the summary target's policy horizon and meet the same five-date window: each policy's identity, admitted origins, and inclusive local-date bounds."
+    },
+    {
+      "name": "watermark_positions",
+      "mode": "pure",
+      "description": "The processed delivery positions, one per Sender Installation, that the caller read from the store for the heart-rate record type and processor version and passes to summary-contract@1 unchanged as the Data Watermark."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "heart_rate_summary",
+      "description": "A summary-contract@1 Health Summary for the heart-rate-summary measure, heart-rate record type, and local date, built by summary_contract.build_summary under the derivation version derive-heart-rate-summary@1: its evidence manifest lists every record attributed to the date with its standing; its reported conditions are selection-unresolved, equal-time-conflict, unallocatable-interval, and duplicate-grouped where the evidence supports them; and its body, present exactly when the state is measured or partial, is canonical JSON with the exact integer sum, sample count, minimum, and maximum beats per minute of the counted samples and the number of Duplicate Groups and their members."
+    },
+    {
+      "name": "evidence_window",
+      "description": "The inclusive local-date window whose summary evidence and Source Selection Policies the caller must pass for a date, from the evidence_window operation that all four derive units share: for Heart Rate, two dates either side of the date (WINDOW_DAYS is 2), clipped to years 1 to 9999."
+    },
+    {
+      "name": "heart_rate_summary_failure",
+      "description": "A named failure raised instead of a result, carrying only its name: no instant, value, origin, Source Identity, record identity, or date. A refusal from summary-contract@1 or duplicate-observation-contract@1 never reaches the caller: a refusal of the caller's watermark positions is heart-rate-summary-input-invalid, and any other is heart-rate-summary-invariant-violated, raised from a frame that holds no input, with no cause or context. A record still being processed is heart-rate-summary-evidence-pending, which the caller retries."
+    }
+  ],
+  "named_failures": [
+    {
+      "name": "heart-rate-summary-input-invalid",
+      "outcome": "invariant-refusal"
+    },
+    {
+      "name": "heart-rate-summary-processor-unsupported",
+      "outcome": "refusal"
+    },
+    {
+      "name": "heart-rate-summary-evidence-pending",
+      "outcome": "retryable"
+    },
+    {
+      "name": "heart-rate-summary-invariant-violated",
+      "outcome": "invariant-refusal"
+    }
+  ],
+  "observable_effects": [],
+  "authority": {
+    "owns": [
+      "which Heart Rate Source Records and samples belong to one local date, including samples without a local date and Duplicate Groups or unresolved ties whose members fall on different dates",
+      "applying each date's Source Selection Policy, or the single-origin rule when none applies, to Heart Rate evidence, with only origins of records with a usable current revision counting as available, and the rule that a policy combining origins leaves the date selection-unresolved in this version",
+      "the summary-contract@1 standing of each attributed Heart Rate record, in the order all four derive units share, with an Unmodeled outcome unresolved, and the evidence conditions reported for it",
+      "the rule that a sample counts once on one date or not at all, and that only samples of contributing records count",
+      "the Heart Rate summary body: the exact integer sum, usable sample count, minimum, and maximum beats per minute, and the Duplicate Group counts",
+      "the required evidence window for a date, and the retryable failure for a record still being processed",
+      "the derivation version derive-heart-rate-summary@1 and the processor versions it supports"
+    ],
+    "does_not_own": [
+      "the Health Summary header, evidence manifest, primary-state rule, coverage, vocabularies, Data Watermark form, and bytes, which summary-contract@1 owns",
+      "exact-duplicate grouping and equal-time tie detection, which duplicate-observation-contract@1 owns",
+      "the Heart Rate revision body and the local date of each sample, which interpret-heart-rate@1 owns",
+      "reading the store, computing delivery positions, choosing which dates to refresh, storing, and publishing, which refresh-summary-state and operational-store own",
+      "range composition, the sample-weighted mean of a range, and presentation, which compose-heart-rate-range, range-summary-contract, and the presentation units own",
+      "recording Source Selection or Fallback Timezone Policies, and Amendments",
+      "device priority between origins, which a later set-source-selection-policy version and derive-heart-rate-summary version are to add"
+    ]
+  },
+  "dependencies": [
+    {
+      "scope": "summary-contract",
+      "version": "1"
+    },
+    {
+      "scope": "duplicate-observation-contract",
+      "version": "1"
+    },
+    {
+      "scope": "interpret-heart-rate",
+      "version": "1"
+    }
+  ],
+  "acceptance_oracle": {
+    "specification": "packs/derive-heart-rate-summary-1.spec.md",
+    "executable_tests": {
+      "python": "tests/acceptance/test_derive_heart_rate_summary_1.py"
+    },
+    "runner": "tests/acceptance/run_derive_heart_rate_summary_1.sh",
+    "languages": [
+      "python"
+    ]
+  }
+}

@@ -1,0 +1,1 @@
+{"actor":"sarvagnan","event":"UnitSpecified","event_format":2,"pack_digest":"","payload":{"depends_on":["summary-contract","duplicate-observation-contract","interpret-weight"],"name":"derive-weight-series","version":"1"},"prev":"2c96ebcb438717c8751fbaae84393cf5a6a54c70603f6f4556324be920d0bc46","recorded_at":"2026-11-28T04:15:53+00:00","revision":712,"run_id":""}
