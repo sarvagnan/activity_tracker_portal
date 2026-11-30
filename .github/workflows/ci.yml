@@ -62,6 +62,8 @@ jobs:
         run: tests/acceptance/run_range_summary_contract_1.sh
       - name: Run derive-daily-steps@1 acceptance
         run: tests/acceptance/run_derive_daily_steps_1.sh
+      - name: Run derive-heart-rate-summary@1 acceptance
+        run: tests/acceptance/run_derive_heart_rate_summary_1.sh
       - name: Run derive-weight-series@1 acceptance
         run: tests/acceptance/run_derive_weight_series_1.sh
       - name: Run derive-sleep-summary@1 acceptance
