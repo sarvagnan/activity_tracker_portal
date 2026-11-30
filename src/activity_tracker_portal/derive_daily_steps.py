@@ -54,6 +54,10 @@ class DailyStepsFailure(Exception):
         self.failure = failure
 
 
+class _Refusal(Exception):
+    """An internal refusal, distinct from failures raised by caller iterables."""
+
+
 # Representations show identities, kinds, versions, and flags only: never bytes,
 # a count, an instant, an offset, a date, a source-system kind, or an origin (R15).
 
@@ -115,10 +119,13 @@ def _failure_boundary(operation: Callable[..., Any]) -> Callable[..., Any]:
         parameters.bind(*args, **kwargs)
         try:
             return operation(*args, **kwargs)
-        except DailyStepsFailure as exc:
-            failure = exc.failure
+        except _Refusal as exc:
+            failure = FAILURES[0]
+            if (len(exc.args) == 1 and type(exc.args[0]) is str
+                    and exc.args[0] in FAILURES):
+                failure = FAILURES[FAILURES.index(exc.args[0])]
         except Exception:
-            failure = "daily-steps-input-invalid"
+            failure = FAILURES[0]
         del args, kwargs
         # A caller may itself be handling an input-bearing exception. Clear the
         # context in this new exception's handler before the bare re-raise.
@@ -133,7 +140,7 @@ def _failure_boundary(operation: Callable[..., Any]) -> Callable[..., Any]:
 
 def _require(condition: bool) -> None:
     if not condition:
-        raise DailyStepsFailure("daily-steps-input-invalid")
+        raise _Refusal(FAILURES[0])
 
 
 def _identity(value: Any) -> None:
@@ -309,7 +316,7 @@ def derive_daily_steps(
     _require(type(local_date) is date)
     _text(processor_version)
     if processor_version != PROCESSOR_VERSION:
-        raise DailyStepsFailure("daily-steps-processor-unsupported")
+        raise _Refusal(FAILURES[1])
     positions = tuple(_items(positions))
     # Ask the published owner to validate positions before any pending decision.
     try:
@@ -319,7 +326,7 @@ def derive_daily_steps(
             source_selection_policy=None, evidence=(), reported_conditions=(),
             positions=positions, body=None)
     except summary_contract.SummaryContractFailure:
-        raise DailyStepsFailure("daily-steps-input-invalid")
+        raise _Refusal(FAILURES[0])
     records = _evidence(evidence)
     policy = _policy(local_date, policies)
     admitted = set(policy.origins) if policy is not None else None
@@ -340,7 +347,7 @@ def derive_daily_steps(
         elif item.job_failed:
             entries.append(_entry(item, "failed"))
         elif item.outcome is None:
-            raise DailyStepsFailure("daily-steps-evidence-pending")
+            raise _Refusal(FAILURES[2])
         elif item.outcome.kind != "revision":
             standing = {"quarantine": "quarantined", "policy-pending": "policy-pending",
                         "unmodeled": "unresolved"}[item.outcome.kind]
@@ -376,7 +383,7 @@ def derive_daily_steps(
                 total += count
         component_start = component_end
     if total > 2**53 - 1:
-        raise DailyStepsFailure("daily-steps-total-out-of-range")
+        raise _Refusal(FAILURES[4])
     body = b'{"steps":' + str(total).encode("ascii") + b'}' if total else None
     try:
         return summary_contract.build_summary(
@@ -385,7 +392,7 @@ def derive_daily_steps(
             source_selection_policy=policy.policy_id if policy is not None else None,
             evidence=entries, reported_conditions=conditions, positions=positions, body=body)
     except summary_contract.SummaryContractFailure:
-        raise DailyStepsFailure("daily-steps-invariant-violated")
+        raise _Refusal(FAILURES[3])
 
 
 @_failure_boundary

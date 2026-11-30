@@ -46,6 +46,10 @@ class WeightSeriesFailure(Exception):
         self.failure = failure
 
 
+class _Refusal(Exception):
+    """An internal refusal, distinct from failures raised by caller iterables."""
+
+
 # Representations show identities, kinds, and counts only: never an instant, a
 # mass, an origin, a date, or bytes (R16).
 
@@ -125,8 +129,11 @@ def _failure_boundary(operation):
     def checked(*args, **kwargs):
         try:
             return operation(*args, **kwargs)
-        except WeightSeriesFailure as exc:
-            failure = exc.failure
+        except _Refusal as exc:
+            failure = FAILURES[0]
+            if (len(exc.args) == 1 and type(exc.args[0]) is str
+                    and exc.args[0] in FAILURES):
+                failure = FAILURES[FAILURES.index(exc.args[0])]
         except Exception:
             failure = FAILURES[0]
         del args, kwargs
@@ -141,7 +148,7 @@ def _failure_boundary(operation):
 
 def _require(condition):
     if not condition:
-        raise WeightSeriesFailure(FAILURES[0])
+        raise _Refusal(FAILURES[0])
 
 
 def _positive_identity(value):
@@ -377,7 +384,7 @@ def derive_weight_series(
 ) -> summary_contract.HealthSummary:
     """Derive the weight-series Health Summary for one local date (R4-R16)."""
     if processor_version != PROCESSOR_VERSION:
-        raise WeightSeriesFailure(FAILURES[1])
+        raise _Refusal(FAILURES[1])
     window = _window(local_date)
     parsed = _validated_evidence(evidence, window)
     by_date = _validated_policies(policies, window)
@@ -389,11 +396,11 @@ def derive_weight_series(
         source_selection_policy=None, evidence=(), reported_conditions=(), positions=positions, body=None)
     if any(item.selection_kind == "projection" and item.outcome is None and not item.job_failed
            for item, _, _, _ in parsed):
-        raise WeightSeriesFailure(FAILURES[2])
+        raise _Refusal(FAILURES[2])
     try:
         return _derive(local_date, parsed, by_date, positions)
     except Exception:
-        raise WeightSeriesFailure(FAILURES[3])
+        raise _Refusal(FAILURES[3])
 
 
 @_failure_boundary
