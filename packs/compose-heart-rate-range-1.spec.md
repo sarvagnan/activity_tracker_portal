@@ -320,14 +320,34 @@ After Gate A, the executable pack adds:
 - The other 49 fail, and the only cause of every one is the stub's `NotImplementedError("compose-heart-rate-range@1")`, including inside subtests. Tests that loop over subtests first compose one unchanged input outside them, so no count assertion fails afterwards. The failures include `test_real_derived_bodies_are_accepted`; the stand-in tests of R11, because the stub never reaches its stand-in for `summarize_range` or its own value classes; `test_process_control_propagates`, because the stub never reads the raising iterable; and the subprocess tests, which compute their expected results in the test process first.
 - `tests/unit`, `tests/governance`, and the bound runners of the three dependencies still pass.
 
-**Passability.** A throwaway reference implementation, kept outside the repository, passes all 57 tests in about 8 s. Of 88 wrong-implementation mutants, 86 fail at least one test. They include:
+**Passability.** A throwaway reference implementation, kept outside the repository, passes all 57 tests with no skipped sub-case, in 8 to 35 s depending on machine load. Of 98 wrong-implementation mutants, 96 fail at least one test. They include:
 - the five wrong-field-type mutants of the implementer's pack review;
-- the two interface mutants of Gate B round 1 (an optional field, and a positional operation);
-- private helpers reached by import, fully qualified, or through `getattr`;
-- exceptions inspected through `repr`, equality, or `isinstance`;
-- environment aliases bound at import.
+- the two interface mutants of Gate B round 1;
+- private helpers reached by import, fully qualified, through `getattr`, through module-level and local assignment aliases, or through an `import_module` alias;
+- exceptions inspected through `repr`, equality, or `isinstance`, and an exact `RangeSummaryFailure`'s payload read through `str` or its `failure` attribute;
+- environment aliases bound at import, and environment copies or `dict(...)` reads;
+- a cached failure per name (Gate B round 2);
+- an own-code digest fault reported as input-invalid.
 
-Three correct variants must pass, and do: value constructors and `hashlib.sha256` bound at import, and a private refusal whose constructor takes two arguments. Four compatible dependency changes also leave the suite passing: renaming `summary_contract._digest`, moving `_condition_names`' body into another private function, a date-free `RangeSummary` repr, and a slotted `RangePeriod`. The two surviving wrong mutants are equivalent under the published dependencies: a JSON parser that accepts repeated keys and floats, because R6's canonical re-encoding refuses every such body anyway; and valued days read from the header's `primary_state` instead of `range_summary.valued_dates`, which agree whenever `summarize_range` is the published one (see Residuals).
+Seven correct variants must pass, and do:
+- value constructors bound at import;
+- `hashlib.sha256` bound at import, and looked up through the module at call time;
+- a private refusal whose `__init__` takes two arguments, one whose `__new__` takes two arguments, and one based on `OSError`;
+- a prebound constructor with exact-type population selection.
+
+Six compatible dependency changes leave the suite passing:
+- renaming `summary_contract._digest`;
+- moving `_condition_names`' body into another private function;
+- a date-free `RangeSummary` repr;
+- a slotted `RangePeriod`;
+- a `RangeSummaryFailure` whose `__new__` takes its documented `failure` argument;
+- a range contract that hashes processor versions with `hashlib.sha256`.
+
+Replayed against this suite, GPT 6.2 Astra's round-2 independent implementation and her variants 13, 14, 15, 81, 82, and 86 pass, and variants 87 and 88 fail.
+
+The two surviving wrong mutants are equivalent under the published dependencies:
+- a JSON parser that accepts repeated keys and floats, because R6's canonical re-encoding refuses every such body anyway;
+- valued days read from the header's `primary_state` instead of `range_summary.valued_dates`, which agree whenever `summarize_range` is the published one (see Residuals).
 
 **How the suite checks results.** The suite has its own short reference model of R4 to R9 in plain tuples and integers. Its expected range result is computed from the fixture's own facts, not from `summarize_range`, and then compared field by field, with exact value types, with what this unit returns. Generated ranges, seeded and fixed, cover every period kind, up to 366 dates, with every primary state, absent dates, publication conditions in every allowed container, Duplicate Groups, and sums above 2^53. Every valid daily summary follows the Ground rules: the published derive unit writes it from synthetic `projection/v1` records the published processor interprets. A record plan per fixture realizes its state, evidence conditions, and figures: one record for the samples, a second for a Duplicate Group across records, a tie pair, an undatable record, two origins without a policy, a conflict selection, and a failed, quarantined, Policy-Pending, or unmodeled record. A fallback policy identity on the sample record gives inferred attribution. Each fixture checks the derived state, conditions, coverage, and body figures against its plan before any test uses it. `summary_contract.build_summary` writes a hand-written body only where a synthetic window cannot hold the figures: more than 30,000 observations, which the totals near 2^53 need. A processor or derivation version the derive unit never writes is set by hand on a derived summary, like R5's other forged headers. `classification-conflict`, which the derive unit never reports for Heart Rate, appears in no fixture.
 
@@ -340,13 +360,16 @@ Three correct variants must pass, and do: value constructors and `hashlib.sha256
 - `KeyboardInterrupt`, `SystemExit`, `GeneratorExit`, and subclasses of each, raised by the caller's iterable, by `summarize_range`, and inside the unit's own code, which must propagate;
 - subclasses of `str`, `int`, `bytes`, `date`, `datetime`, `tuple`, `list`, `set`, `frozenset`, `RangeDay`, `RangePeriod`, `HealthSummary`, and the header's parts, at each of 40 places the arguments reach, whose `__eq__`, `__hash__`, `__len__`, `__bool__`, `__lt__`, or `__getattribute__` (and `__iter__` for containers) record a call and raise. The record must stay empty;
 - a value of a wrong exact type at every field of every value the arguments reach: the period's three fields; the summary's `header`, `header_bytes`, `evidence_bytes`, `body_bytes`, and `summary_sha256`; every header field; all six coverage counts; both watermark fields; and all four position fields. The values are `str` for `bytes` and back, `int` for `str`, `bool`, `float`, or `str` for `int`, lists for tuples, tuples or duck-typed namespaces for the classes, and `None` where a field does not allow it. Each case is input-invalid as given; input-invalid again when the same summary names an unsupported derivation version; and refused without calling a `summarize_range` stand-in;
-- conditional probes of the unit's own code: `hashlib.sha256`, which R6 names for the digest, and the unit's module-level names `SamplePopulation`, `HeartRateDay`, and `HeartRateRange` are replaced in turn with callables that raise, including process control. If the unit reaches the replacement, the failure must be exactly invariant-violated and carry no input, and process control must propagate as the very object raised. A unit that bound the name at import never reaches it and must compose normally;
+- conditional probes of the unit's own code, including process control:
+  - `hashlib.sha256`, which R6 names for the digest, raises only when called directly from the unit's module; every other caller, a dependency included, gets the genuine digest.
+  - Constructing `SamplePopulation`, `HeartRateDay`, or `HeartRateRange` raises through the class object itself, by replacing its `__init__` for the call and restoring it afterwards. The name, its identity, and exact-type checks against it stay unchanged, and a constructor bound at import is reached too.
+  - Where a fault was injected, the failure must be exactly invariant-violated and carry no input, and process control must propagate as the very object raised. A unit that bound `sha256` at import never reaches the replacement and must compose normally;
 - a watermark time whose `tzinfo` is a `tzinfo` subclass, a fixed non-UTC `timezone`, `timezone(timedelta(0), "UTC")`, a `ZoneInfo("UTC")`, or `None`, and a `datetime` subclass;
 - each case called normally and inside callers' `except` blocks, and the main cases also inside a generator's `throw`, a context manager's `__exit__`, and nested handlers;
 - stand-ins for `range_summary_contract.summarize_range`: ones that raise exactly `RangeSummaryFailure`, whatever it carries (input-invalid); ones that raise a subclass of it, a `ValueError` or other `Exception`, an `ExceptionGroup`, a `BaseExceptionGroup`, a caller-defined `BaseException`, a `HeartRateRangeFailure`, or this module's own private classes; and ones that return a `RangeSummary` subclass, a tuple, a dict, or `None` (each invariant-violated). Each stand-in must be called, so the unit calls it through its module;
 - each precedence pair of R11: a phase 1 fault with each later fault, a `summarize_range` refusal with an unsupported version, and an unsupported version with each body or digest fault, in both orders.
 
-The purity test is the published packs' design: a subprocess audit hook; `os.stat`, `lstat`, `fstat`, and `access` wrapped with a reentrancy flag; file-system and environment reads allowed only while the import system's `_find_and_load` or `_load` is on the stack; clock guards that record each read before raising, so a refusal path cannot hide one; `os.environ` and `os.environb` replaced by recording mappings before the unit is imported, so an alias the unit binds at import is guarded too; the only permitted write a loader `.pyc`; and every scenario, valid and refused, run twice with both runs checked. `range_summary_contract`, `summary_contract`, `derive_heart_rate_summary`, and the processor are preloaded, and the daily summaries are built before the guarded phase. No test asserts a duration; subprocesses have only a 600 s safety timeout.
+The purity test is the published packs' design: a subprocess audit hook; `os.stat`, `lstat`, `fstat`, and `access` wrapped with a reentrancy flag; file-system and environment reads allowed only while the import system's `_find_and_load` or `_load` is on the stack; clock guards that record each read before raising, so a refusal path cannot hide one; `os.environ` and `os.environb` replaced by recording mappings before the unit is imported, so an alias the unit binds at import is guarded too, recording single-key reads and whole-mapping reads (`copy`, `keys`, `values`, `items`, iteration, `len`, `in`, `==`, `dict(...)`, `{**m}`, and any other attribute of the real mapping); the only permitted write a loader `.pyc`; and every scenario, valid and refused, run twice with both runs checked. `range_summary_contract`, `summary_contract`, `derive_heart_rate_summary`, and the processor are preloaded, and the daily summaries are built before the guarded phase. No test asserts a duration; subprocesses have only a 600 s safety timeout.
 
 **Refinements the tests pin beyond the approved text.** None changes the approved semantics. Those marked *settles* decide something the text left open:
 - *settles*: `summarize_range` is called exactly once per call, with keyword arguments only, and `range_summary` is the very object it returned. Each day passed to it is a `RangeDay` holding the caller's summary, with its publication conditions as a tuple of the same names.
@@ -355,16 +378,28 @@ The purity test is the published packs' design: a subprocess audit hook; `os.sta
 - *settles*: an unexpected exception or result from `summarize_range` is reported at the same step as its refusal, so it comes before an unsupported version and before any body fault.
 - *settles*: only `summarize_range`'s own call is translated. Anything it raises other than exactly `RangeSummaryFailure`, including this module's private refusal class or a `HeartRateRangeFailure`, is invariant-violated. A `RangeSummaryFailure` or `HeartRateRangeFailure` raised anywhere else in phase 2 is invariant-violated too.
 - The suite injects unexpected exceptions into the unit's own code only through conditional probes (`hashlib.sha256` and the unit's own value class names), so no internal structure is required: a unit that binds those names at import passes by composing normally. Amended after the implementer's pack review, which showed the earlier unconditional probe forbade cached constructors.
-- *settles*: R6's "never uses `summary_contract`'s private helpers" is checked statically, on the unit's own source only (Gate B round 1). The suite parses `src/activity_tracker_portal/compose_heart_rate_range.py` and refuses:
-  - an import of a `_`-prefixed name or module from the package;
-  - a read of a `_`-prefixed attribute on an expression that names another package module, by alias or fully qualified;
-  - `getattr`, `hasattr`, `vars(...)[...]`, `vars(...).get`, `__dict__[...]`, or `__dict__.get` with a constant `_`-prefixed name on such a module;
-  - `importlib.import_module` or `__import__` of a private package module.
+- *settles*: R6's "never uses `summary_contract`'s private helpers" is checked statically, on the unit's own source only (Gate B rounds 1 and 2). The suite parses `src/activity_tracker_portal/compose_heart_rate_range.py` and resolves each name within Python's lexical scopes (module, function, lambda, class body, comprehension), by Python's rules for local, enclosing, `global`, and `nonlocal` names.
+  - A name denotes a dependency module only where every binding of it in its scope is one of: an import of that module (`import pkg.mod as x`, `from pkg import mod as x`); a simple assignment of a name or a fully qualified `activity_tracker_portal.<module>` chain that denotes it; or that chain itself.
+  - Any other binding shadows it: a parameter, an assignment of anything else, an except, for, or with target, a walrus, a def or class, a comprehension variable, a match capture, or an import of anything else.
+  - A name bound both ways is ambiguous, is not refused, and is left to implementation review.
 
-  The module's own private names are allowed. The checker must refuse 22 forbidden sources and allow 8 public ones, so a gap in it cannot pass silently. The suite names, replaces, or depends on no private function of any dependency, and on nothing about how their public functions work.
-- *settles*: the unit inspects a caller's or a dependency's exception by its exact type only. Exceptions whose `__str__`, `__repr__`, `__getattribute__`, `__eq__`, `__hash__`, `args`, and `__class__` record their use are raised by the caller's iterable and by `summarize_range`, and none may be used.
+  The check refuses:
+  - an import of a `_`-prefixed name or module from the package, other than from the unit itself;
+  - a `_`-prefixed attribute read on an expression denoting another package module;
+  - `getattr` or `hasattr` with a constant `_`-prefixed name on such a module, and `vars(...)[...]`, `vars(...).get`, `__dict__[...]`, or `__dict__.get` with one;
+  - `importlib.import_module`, by any alias (`import importlib as il`, `from importlib import import_module as load`), or `__import__`, given a literal private package module.
+
+  The checker must refuse 31 forbidden sources and allow 28 permitted ones, which include every false rejection and every missed violation found at Gate B round 2 in all four compose packs. The suite names, replaces, or depends on no private function of any dependency, on no `__all__` or other undocumented metadata, and on nothing about how their public functions work.
+- *settles*: the unit inspects a caller's or a dependency's exception by its exact type only.
+  - Exceptions whose `__str__`, `__repr__`, `__getattribute__`, `__eq__`, `__hash__`, `args`, and `__class__` record their use are raised by the caller's iterable and by `summarize_range`, and none may be used.
+  - An exactly typed `RangeSummaryFailure` whose `args` and `failure` hold an object recording its `__str__`, `__repr__`, `__eq__`, `__hash__`, and attribute reads must be classified input-invalid with that record empty.
+- *settles*: every failure is a fresh exception. Two calls that fail with the same name raise distinct objects, and the second leaves the first caller's exception, traceback, and attributes as they were.
 - *settles*: the interface is pinned as written. Every field of the three values is required, with no default, and leaving out any one is a `TypeError`. The fields are in their order. `compose_heart_rate_range` takes exactly two required keyword-only arguments, and a positional, missing, or unknown argument is Python's `TypeError`, never a unit failure.
-- Forged private refusals are made without calling their constructor, so an implementation whose private refusal takes other arguments still passes.
+- How exceptions are built:
+  - The published refusals, and the unit's public failure, are built through their documented constructor, which takes the failure name. A malformed one then has its `args` set and its `failure` removed.
+  - Every other exception, the unit's private refusal included, is allocated by the first `__new__` in its MRO that is not written in Python. Its `args` are set with `BaseException.args.__set__`, so a private refusal whose `__init__` or `__new__` takes other arguments, or one based on `OSError`, still passes.
+  - Each exception is built and type-checked before the call, and the iterable or stand-in must raise exactly that object.
+  - Where the unit's own private class still cannot be forged, that sub-case is skipped with its reason and never counted as passing.
 - Process control propagates as the very exception object raised, from either phase and from the unit's own code.
 - *settles*: R10's representations are exact. `SamplePopulation(...)`, `HeartRateDay(...)`, and `HeartRateRange(composition_version='compose-heart-rate-range@1', measure='heart-rate-summary', record_type='heart-rate', date_count=<n>, days=<m>)`. A failure's is `HeartRateRangeFailure('<name>')`, and its `str` is the name.
 - *settles*: the values do not check their own fields, and every field is required; the operation checks.
@@ -390,6 +425,26 @@ The shared fixes for all four compose packs are also applied:
 
 The implementer reviews the pack read-only for tests that a correct implementation could not pass, and those findings are resolved before freeze. The approver then confirms at Gate B that the pack carries this draft, that RED is genuine, that the effects declaration is empty as the contract says, and that the residuals below are complete.
 
+## Gate B round 2 resolutions
+
+GPT 6.2 Astra objected at `1ffeb37`. None of these changes the approved semantics.
+
+Heart Rate findings:
+1. *High: a previously raised failure could reach a new caller.* For each failure name, two calls now raise distinct exceptions, and the second leaves the first caller's exception, traceback, and attributes as they were (shared fix S9). The cached-failure variant now fails.
+2. *High: the source check missed assignment aliases and rejected legal local names.* The checker now resolves names within Python's lexical scopes (S1). Its controls add every round-2 false rejection and missed violation from the four packs: disjoint local `reader`s, the unit's own private import inside a function, a local `failure`, an `except ... as` target, a parameter, plain assignment aliases at module and function level, and an `import_module` alias. A name bound both ways is reported as ambiguous and left to implementation review. Astra's variants 15 and 82 now pass, and 88 fails.
+3. *High: the SHA-256 probe assigned a dependency's fault to the composer.* The replacement digest raises only when called directly from the unit's module; any other caller gets the genuine digest (S4). A range contract that hashes with `hashlib.sha256` (variant 86) now passes, while an own-code digest fault reported as input-invalid still fails.
+4. *Medium: the constructor probe changed exact-type dispatch.* Construction faults are injected through the class object itself, replacing `__init__` for the call and restoring it, so the class's identity is kept. The translated outcome is asserted only where a fault was injected (S5). Variant 81 now passes.
+5. *Medium: forging a private refusal invoked its allocator.* Exceptions are allocated by the first built-in `__new__` in their MRO, with `args` set through `BaseException.args.__set__`. Each is built and type-checked before the call, and the iterable or stand-in must raise exactly that object. An unforgeable private class skips its sub-case visibly (S2). Private refusals with two-argument `__init__` or `__new__`, or based on `OSError`, pass, and variants 13 and 14 pass.
+6. *Low: the suite's introduction was stale.* It now describes the derive-backed fixtures and the one hand-written-body case (S10).
+
+Shared fixes:
+- S3: published refusals are built through their documented constructors. A `RangeSummaryFailure` whose `__new__` takes its `failure` argument passes.
+- S6: an exactly typed `RangeSummaryFailure` whose `args` and `failure` hold a recording object is classified input-invalid, with that record empty.
+- S7: the environment guards record whole-mapping reads; copying `os.environ` or `os.environb`, or reading it through `dict(...)`, fails.
+- S8: the suite reads no `__all__` or other undocumented metadata of a dependency.
+
+The runner, the stub, and the governance test are unchanged.
+
 ## Residuals
 
 Not mechanically provable here; the approver confirms these in implementation review:
@@ -400,7 +455,9 @@ Not mechanically provable here; the approver confirms these in implementation re
 - `range_summary`'s own `repr`, which is `range-summary-contract@1`'s and shows dates; R10's promise covers this unit's classes only;
 - no failure's traceback keeps input inside an object the suite's walker cannot open, such as an itertools iterator.
 - the own-code failure boundary of a unit that binds `hashlib.sha256` and its value constructors at import, which the conditional probes cannot reach;
-- a private name of a dependency reached through a computed name, such as `getattr(module, prefix + "encode")`, which the static check cannot see;
+- a private name of a dependency reached through a computed name, such as `getattr(module, prefix + "encode")`, or through `sys.modules`, which the static check cannot see; and a name bound to a dependency module on one path and to something else on another, which it leaves unresolved rather than refuse;
+- a sub-case skipped because the unit's own private refusal cannot be forged by the suite's allocator (none is skipped with the reference implementation);
+- an environment read in the unit's module-level code, at import, which the loader allowance permits;
 - the traceback walker opens at most 16 levels of nesting, and the input-object collector descends at most 8; input held deeper than that is not seen.
 - the content of a `RangeSummary` of the exact type that `summarize_range` returns is trusted. A valued day is a date in its `valued_dates`, which the published unit derives from the header's primary state; the suite does not pin behaviour under a forged but well-typed result, so reading the header's primary state instead cannot be told apart.
 

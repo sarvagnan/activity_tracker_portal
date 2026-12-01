@@ -309,7 +309,7 @@ After Gate A, the executable pack adds:
 
 **RED, against the stub.**
 - 8 tests pass, because they read only the contract, the effects declaration, the scope map, and the constants, or build `StepsRange` and `StepsDay` directly: the three R1 tests, the two R3 tests, `test_values_are_frozen`, `test_steps_range_fields_are_exact`, and `test_reprs_carry_no_dates_or_health_values`.
-- The other 41 fail, with 1,021 failing entries, counting subtests. Every one is an error whose cause is the stub's `NotImplementedError("compose-steps-range@1")`; none is an assertion failure. That includes the refusal tests, which expect a `StepsRangeFailure`, `test_process_control_propagates`, which catches only the control exception it expects, and the cross-process tests, which run the scenario in the test process first.
+- The other 41 fail, with 1,023 failing entries, counting subtests. Every one is an error whose cause is the stub's `NotImplementedError("compose-steps-range@1")`; none is an assertion failure. That includes the refusal tests, which expect a `StepsRangeFailure`, `test_process_control_propagates`, which catches only the control exception it expects, and the cross-process tests, which run the scenario in the test process first.
 - `tests/unit`, `tests/governance`, and the bound runners of `range-summary-contract@1`, `derive-daily-steps@1`, and `summary-contract@1` still pass.
 
 **How the suite checks results.** Every composed result is compared field by field with a model written in the suite, including value types. The model works from each fixture's own facts: its date, the state, evidence conditions, coverage, processor and derivation versions, and step total it asked for, and the publication conditions the test attaches. It computes the `RangeSummary` of `range-summary-contract@1` R10–R13, one entry per given day, and the total, and never reads the unit's output. Seeded generated ranges of 7 to 90 dates mix every primary state, condition, publication condition, three processor versions, absent dates, decoded days, derived days, and daily totals up to 2^53 − 1.
@@ -320,17 +320,24 @@ After Gate A, the executable pack adds:
 - Bodies `build_summary` refuses, other digests, and header changes are put in place with `dataclasses.replace`. A body change also updates `body_sha256`, unless the test is about the digest, so each case has exactly one fault.
 
 **Refinements the tests pin beyond the approved text.** These are the drafter's choices, for the approver to confirm or escalate. No test needed a change to approved semantics.
-- **The private refusal** (*settles*): it is `_Refusal`, as in the derive units. R13's forged and poisoned cases raise it by that name. They build it, or a subclass of it, without calling its constructor: `cls.__new__(cls)`, with `args` set through `BaseException.args`. So a private refusal whose constructor takes other arguments still passes.
+- **The private refusal** (*settles*): it is `_Refusal`, as in the derive units. R13's forged and poisoned cases raise it by that name. They build it, or a subclass of it, without running any of the implementation's Python code:
+  - the instance comes from the first C-level `__new__` in the class's MRO, so a Python-level `__new__` or `__init__` of the implementation is never called;
+  - `args` is set through `BaseException.args`;
+  - each forged or recording exception is built and type-checked before it is handed to the iterable or stand-in. The suite then requires that iterable or stand-in to have raised that very object, so an error while building it cannot count as the refusal under test;
+  - if a forged object still cannot be built, that sub-case is skipped with a visible reason; it is never counted as a pass. None is skipped with the reference or the controls.
+
+  Private refusals whose `__init__` requires two arguments, whose `__new__` requires two arguments, or that derive from `OSError` all pass.
 - **Phase 1 is finished before `summarize_range`** (*settles*): for every phase-1 fault, `summarize_range` is never called. That makes R13's first precedence step observable, although both steps give `steps-range-input-invalid`.
 - **What `summarize_range` receives** (*settles*): one call, through the module, with exactly the keywords `measure`, `record_type`, `period`, and `days`. `period` is the caller's object. `days` is a tuple of new `RangeDay`s, each holding the very summary given. A list or tuple of conditions is copied as it is, without removing repeats or sorting; a set or frozenset is copied in its iteration order. The suite compares each received tuple with `tuple(original)`, in the same process, for a list with repeats, a tuple, and a set and a frozenset of three names each.
 - **`RangeSummary` unchanged** (*settles*): `range_summary` is the very object `summarize_range` returned, also when a stand-in returns an equal copy.
 - **Exceptions are not inspected** (*settles*, at Gate B):
   - beyond an exact type check, the unit uses nothing of a caller's exception, raised while `days` is read, or of an exception `summarize_range` raises;
   - the suite raises subclasses of `ValueError`, `StepsRangeFailure`, `_Refusal`, `RangeSummaryFailure`, and a direct `BaseException` subclass. Each records any call of one of `__str__`, `__repr__`, `__getattribute__`, `__eq__`, `__hash__`, an `args` property, and a `__class__` property while the unit runs: 70 cases, in both phases;
-  - none may be called, and each failure keeps R14's hygiene. An `isinstance` test against another class counts as use, because it reads `__class__`.
+  - none may be called, and each failure keeps R14's hygiene. An `isinstance` test against another class counts as use, because it reads `__class__`;
+  - the exact type is covered too. In R5, an exactly typed `RangeSummaryFailure`, built with its documented constructor, carries a payload whose `__str__`, `__repr__`, `__eq__`, `__hash__`, and `__getattribute__` record any call. The payload is given once as the failure name and once in `args`. The record must stay empty, and the result is `steps-range-input-invalid`. Rendering or comparing the refusal inside the exact-type branch fails.
 - **Upstream misbehaviour** (*settles*): R13's "another exception from `summarize_range`" includes a `StepsRangeFailure` or `_Refusal` it raises, with any name, and a `SummaryContractFailure`, `KeyError`, `TypeError`, or `ValueError`. Each is `steps-range-invariant-violated`, as are the results `None`, a `dict`, a tuple, a namespace, and a `RangeSummary` subclass. An exactly typed `RangeSummaryFailure` is `steps-range-input-invalid`, also with another name, a marker, a failure name of this unit, or its `args` and `failure` replaced.
 - **Unexpected exceptions in this unit's own code** (*settles*, after the implementer's review):
-  - while the unit composes a valid range, `hashlib.sha256`, which R7 names, is replaced on the `hashlib` module by a function that raises. The summaries are built first. The real `summarize_range` runs with the real `hashlib.sha256`, so the probe does not depend on how the dependency works;
+  - while the unit composes a valid range, `hashlib.sha256`, which R7 names, is replaced on the `hashlib` module by a function that raises. The summaries are built first. A stand-in runs the real `summarize_range` with the real `hashlib.sha256` restored and returns its genuine result, so the injected fault can fire only in this unit's own code. The suite replaces no dependency class or constructor anywhere; its only replacements are the `summarize_range` function and `hashlib.sha256`;
   - the probe is conditional, so it fixes no internal layout. A unit that never calls the replaced function, for example because it bound the digest at import, must compose the range normally;
   - a unit that does call it must give `steps-range-invariant-violated`, with R14's hygiene, for a `ValueError`, a `TypeError`, a forged `StepsRangeFailure`, a direct `BaseException` subclass, a `BaseExceptionGroup`, an `ExceptionGroup`, and groups holding `KeyboardInterrupt` or `SystemExit`. `KeyboardInterrupt`, `SystemExit`, and `GeneratorExit`, and a subclass of each, must propagate as the very object raised;
   - each case is checked normally, inside handlers, inside a generator's `throw`, and inside a context manager's `__exit__`;
@@ -353,13 +360,21 @@ After Gate A, the executable pack adds:
   - these bodies pass `build_summary` and `decode_summary` but are refused here: `{"steps":1.5}`, `{"steps":1e+21}`, `{"steps":"5"}`, `{"steps":true}`, `{"steps":-5}`, `{"count":5}`, `{"steps":5,"x":1}`, `{"steps":[5]}`, `{}`, `{"steps":null}`, `{"steps":0}`, and `{"steps":9007199254740992}`;
   - a fault a JSON parser or `int()` would raise on is `steps-range-input-invalid`, never `steps-range-invariant-violated`.
 - **Bounds:** 1, 2, 9, 10, 99, 100,000, 10^15, 10^15 + 1, 2^53 − 2, and 2^53 − 1 are read. 0, 2^53, 2^53 + 1, 10^16 − 1, 10^16, a 20-digit number, and a 4,301-digit number are refused.
-- **This unit's own reader** (*settles*, replaced at Gate B): a static check of this unit's own source only. The suite parses `compose_steps_range.py` with `ast` and refuses:
-  - an import of a `_` name from a package module, or of a private package module;
-  - an attribute read of a `_` name on an expression naming a package module, through an alias, a relative import, or the fully qualified name, `__dict__` included;
-  - `getattr`, `hasattr`, or `setattr` with a constant `_` name on such a module, and `vars(module)[...]` with one;
-  - `import_module` or `__import__` of a private package module.
+- **This unit's own reader** (*settles*, replaced at Gate B and made scope-aware in round 2): a static check of this unit's own source only. The suite parses `compose_steps_range.py` with `ast` and resolves names per Python lexical scope: module, function, lambda, class body, and comprehension. A name assigned anywhere in a function is local throughout it, unless it is declared `global` or `nonlocal`.
+  - A name is a package module at a use site only where every binding of it, in the scope that owns it there, is a module binding. These are `import pkg.mod as x`, `from pkg import mod as x`, `from . import mod as x`, and a simple assignment of a name or dotted chain already resolved to a module. The fully qualified `activity_tracker_portal.<mod>` chain also names one.
+  - Any other binding in that scope shadows it: a parameter, another assignment, an `except`, `for`, or `with` target, a walrus, a `def` or `class`, a comprehension variable, a match capture, or an import of something else. A name bound both to a module and to something else in one scope is ambiguous, and is not refused.
 
-  The unit's own private names are allowed. The suite runs the check on 18 forms of access that must be found and on allowed source that must not. It names, replaces, and depends on no private function of `summary_contract`, `range_summary_contract`, or `derive_daily_steps`.
+  The check refuses:
+  - an import of a `_` name from a package module, or of a private package module;
+  - an attribute read of a `_` name on a package module, `__dict__` included;
+  - `getattr`, `hasattr`, or `setattr` with a constant `_` name on one, and `vars(module)[...]` with one;
+  - `import_module` or `__import__` of a literal private package module, whether through `importlib`, an alias such as `import importlib as il`, or `from importlib import import_module as _load`.
+
+  Imports from this unit's own module, and its own private names, are allowed. The check is run on 15 permitted sources, which must pass, and 30 refused ones, which must be found:
+  - the permitted sources include each false rejection seen across the four compose packs: a local `failure`, `except _Refusal as state`, a local or parameter `reader` reading `reader._read`, and the unit's own private import inside a function. They also include an ambiguous binding and shadowing by `for`, `with`, a walrus, a comprehension, a class, a lambda, a match, and a non-module import;
+  - the refused sources include every earlier form, the missed `sc = summary_contract` and `_SC = summary_contract` aliases, chained aliases, `global` aliases, the `import_module` aliases, and access from inner functions, methods, class bodies, and comprehensions.
+
+  The suite names, replaces, and depends on no private function of `summary_contract`, `range_summary_contract`, or `derive_daily_steps`.
 - **Digest** (*settles*): compared as exact lower-case hex text. Upper case, a trailing space, a short or empty digest, `None`, a SHA-1 digest, and another body's digest are refused, as are a missing or empty body under a valued state.
 - **A day without a value** (*settles*): for each of the five states without a value, refused are a body with its digest, a body alone, a digest alone, an empty body, the digest of an empty body, and an empty digest.
 - **Entries:** `local_date`, `primary_state`, and `evidence_conditions` equal the header's (*settles*: equal, not necessarily the same objects). Publication conditions are given with repeats, in reverse order, and as sets, and come back once each, in `PUBLICATION_CONDITIONS` order.
@@ -372,8 +387,12 @@ After Gate A, the executable pack adds:
   - `StepsRange`'s starts with `StepsRange`, shows the composition version, `daily-steps`, and `steps`, and with those removed its only digit runs are the four counts, in R12's order. It shows no state, condition, `datetime`, `RangeSummary`, or `RangePeriod`. The suite does not pin its field labels;
   - for each of the three names, a `StepsRangeFailure`'s `str` is exactly the name, and its `repr` starts with `StepsRangeFailure`, then shows the name, with only punctuation around it.
 - **Failures** (*settles*):
-  - R14 checks 22 failures among marker days, covering all three names. Each runs through a representative context matrix: normally, while the caller handles a `ValueError`, a `JSONDecodeError`, or a `RangeSummaryFailure`, inside a generator's `throw`, and inside a context manager's `__exit__`. For these cases the suite checks the failure's name, arguments, attributes, cause, context, text, and traceback locals. While the caller handles an `ExceptionGroup` raised `from` another exception, it checks only the cause and context;
-  - these also run through that matrix:
+  - the shared helper `in_contexts` runs a check in five contexts: a plain call; while the caller handles a `ValueError` carrying markers; while it handles a `JSONDecodeError` whose document carries a marker; inside a generator's `throw`; and inside a context manager's `__exit__`;
+  - R14 checks 22 failures among marker days, covering all three names:
+    - `test_failure_traceback_holds_no_input` checks each in a plain call and while the caller handles a `ValueError`, a `JSONDecodeError`, or a `RangeSummaryFailure`;
+    - `test_caller_exceptions_are_never_chained` checks each through `in_contexts`, and then, while the caller handles an `ExceptionGroup` raised `from` another exception, checks only the cause and context;
+    - every other check covers the failure's name, arguments, attributes, cause, context, text, and traceback locals;
+  - these R13 cases also run through `in_contexts`, with those full checks:
     - R13's caller-raised, forged, poisoned, and exotic exceptions in both phases;
     - its own-code probes, the upstream stand-ins that return a wrong value, and the hostile records;
     - the internal refusals;
@@ -384,7 +403,7 @@ After Gate A, the executable pack adds:
   - these run once with the name, type, and chaining checks only, without the walker:
     - the long case lists: R4's type faults and bare values, R5's range faults, R7's other spellings, and the precedence pairs;
   - R14 still applies to every failure; only the matrix is representative;
-  - each failure is a new object on every call, never the object a stand-in raised;
+  - each failure is a new object on every call, never the object a stand-in raised. For every failure name, the failures of two separate calls are distinct objects; a unit that caches one failure per name fails;
   - markers sit in dates, step totals, record identities, an installation identity, a processor and a derivation version, condition text, and a long body.
 
   "Holds" means what the walker of `duplicate-observation-contract@1` can reach, which the suite reuses unchanged. The suite does not count shared vocabulary as input: version, measure, state, condition, period-kind, and failure names, and empty or one-character singletons.
@@ -394,16 +413,25 @@ After Gate A, the executable pack adds:
   - file-system activity and environment reads allowed only while `_find_and_load` or `_load` in `<frozen importlib._bootstrap>` is on the stack;
   - only a loader `.pyc` may be written;
   - clock guards that record each read before raising;
-  - `os.environ` and `os.environb` both guarded. Since Gate B, they are guarded before the unit is imported, so a name the unit binds at import, such as `from os import environb`, is the guarded mapping. A read counts only during the guarded calls, and not while a module is being imported;
+  - `os.environ` and `os.environb` both guarded. Since Gate B, they are guarded before the unit is imported, so a name the unit binds at import, such as `from os import environb`, is the guarded mapping. A read counts only during the guarded calls, and not while a module is being imported. Whole-mapping reads count too: `copy`, `keys`, `values`, `items`, iteration, `len`, `in`, `==`, `dict(...)`, and `{**m}`;
   - any log record or stderr output flagged.
 
   These are the derive suite's guards, except that the environment guards are installed earlier. It preloads the three dependencies, `interpret_steps`, `interpret_source_projection`, and `unittest.mock`, and builds every summary before the guarded calls. It runs the 12-call scenario twice and checks both runs: five results, refusals with all three names, and two `summarize_range` stand-ins. The scenario's publication conditions are sets, so the cross-process test also varies their order.
 - **Timing:** no test asserts a duration. Subprocesses have a 600 s timeout only so a hung run ends.
 
-**Passability.** A throwaway reference implementation, kept outside the repository, passes all 49 tests; the runner takes about 3 s. The implementer's and the approver's independent implementations also pass all 49. So do three variants:
-- the reference binding `sha256` at import;
-- the reference whose private refusal requires a second constructor argument;
-- the reference with `summary_contract._condition_names` renamed in the published dependency. Of 90 incorrect implementations, 87 fail at least one test. They cover:
+**Passability.** A throwaway reference implementation, kept outside the repository, passes all 49 tests; the runner takes about 3 s. These also pass all 49:
+- the implementer's independent implementation, and both of the approver's (rounds 1 and 2);
+- the approver's round-2 conforming controls: a local binding named `failure`, private refusals with a two-argument `__init__` and a two-argument `__new__`, and a streamed digest;
+- variants of the reference:
+  - binding `sha256` at import;
+  - binding `RangeSummaryFailure` and `RangeSummary` at import and dispatching on them by exact type;
+  - private refusals whose `__init__` requires two arguments, whose `__new__` requires two arguments, or that derive from `OSError`;
+- the reference against modified published dependencies:
+  - `summary_contract._condition_names` renamed;
+  - `__all__` removed from `summary_contract` and `range_summary_contract`;
+  - a `RangeSummaryFailure.__new__` that takes the documented `failure` argument.
+
+Of 110 incorrect implementations, 105 fail at least one test: 97 of the drafter's, the implementer's three, and the approver's ten from round 2. They cover:
 - the phase mapping, trusting forged names, and a copied `RangeSummary`;
 - unknown derivations refused only on valued days, and a derivation-family check;
 - lenient, trailing-newline, Unicode-digit, and uncapped body readers;
@@ -428,11 +456,18 @@ After Gate A, the executable pack adds:
   - private access by imported name, module alias, `getattr`, and `importlib`;
   - caller or dependency exceptions inspected by `isinstance`, by reading `failure` or `args`, by `str`, by comparison, and by hashing;
   - `environ` and `environb` aliases bound at import;
-  - a positional call accepted, and defaults on `total_steps` and `steps`.
+  - a positional call accepted, and defaults on `total_steps` and `steps`;
+- at Gate B, round 2:
+  - a private encoder through an assigned alias, and a private module through an `import_module` alias;
+  - an exact refusal rendered, or its name compared;
+  - one cached failure per name;
+  - the environment copied through import-bound aliases of both mappings, turned into a `dict`, unpacked, or measured with `len`;
+  - the approver's direct private encoder, environment copies, caller and dependency inspection, positional call, and defaults.
 
-Three pass, each a residual below:
+Five pass, each a residual below:
 - one keeps the input in an `itertools.chain` in the raising frame, which the walker cannot open;
-- two convert an over-long digit run with `int()` before applying the 16-digit cap, and turn the conversion's `ValueError` into the private refusal: the implementer's `digit_cap_after_int`, and one of the drafter's.
+- two convert an over-long digit run with `int()` before applying the 16-digit cap, and turn the conversion's `ValueError` into the private refusal: the implementer's `digit_cap_after_int`, and one of the drafter's;
+- two of the approver's reach the private encoder dynamically, by a computed name and through `sys.modules`.
 
 Every over-long body is still refused. Only the order of the check and the conversion differs, and no test observes it without a wall-clock limit, which this pack does not use.
 
@@ -456,13 +491,50 @@ Shared fixes:
 
 The approver's accepted residual is unchanged: the digit cap's order before conversion. Its two mutants, the implementer's `digit_cap_after_int` and the drafter's, still pass.
 
+## Gate B round 2 resolutions
+
+The approver objected at Gate B, round 2, on 2026-12-01, at `1ffeb37`. Each finding and each shared fix for the four compose packs is resolved here. No resolution changes approved semantics.
+
+Findings:
+1. **P2, the private-reader check confused local bindings and missed `sc = summary_contract`.** The static check now resolves names per lexical scope (shared fix S1; Freeze prerequisites, "This unit's own reader"). Two controls show it: the approver's local-binding control passes, and the `_SC` alias mutant fails.
+2. **P2, the forged private refusal called the implementation's allocator.** Forged refusals now come from the first C-level `__new__` in the MRO (S2). The approver's two-argument `__new__` control passes, as do the drafter's controls with a two-argument `__init__` or `__new__` and an `OSError` base.
+3. **P2, the shared-name check required `__all__`.** R3 now checks the documented vocabulary constants by name (S8). The reference passes with `__all__` removed from both dependencies.
+4. **P2, an exact refusal could be rendered unobserved.** R5 gains the exact-type payload control (S6). The rendering and name-comparison mutants fail.
+5. **P3, the environment copy path was unrecorded.** Whole-mapping reads now count (S7). The approver's two copy mutants and the drafter's `dict`, unpacking, and `len` mutants fail.
+6. **P3, the R13 context matrix was misdescribed.** The spec now names `in_contexts`'s five contexts and the R14 marker paths separately, and the helper's docstring matches (S10).
+
+Shared fixes:
+- **S1, scope-aware check:** as in finding 1. The check is run on the false rejections and misses that were reported for all four packs. Ambiguous bindings are deferred to review (Residuals).
+- **S2, forging:** as in finding 2. Every forged or recording exception is built and type-checked first, and the suite requires the very object to have been raised. Unbuildable sub-cases are skipped visibly. The mutant that trusts a private refusal raised by `summarize_range` fails.
+- **S3, dependency refusals:** the suite builds every `RangeSummaryFailure` with its documented constructor and never calls a dependency's `__new__`. The reference passes with a `RangeSummaryFailure.__new__` that takes the documented argument.
+- **S4, own-code digest probe:** `summarize_range` runs, through a stand-in, with the real digest function and returns its genuine result. Three checks:
+  - digest bound at import: passes;
+  - digest looked up at call time (the reference): passes;
+  - own-code faults misclassified: fails.
+- **S5, class identity:** an audit found no class or constructor replacement in this suite. A variant dispatching on prebound `RangeSummaryFailure` and `RangeSummary` classes passes.
+- **S6, exact refusal payload:** as in finding 4.
+- **S7, environment:** as in finding 5.
+- **S8, documented names:** as in finding 3.
+- **S9, fresh failures:** for every name, two calls' failures must be distinct objects (R14). A mutant caching one failure per name fails.
+- **S10, text:** as in finding 6. The suite's docstrings for the checker, the forging helper, and `in_contexts` describe what they do.
+
+Results:
+
+| Check | Result |
+|---|---|
+| RED against the stub | 8 pass and 41 fail, with 1,023 entries, all `NotImplementedError("compose-steps-range@1")` |
+| Reference, independent implementations, and controls | all 49 tests pass |
+| Mutants | 105 of 110 fail; the five survivors are the stated residuals |
+
 ## Residuals
 
 Not mechanically provable here; the approver confirms these in implementation review:
 - no clock, I/O, environment, or logging. A C-level clock read such as `date.today()` cannot be intercepted;
 - no input held in a raising frame through an itertools iterator or another C-level object the suite's walker cannot open;
 - the digit cap is applied before `int()` conversion: R7 requires a run of more than 16 digits to be refused before any conversion to an `int`. The suite proves only that such runs are refused, as `steps-range-input-invalid`, at 17, 20, 4,301, 5,000, and 100,000 digits;
-- no private name of another package module reached dynamically, through a computed name, `sys.modules`, a module's `__spec__`, or an object that a public function returns. The suite's static check sees only literal names in this unit's own source;
+- no private name of another package module reached dynamically, through a computed name, `sys.modules`, a module's `__spec__`, or an object that a public function returns. The suite's static check sees only literal names in this unit's own source. The approver accepted this at Gate B, round 2;
+- no private access through an ambiguous binding: a name bound to a package module and to something else in one scope, for example conditionally, is not refused by the static check, and is left to implementation review;
+- forged private-refusal sub-cases that cannot be built without the implementation's own allocator are skipped, visibly, and their coverage is then reviewed by hand. None is skipped with the reference or the controls;
 - an unreached digest hook: a unit that calls no replaceable digest function is not probed for unexpected own-code exceptions, and a `_Refusal` raised from inside a standard-library call is not pinned;
 - the module opens no store and reads only the body bytes and header fields R6 and R7 name;
 - summaries are trusted as `build_summary` or `decode_summary` returned them, as in `range-summary-contract@1` Decision 8. This unit checks the body against the header's digest and its canonical form, but a hand-built summary whose header and body agree with each other but not with its evidence is not caught. A matching digest proves only that the body and header agree.

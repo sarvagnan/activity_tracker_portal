@@ -688,6 +688,16 @@ class Spy:
 
     def __init__(self, original, behaviour=None) -> None:
         self.original, self.behaviour, self.calls, self.raised, self.bound = original, behaviour, [], [], []
+        self.prepared = None
+
+    def prepare(self) -> None:
+        """Build and check the exception this stand-in will raise, before the operation runs."""
+        self.calls, self.raised, self.bound, self.prepared = [], [], [], None
+        factory = getattr(self.behaviour, "factory", None)
+        if factory is not None:
+            self.prepared = factory()
+            if not isinstance(self.prepared, BaseException):
+                raise TypeError(type(self.prepared).__name__)
 
     def __call__(self, *args, **kwargs):
         # One-shot iterables are read once here, so the record and the original call see the same values.
@@ -709,9 +719,10 @@ def raising(factory, at: int = 1):
         try:
             raise ValueError(MARKER_TEXT, args, kwargs)
         except ValueError:
-            exception = factory()
+            exception = spy.prepared if spy.prepared is not None else factory()
             spy.raised.append(exception)
             raise exception
+    behave.factory = factory
     return behave
 
 
@@ -767,117 +778,341 @@ def is_private(name: str) -> bool:
     return name.startswith("_") and not (name.startswith("__") and name.endswith("__"))
 
 
-def static_access(source: str, own: str = "compose_weight_range") -> tuple[set[str], list[str]]:
-    """The package modules a source names, and each private name of a package module it reaches statically.
+class _Scope:
+    """One Python lexical scope: its kind, its parent, and every binding of each name in it."""
 
-    Imports, relative or absolute, and module aliases are resolved first. A private name is reached by importing it
-    from a package module; by reading it as an attribute of an expression that names a package module, including a
-    fully qualified chain; by `getattr`, `hasattr`, `vars(...)[...]`, or `__dict__` with a constant name; or by
-    importing a private module, with `import`, `importlib.import_module`, or `__import__`. The module's own names are
-    allowed. A name computed at run time is not seen (Residuals).
+    def __init__(self, kind: str, parent) -> None:
+        self.kind, self.parent = kind, parent
+        self.bindings: dict[str, list] = {}
+        self.globals: set[str] = set()
+        self.nonlocals: set[str] = set()
+
+    def bind(self, name: str, value) -> None:
+        scope = self
+        if name in self.globals:
+            scope = self.module()
+        elif name in self.nonlocals:
+            # The nearest enclosing function scope that binds it, as Python resolves `nonlocal`.
+            scope = self.parent
+            while scope.parent is not None and (scope.kind == "class" or name not in scope.bindings):
+                scope = scope.parent
+        scope.bindings.setdefault(name, []).append(value)
+
+    def module(self):
+        scope = self
+        while scope.parent is not None:
+            scope = scope.parent
+        return scope
+
+
+OTHER = ("other",)
+
+
+def static_access(source: str, own: str = "compose_weight_range") -> tuple[set[str], list[str], list[str]]:
+    """The package modules a source names, each private name of a package module it reaches statically, and each
+    name whose binding to a module is ambiguous and so left to implementation review.
+
+    Names are resolved per Python lexical scope (module, function, lambda, class body, comprehension): a name bound
+    anywhere in a function is local throughout it unless declared `global` or `nonlocal`, and class bodies are not
+    enclosing scopes for their methods. A name is a package module at a use site only when every binding of it in
+    the scope that owns it is the same module: `import pkg.mod as x`, `from pkg import mod as x`, a simple
+    assignment of a name or chain that is that module, or the fully qualified `activity_tracker_portal.mod` chain.
+    Any other binding (a parameter, another assignment, an except, for, with, or match target, a walrus, a def or
+    class, a comprehension variable, `del`, or an import of something else) shadows it. A mix of module and other
+    bindings is ambiguous: it is not refused, and is reported for review. A private name is reached by importing it
+    from a package module, by reading it as an attribute of a package module, by `getattr`, `hasattr`, `setattr`,
+    `delattr`, `vars(...)`, or `__dict__` with a constant name, or by importing a private module, including through
+    `import_module` or `__import__` and their aliases. The unit's own module and names are allowed. A name computed
+    at run time is not seen (Residuals).
     """
     tree = ast.parse(source)
     modules: set[str] = set()
     findings: list[str] = []
-    aliases: dict[str, str] = {}
+    ambiguous: list[str] = []
+    uses: list = []
 
     def note(dotted: str) -> None:
         parts = dotted.split(".")
         if len(parts) >= 2 and parts[1] != own:
             modules.add(parts[1])
-        if any(is_private(part) for part in parts[1:]):
+        if len(parts) >= 2 and parts[1] != own and any(is_private(part) for part in parts[1:]):
             findings.append("private module " + dotted)
 
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
+    def own_module(dotted: str) -> bool:
+        parts = dotted.split(".")
+        return len(parts) >= 2 and parts[1] == own
+
+    def bind_target(scope: _Scope, target) -> None:
+        if isinstance(target, ast.Name):
+            scope.bind(target.id, OTHER)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for item in target.elts:
+                bind_target(scope, item)
+        elif isinstance(target, ast.Starred):
+            bind_target(scope, target.value)
+        else:
+            uses.append((target, scope))
+            visit_children(target, scope)
+
+    def function_scope(scope: _Scope) -> _Scope:
+        while scope.kind == "comprehension":
+            scope = scope.parent
+        return scope
+
+    def visit_children(node, scope: _Scope) -> None:
+        for child in ast.iter_child_nodes(node):
+            visit(child, scope)
+
+    def visit_arguments(arguments: ast.arguments, outer: _Scope, inner: _Scope) -> None:
+        for default in [*arguments.defaults, *(d for d in arguments.kw_defaults if d is not None)]:
+            visit(default, outer)
+        for arg in [*arguments.posonlyargs, *arguments.args, *arguments.kwonlyargs,
+                    *(a for a in (arguments.vararg, arguments.kwarg) if a is not None)]:
+            inner.bind(arg.arg, OTHER)
+            if arg.annotation is not None:
+                visit(arg.annotation, outer)
+
+    def visit(node, scope: _Scope) -> None:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for decorator in node.decorator_list:
+                visit(decorator, scope)
+            if node.returns is not None:
+                visit(node.returns, scope)
+            scope.bind(node.name, OTHER)
+            inner = _Scope("function", scope)
+            visit_arguments(node.args, scope, inner)
+            for statement in node.body:
+                visit(statement, inner)
+        elif isinstance(node, ast.Lambda):
+            inner = _Scope("function", scope)
+            visit_arguments(node.args, scope, inner)
+            visit(node.body, inner)
+        elif isinstance(node, ast.ClassDef):
+            for item in [*node.decorator_list, *node.bases, *(k.value for k in node.keywords)]:
+                visit(item, scope)
+            scope.bind(node.name, OTHER)
+            inner = _Scope("class", scope)
+            for statement in node.body:
+                visit(statement, inner)
+        elif isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
+            inner = _Scope("comprehension", scope)
+            for index, generator in enumerate(node.generators):
+                visit(generator.iter, scope if index == 0 else inner)
+                bind_target(inner, generator.target)
+                for condition in generator.ifs:
+                    visit(condition, inner)
+            for part in ((node.key, node.value) if isinstance(node, ast.DictComp) else (node.elt,)):
+                visit(part, inner)
+        elif isinstance(node, ast.Global):
+            scope.globals.update(node.names)
+        elif isinstance(node, ast.Nonlocal):
+            scope.nonlocals.update(node.names)
+        elif isinstance(node, ast.Import):
             for alias in node.names:
-                if alias.name == PACKAGE or alias.name.startswith(PACKAGE + "."):
-                    note(alias.name)
+                name = alias.name
+                if name == PACKAGE or name.startswith(PACKAGE + "."):
+                    note(name)
                     if alias.asname:
-                        aliases[alias.asname] = alias.name
+                        scope.bind(alias.asname, ("module", name))
                     else:
-                        aliases[PACKAGE] = PACKAGE
+                        scope.bind(PACKAGE, ("module", PACKAGE))
+                elif alias.asname:
+                    scope.bind(alias.asname, ("std", name))
+                else:
+                    top = name.split(".")[0]
+                    scope.bind(top, ("std", top))
         elif isinstance(node, ast.ImportFrom):
             if node.level:
                 base = PACKAGE + ("." + node.module if node.module else "")
             elif node.module == PACKAGE or (node.module or "").startswith(PACKAGE + "."):
                 base = node.module
             else:
-                continue
+                base = None
             for alias in node.names:
-                if base == PACKAGE:
+                local = alias.asname or alias.name
+                if base is None:
+                    if node.module == "importlib" and alias.name == "import_module":
+                        scope.bind(local, ("import_module",))
+                    else:
+                        scope.bind(local, OTHER)
+                elif base == PACKAGE:
                     note(PACKAGE + "." + alias.name)
-                    aliases[alias.asname or alias.name] = PACKAGE + "." + alias.name
+                    scope.bind(local, ("module", PACKAGE + "." + alias.name))
                 else:
                     note(base)
-                    if is_private(alias.name):
+                    if is_private(alias.name) and not own_module(base):
                         findings.append(f"import {alias.name} from {base}")
+                    scope.bind(local, OTHER)
+        elif isinstance(node, ast.Assign):
+            visit(node.value, scope)
+            simple = len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)
+            if simple and isinstance(node.value, (ast.Name, ast.Attribute, ast.Call)):
+                scope.bind(node.targets[0].id, ("expr", node.value, scope))
+            else:
+                for target in node.targets:
+                    bind_target(scope, target)
+        elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+            if getattr(node, "value", None) is not None:
+                visit(node.value, scope)
+            if isinstance(node, ast.AnnAssign):
+                visit(node.annotation, scope)
+            bind_target(scope, node.target)
+        elif isinstance(node, ast.NamedExpr):
+            visit(node.value, scope)
+            function_scope(scope).bind(node.target.id, OTHER)
+        elif isinstance(node, (ast.For, ast.AsyncFor)):
+            visit(node.iter, scope)
+            bind_target(scope, node.target)
+            for statement in [*node.body, *node.orelse]:
+                visit(statement, scope)
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                visit(item.context_expr, scope)
+                if item.optional_vars is not None:
+                    bind_target(scope, item.optional_vars)
+            for statement in node.body:
+                visit(statement, scope)
+        elif isinstance(node, ast.ExceptHandler):
+            if node.type is not None:
+                visit(node.type, scope)
+            if node.name:
+                scope.bind(node.name, OTHER)
+            for statement in node.body:
+                visit(statement, scope)
+        elif isinstance(node, ast.Delete):
+            for target in node.targets:
+                bind_target(scope, target)
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)):
+            if node.name:
+                scope.bind(node.name, OTHER)
+            visit_children(node, scope)
+        elif isinstance(node, ast.MatchMapping):
+            if node.rest:
+                scope.bind(node.rest, OTHER)
+            visit_children(node, scope)
+        else:
+            if isinstance(node, (ast.Name, ast.Attribute, ast.Call, ast.Subscript)):
+                uses.append((node, scope))
+            visit_children(node, scope)
 
-    def import_call(node) -> tuple[str, str] | None:
-        """(callee, module name) for `__import__` or `import_module` with a constant module name."""
-        if not (isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant)
-                and isinstance(node.args[0].value, str)):
+    module_scope = _Scope("module", None)
+    for statement in tree.body:
+        visit(statement, module_scope)
+
+    def owner(scope: _Scope, name: str):
+        if name in scope.globals:
+            return scope.module()
+        if name in scope.bindings and name not in scope.nonlocals:
+            return scope
+        parent = scope.parent
+        while parent is not None:
+            if parent.kind != "class" and name in parent.bindings and name not in parent.globals:
+                return parent
+            if parent.kind == "module" and name in parent.bindings:
+                return parent
+            parent = parent.parent
+        return None
+
+    def name_value(scope: _Scope, name: str, seen: frozenset):
+        home = owner(scope, name)
+        if home is None:
+            return ("builtin", name)
+        values = []
+        for binding in home.bindings[name]:
+            if binding[0] == "expr":
+                key = (id(binding[1]), name)
+                values.append(OTHER if key in seen else evaluate(binding[1], binding[2], seen | {key}))
+            else:
+                values.append(binding)
+        first = values[0]
+        if all(value == first for value in values):
+            return first
+        if any(value[0] in ("module", "import_module") for value in values):
+            ambiguous.append(name)
+        return OTHER
+
+    def import_target(call: ast.Call, scope: _Scope, seen: frozenset):
+        """The module a literal `import_module` or `__import__` call names, and what it returns."""
+        if not (call.args and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str)):
             return None
-        func = node.func
-        callee = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
-        name = node.args[0].value
-        if callee == "__import__":
-            return callee, name
-        if callee == "import_module":
-            return callee, PACKAGE + name if name.startswith(".") else name
+        function = evaluate(call.func, scope, seen)
+        name = call.args[0].value
+        if function == ("import_module",):
+            if name.startswith("."):
+                package = call.args[1] if len(call.args) > 1 else next(
+                    (k.value for k in call.keywords if k.arg == "package"), None)
+                base = package.value if isinstance(package, ast.Constant) and isinstance(package.value, str) else None
+                if base is None:
+                    return None
+                name = base + name
+            return name, name
+        if function == ("builtin", "__import__"):
+            return name, name.split(".")[0]
         return None
 
-    def module_of(expr) -> str | None:
+    def evaluate(expr, scope: _Scope, seen: frozenset = frozenset()):
         if isinstance(expr, ast.Name):
-            return aliases.get(expr.id)
+            return name_value(scope, expr.id, seen)
         if isinstance(expr, ast.Attribute):
-            base = module_of(expr.value)
-            return base + "." + expr.attr if base == PACKAGE else None
-        call = import_call(expr)
-        if call and (call[1] == PACKAGE or call[1].startswith(PACKAGE + ".")):
-            return PACKAGE if call[0] == "__import__" else call[1]
-        return None
+            base = evaluate(expr.value, scope, seen)
+            if base == ("module", PACKAGE):
+                return ("module", PACKAGE + "." + expr.attr)
+            if base == ("std", "importlib") and expr.attr == "import_module":
+                return ("import_module",)
+            return OTHER
+        if isinstance(expr, ast.Call):
+            target = import_target(expr, scope, seen)
+            if target and (target[1] == PACKAGE or target[1].startswith(PACKAGE + ".")):
+                return ("module", target[1])
+        return OTHER
 
-    def foreign(module: str | None) -> bool:
-        return module is not None and module.split(".")[-1] != own
+    def module_name(expr, scope: _Scope):
+        value = evaluate(expr, scope)
+        return value[1] if value[0] == "module" else None
 
-    def namespace_of(expr):
+    def foreign(module) -> bool:
+        return module is not None and module != PACKAGE and not own_module(module)
+
+    def namespace_of(expr, scope: _Scope):
         """The module whose namespace `vars(module)` or `module.__dict__` is."""
-        if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == "vars" and expr.args:
-            return module_of(expr.args[0])
+        if (isinstance(expr, ast.Call) and evaluate(expr.func, scope) == ("builtin", "vars") and expr.args):
+            return module_name(expr.args[0], scope)
         if isinstance(expr, ast.Attribute) and expr.attr == "__dict__":
-            return module_of(expr.value)
+            return module_name(expr.value, scope)
         return None
 
     def constant(expr) -> str:
         return expr.value if isinstance(expr, ast.Constant) and isinstance(expr.value, str) else ""
 
-    for node in ast.walk(tree):
-        call = import_call(node)
-        if call and (call[1] == PACKAGE or call[1].startswith(PACKAGE + ".")):
-            note(call[1])
+    for node, scope in uses:
         if isinstance(node, ast.Attribute):
-            module = module_of(node)
-            if module and module != PACKAGE:
-                note(module)
-            if is_private(node.attr) and foreign(module_of(node.value)):
-                findings.append(f"{module_of(node.value)}.{node.attr}")
+            base = module_name(node.value, scope)
+            if base == PACKAGE:
+                note(PACKAGE + "." + node.attr)
+            elif base is not None:
+                note(base)
+            if is_private(node.attr) and foreign(base):
+                findings.append(f"{base}.{node.attr}")
         elif isinstance(node, ast.Call):
-            func = node.func
-            if (isinstance(func, ast.Name) and func.id in ("getattr", "hasattr", "setattr", "delattr")
-                    and len(node.args) >= 2 and foreign(module_of(node.args[0]))
-                    and is_private(constant(node.args[1]))):
-                findings.append(f"{func.id}({module_of(node.args[0])}, {constant(node.args[1])})")
-            if (isinstance(func, ast.Attribute) and func.attr in ("get", "pop", "setdefault", "__getitem__")
-                    and foreign(namespace_of(func.value)) and node.args and is_private(constant(node.args[0]))):
-                findings.append(f"namespace of {namespace_of(func.value)}: {constant(node.args[0])}")
+            target = import_target(node, scope, frozenset())
+            if target and (target[0] == PACKAGE or target[0].startswith(PACKAGE + ".")):
+                note(target[0])
+            function = evaluate(node.func, scope)
+            if (function in (("builtin", "getattr"), ("builtin", "hasattr"), ("builtin", "setattr"),
+                             ("builtin", "delattr")) and len(node.args) >= 2
+                    and foreign(module_name(node.args[0], scope)) and is_private(constant(node.args[1]))):
+                findings.append(f"{function[1]}({module_name(node.args[0], scope)}, {constant(node.args[1])})")
+            if (isinstance(node.func, ast.Attribute) and node.func.attr in ("get", "pop", "setdefault", "__getitem__")
+                    and foreign(namespace_of(node.func.value, scope)) and node.args
+                    and is_private(constant(node.args[0]))):
+                findings.append(f"namespace of {namespace_of(node.func.value, scope)}: {constant(node.args[0])}")
         elif isinstance(node, ast.Subscript):
-            if foreign(namespace_of(node.value)) and is_private(constant(node.slice)):
-                findings.append(f"namespace of {namespace_of(node.value)}: {constant(node.slice)}")
-    return modules, findings
+            if foreign(namespace_of(node.value, scope)) and is_private(constant(node.slice)):
+                findings.append(f"namespace of {namespace_of(node.value, scope)}: {constant(node.slice)}")
+    return modules, findings, sorted(set(ambiguous))
 
 
-# Sources the static check must refuse, and equivalent ones it must allow.
+# Sources the static check must refuse.
 PRIVATE_CONTROLS = (
     "from .summary_contract import _load_object",
     "from activity_tracker_portal.summary_contract import _encode as encode",
@@ -892,13 +1127,56 @@ PRIVATE_CONTROLS = (
     "import activity_tracker_portal._interpret_projection_json",
     "import importlib\nimportlib.import_module('activity_tracker_portal._interpret_projection_json')",
     "__import__('activity_tracker_portal.summary_contract').summary_contract._encode",
+    # Round 2: assignment aliases, import_module aliases, and uses in nested scopes.
+    "from . import summary_contract\nsc = summary_contract\nsc._encode({})",
+    "from . import summary_contract\n_SC = summary_contract\ndef f():\n    return _SC._encode({})",
+    "from importlib import import_module as _load_module\n_load_module('activity_tracker_portal._interpret_projection_json')",
+    "import importlib as il\nil.import_module('activity_tracker_portal._interpret_projection_json')",
+    "from importlib import import_module\nimport_module('._interpret_projection_json', 'activity_tracker_portal')",
+    "__import__('activity_tracker_portal._interpret_projection_json')",
+    "import importlib\n_load = importlib.import_module\n_load('activity_tracker_portal._interpret_projection_json')",
+    "from . import summary_contract as s\ndef f():\n    def g():\n        return s._encode\n    return g",
+    "from . import summary_contract as s\nclass C:\n    x = s._encode",
+    "from . import summary_contract as s\n[s._encode for _ in ()]",
+    "import activity_tracker_portal\nactivity_tracker_portal.summary_contract._encode",
+    "def f():\n    from . import derive_weight_series as d\n    return d._require",
+    "from . import summary_contract\nalias = summary_contract\nsecond = alias\nsecond._encode",
+    "import activity_tracker_portal as root\nroot.summary_contract._digest",
 )
+# Equivalent sources it must allow, including each earlier false rejection.
 PUBLIC_CONTROLS = (
     "from activity_tracker_portal.summary_contract import HealthSummary as _HealthSummary\n_HealthSummary",
     "from .summary_contract import HealthSummary as _HealthSummary\n_HealthSummary",
     "from . import summary_contract\nsummary_contract.__name__\nsummary_contract.HealthSummary",
     "import hashlib\nhashlib._hashlib\ndef _own():\n    return _own\nclass _Refusal(Exception):\n    pass",
     "import activity_tracker_portal.compose_weight_range as me\nme._Refusal",
+    # Weight: an except target in another function shadows a module alias.
+    "from . import summary_contract as state\nclass _Refusal(Exception):\n    _index = 0\n"
+    "def f():\n    try:\n        pass\n    except _Refusal as state:\n        return state._index\n"
+    "def g():\n    return state.HealthSummary",
+    # Steps: a local assignment shadows a module alias.
+    "from . import range_summary_contract as failure\nclass _Own:\n    _name = 1\n"
+    "def g():\n    failure = _Own()\n    return failure._name",
+    # Heart Rate: a local name in two functions, and the unit's own private import inside a function.
+    "def a():\n    from . import summary_contract as reader\n    return reader.HealthSummary\n"
+    "def b(reader):\n    return reader._dates\n"
+    "def c():\n    from .compose_weight_range import _helper\n    return _helper()",
+    # Sleep: a parameter named like another function's module alias calls the unit's own method.
+    "def v():\n    from . import summary_contract as reader\n    return reader.HealthSummary\n"
+    "def w(reader, text):\n    return reader._read(text)",
+    # Other shadowing bindings.
+    "from . import summary_contract as s\ndef f():\n    for s in ():\n        pass\n    return s._x",
+    "from . import summary_contract as s\ndef f():\n    with open('x') as s:\n        return s._x",
+    "from . import summary_contract as s\ndef f():\n    if (s := object()):\n        return s._x",
+    "from . import summary_contract as s\n[s._x for s in ()]",
+    "from . import summary_contract as s\nlambda s: s._x",
+    "from . import summary_contract as s\ndef f():\n    def s():\n        pass\n    return s._x",
+    "from . import summary_contract as s\ndef f():\n    import json as s\n    return s._x",
+    "from . import summary_contract as s\ndef f(value):\n    match value:\n        case s:\n            return s._x",
+    "from importlib import import_module as _load\n_load('activity_tracker_portal.summary_contract').HealthSummary",
+    # Ambiguous: conditionally a module or something else. Deferred to review, not refused.
+    "from . import summary_contract\ndef f(flag):\n    m = summary_contract if flag else None\n    return m._x",
+    "from . import summary_contract\ndef f(flag):\n    if flag:\n        m = summary_contract\n    else:\n        m = object()\n    return m._x",
 )
 
 
@@ -910,14 +1188,67 @@ def own_private_classes() -> list[type]:
     return [cls for cls in own_exception_classes() if cls is not WeightRangeFailure]
 
 
+class ForgeUnsupported(Exception):
+    """This module's private exception class cannot be built without running its own code."""
+
+
+def allocate(cls: type) -> BaseException:
+    """An instance of `cls` from the first C-level `__new__` in its MRO, so a Python-level allocator defined by the
+    unit (or by this suite) is never run. Works for ValueError-, OSError-, and BaseException-based layouts."""
+    for klass in cls.__mro__:
+        new = klass.__dict__.get("__new__")
+        if new is None or isinstance(new, (staticmethod, classmethod, types.FunctionType)):
+            continue
+        return new(cls)
+    raise ForgeUnsupported(cls.__name__)
+
+
 def forge(cls: type, name) -> BaseException:
-    """An instance of `cls` carrying `name`. This module's private classes are built without calling their
-    constructor, whatever its signature; every other class through its published one."""
+    """An instance of exactly `cls` carrying `name`. This module's private classes, and subclasses of them, are built
+    without calling their constructor or allocator, whatever their signatures; every other class through its
+    published constructor."""
     if any(issubclass(cls, private) for private in own_private_classes()):
-        value = cls.__new__(cls)
-        value.args = (name,)
-        return value
-    return cls(name)
+        try:
+            value = allocate(cls)
+            BaseException.args.__set__(value, (name,))
+        except Exception as error:
+            raise ForgeUnsupported(f"{cls.__name__}: {type(error).__name__}") from None
+    else:
+        value = cls(name)
+    if type(value) is not cls:
+        raise ForgeUnsupported(f"{cls.__name__} built a {type(value).__name__}")
+    return value
+
+
+class RecordingPayload:
+    """A payload placed in an exact dependency refusal. Any use of it while the operation runs is recorded and
+    raises: `__str__`, `__repr__`, `__eq__`, `__hash__`, and any attribute read."""
+
+    def _use(self, hook: str) -> None:
+        if ARMED[0]:
+            INSPECTIONS.append(f"payload.{hook}")
+            raise ValueError(MARKER_TEXT)
+
+    def __str__(self):
+        self._use("__str__")
+        return MARKER_TEXT
+
+    def __repr__(self):
+        self._use("__repr__")
+        return MARKER_TEXT
+
+    def __eq__(self, other):
+        self._use("__eq__")
+        return self is other
+
+    def __hash__(self):
+        self._use("__hash__")
+        return id(self)
+
+    def __getattribute__(self, name):
+        if name != "_use":
+            object.__getattribute__(self, "_use")("__getattribute__")
+        return object.__getattribute__(self, name)
 
 
 def inspectable(base: type, hook: str) -> BaseException:
@@ -970,18 +1301,33 @@ class CallerBase(BaseException):
 
 
 class RaisingIterable:
-    """A caller iterable that raises at `iter` or at `next`."""
+    """A caller iterable that raises at `iter` or at `next`.
+
+    `prepare` builds and checks the exception before the operation runs, so an error while building it can never
+    stand in for the refusal under test; `raised` records each object actually raised.
+    """
 
     def __init__(self, factory, stage: str) -> None:
-        self.factory, self.stage = factory, stage
+        self.factory, self.stage, self.prepared, self.raised = factory, stage, None, []
+
+    def prepare(self) -> None:
+        self.raised = []
+        self.prepared = self.factory()
+        if not isinstance(self.prepared, BaseException):
+            raise TypeError(type(self.prepared).__name__)
+
+    def _raise(self):
+        value = self.prepared if self.prepared is not None else self.factory()
+        self.raised.append(value)
+        raise value
 
     def __iter__(self):
         if self.stage == "iter":
-            raise self.factory()
+            self._raise()
         return self
 
     def __next__(self):
-        raise self.factory()
+        self._raise()
 
 
 # ---- Hostile subclasses (R4) ----
@@ -1356,10 +1702,17 @@ class Checks(unittest.TestCase):
 
     def captured(self, period, days, replacements=(), armed: bool = False) -> BaseException:
         # assertRaises clears the traceback, so the failure is caught by hand while its traceback is attached.
+        # Every injected exception is built and checked before the operation runs. A private class this suite
+        # cannot build without running the unit's own code skips the sub-case, visibly.
+        try:
+            for _, _, stand_in in replacements:
+                stand_in.prepare()
+            if isinstance(days, RaisingIterable):
+                days.prepare()
+        except ForgeUnsupported as reason:
+            self.skipTest(f"cannot build this module's private exception without its own code: {reason}")
         with contextlib.ExitStack() as stack:
             for module, name, stand_in in replacements:
-                stand_in.calls.clear()
-                stand_in.raised.clear()
                 stack.enter_context(replaced(module, name, stand_in))
             try:
                 # Hostile hooks record calls only while the operation runs, never while this suite inspects.
@@ -1370,6 +1723,14 @@ class Checks(unittest.TestCase):
                     ARMED[0] = False
             except Exception as failure:
                 self.assertIs(type(failure), WeightRangeFailure, repr(failure))
+                # The refusal under test is the one injected: the very object built, raised once.
+                for _, _, stand_in in replacements:
+                    if stand_in.prepared is not None:
+                        self.assertEqual(len(stand_in.raised), 1)
+                        self.assertIs(stand_in.raised[0], stand_in.prepared)
+                if isinstance(days, RaisingIterable):
+                    self.assertEqual(len(days.raised), 1)
+                    self.assertIs(days.raised[0], days.prepared)
                 return failure
         self.fail("compose_weight_range did not raise WeightRangeFailure")
 
@@ -1400,7 +1761,8 @@ class Checks(unittest.TestCase):
 
     def refused(self, expected: str, period, days, replacements=(), extra=(), armed: bool = False) -> BaseException:
         failure = self.captured(period, days, replacements, armed)
-        extra = [*extra, *(item for _, _, spy in replacements for item in spy.raised)]
+        extra = [*extra, *(item for _, _, spy in replacements for item in spy.raised),
+                 *(days.raised if isinstance(days, RaisingIterable) else ())]
         self.check_failure(failure, expected, [period, days], extra)
         return failure
 
@@ -1636,6 +1998,24 @@ class Environ(collections.abc.MutableMapping):
         self.note("*"); return len(self.inner)
     def __contains__(self, key):
         self.note(key); return key in self.inner
+    # Whole-mapping reads are recorded too, so a copy, a view, a comparison, dict(...), or {**m} cannot escape.
+    def get(self, key, default=None):
+        self.note(key); return self.inner.get(key, default)
+    def copy(self):
+        self.note("*"); return self.inner.copy()
+    def keys(self):
+        self.note("*"); return self.inner.keys()
+    def values(self):
+        self.note("*"); return self.inner.values()
+    def items(self):
+        self.note("*"); return self.inner.items()
+    def __eq__(self, other):
+        self.note("*"); return self.inner == other
+    def __ne__(self, other):
+        self.note("*"); return self.inner != other
+    def __repr__(self):
+        self.note("*"); return repr(self.inner)
+    __hash__ = None
 records = []
 class Handler(logging.Handler):
     def emit(self, record):
@@ -1745,7 +2125,7 @@ class R3Constants(unittest.TestCase):
         self.assertIs(SUPPORTED_DERIVATION_VERSIONS[0], derive_weight_series.DERIVATION_VERSION)
         # The Interface: it imports these three published modules from the package, and nothing else from it. A
         # relative or an absolute spelling of the same import names the same module.
-        modules, findings = static_access(MODULE_SOURCE)
+        modules, findings, _ = static_access(MODULE_SOURCE)
         self.assertEqual(modules, set(DEPENDENCY_MODULES))
         # It uses no private name of any package module, by any static spelling.
         self.assertEqual(findings, [])
@@ -2722,6 +3102,11 @@ class R13Representations(Checks):
                 for text in (repr(value), str(value), f"{value}", repr([value]), repr((value,))):
                     self.assertTrue(text.lstrip("[(").startswith(type(value).__name__), text)
                     self.assertIn(COMPOSITION, text)
+                    # The measure and the record type are each shown, as distinct values: neither the version nor
+                    # the measure may stand in for the record type.
+                    rest = text.replace(COMPOSITION, "")
+                    self.assertIn(MEASURE, rest, text)
+                    self.assertRegex(rest.replace(MEASURE, ""), rf"(?<![\w-]){re.escape(RECORD_TYPE)}(?![\w-])", text)
                     self.assert_marker_free(text)
                     for word in words:
                         self.assertNotIn(word, text)
@@ -2740,9 +3125,17 @@ class R14HealthDataFreeFailures(Checks):
         result = self.composed(MARKER_PERIOD, fixtures, list(MARKER_PUBLICATIONS))
         self.assertIsNone(result.days[1].point)
         self.assertEqual(result.latest, result.days[2])
+        seen: dict[str, list] = {}
         for name, expected, period, days, replacements in failure_cases():
             with self.subTest(name):
-                self.refused(expected, period, days, replacements)
+                first = self.refused(expected, period, days, replacements)
+                second = self.refused(expected, period, days, replacements)
+                # Each call raises its own new failure, never one kept from an earlier call.
+                self.assertIsNot(first, second)
+                seen.setdefault(expected, []).extend((first, second))
+        self.assertEqual(set(seen), set(FAILURES))
+        for name, failures in seen.items():
+            self.assertEqual(len({id(failure) for failure in failures}), len(failures), name)
 
     def test_caller_raised_failures_are_input_invalid(self) -> None:
         for failure_type in forged_classes() + [SummaryContractFailure, ValueError, TypeError]:
@@ -2784,11 +3177,20 @@ class R14HealthDataFreeFailures(Checks):
                             self.refused(INVALID, MARKER_PERIOD, days)
                 # The same forgery from inside the caller's iterable, after some valid days.
 
-                def forged_after_days(failure_type=failure_type):
-                    yield from marker_days()[:2]
-                    raise forge(failure_type, UNSUPPORTED)
                 with self.subTest(type=failure_type.__name__, after_days=True):
-                    self.refused(INVALID, MARKER_PERIOD, forged_after_days())
+                    try:
+                        forged = forge(failure_type, UNSUPPORTED)
+                    except ForgeUnsupported as reason:
+                        self.skipTest(f"cannot build this module's private exception without its own code: {reason}")
+                    raised = []
+
+                    def forged_after_days():
+                        yield from marker_days()[:2]
+                        raised.append(forged)
+                        raise forged
+                    self.refused(INVALID, MARKER_PERIOD, forged_after_days(), extra=[forged])
+                    self.assertEqual(len(raised), 1)
+                    self.assertIs(raised[0], forged)
 
     def test_poisoned_exception_subclasses_are_never_inspected(self) -> None:
         # A caller's or a dependency's exception is classified by its exact type alone. Each hook records any use
@@ -2830,7 +3232,11 @@ class R14HealthDataFreeFailures(Checks):
         # An unexpected exception in the unit's own phase-2 code. R7 names hashlib.sha256; while it raises, a unit
         # that calls it must refuse with weight-range-invariant-violated and leak nothing. A unit that bound the
         # function before the call never sees the stand-in, and must compose as usual.
+        # While the process-wide hashlib.sha256 raises, both dependency calls answer with genuine results computed
+        # beforehand, so the injected fault can arise only in the unit's own code.
         fixtures = marker_fixtures()
+        expected = expected_range(MARKER_PERIOD, fixtures, list(MARKER_PUBLICATIONS))
+        bodies = {id(f.summary): decode_weight_series_body(f.summary) for f in fixtures}
         for name, factory in [("ValueError", lambda: ValueError(MARKER_TEXT, MARKER_GRAMS))] + factories[:3]:
             with self.subTest(name, phase=2, own_code="hashlib.sha256"):
                 raised = []
@@ -2839,7 +3245,12 @@ class R14HealthDataFreeFailures(Checks):
                     exception = factory()
                     raised.append(exception)
                     raise exception
-                with replaced(hashlib, "sha256", failing_digest):
+                range_stand_in = range_spy(lambda spy, args, kwargs: expected.range_summary)
+                decoder_stand_in = decoder_spy(lambda spy, args, kwargs: bodies[id(spy.bound[-1]["summary"])])
+                with contextlib.ExitStack() as stack:
+                    stack.enter_context(replaced(*range_stand_in))
+                    stack.enter_context(replaced(*decoder_stand_in))
+                    stack.enter_context(replaced(hashlib, "sha256", failing_digest))
                     try:
                         result = compose(MARKER_PERIOD, good)
                     except Exception as failure:
@@ -2848,9 +3259,10 @@ class R14HealthDataFreeFailures(Checks):
                         outcome = result
                 if isinstance(outcome, BaseException):
                     self.check_failure(outcome, INVARIANT, [MARKER_PERIOD, good], raised)
+                    self.assertTrue(raised, "the unit refused although its digest never raised")
                 else:
                     self.assertEqual(raised, [])
-                    self.assertEqual(outcome, expected_range(MARKER_PERIOD, fixtures, list(MARKER_PUBLICATIONS)))
+                    self.assertEqual(outcome, expected)
 
     def test_process_control_propagates(self) -> None:
         good = marker_days()
@@ -2907,6 +3319,15 @@ class R14HealthDataFreeFailures(Checks):
                            ("real decoder refusal", good[:2] + [RangeDay(broken, ())])):
             with self.subTest(name):
                 self.refused(INVALID, MARKER_PERIOD, days)
+
+        # An exact dependency refusal is classified by its type alone: a payload that records any use stays unused.
+        for spy, cls in ((range_spy, RangeSummaryFailure), (decoder_spy, WeightSeriesFailure)):
+            for at in ((1,) if cls is RangeSummaryFailure else (1, 2, 3)):
+                with self.subTest(payload=cls.__name__, at=at):
+                    INSPECTIONS.clear()
+                    self.refused(INVALID, MARKER_PERIOD, good, [spy(raising(lambda cls=cls: cls(RecordingPayload()),
+                                                                            at=at))], armed=True)
+                    self.assertEqual(INSPECTIONS, [])
 
     def test_unexpected_dependency_results_are_invariant_violated(self) -> None:
         good = marker_days()
