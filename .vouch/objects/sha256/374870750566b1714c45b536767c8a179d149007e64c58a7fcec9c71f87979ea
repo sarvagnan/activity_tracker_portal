@@ -1,0 +1,1 @@
+{"actor":"sarvagnan","event":"UnitSpecified","event_format":2,"pack_digest":"","payload":{"depends_on":["range-summary-contract","derive-heart-rate-summary","summary-contract"],"name":"compose-heart-rate-range","version":"1"},"prev":"cce6427d7053b573705a394b35d741c396ed59eaf4f55581f311cbf383e54a0b","recorded_at":"2026-12-01T04:56:26+00:00","revision":769,"run_id":""}

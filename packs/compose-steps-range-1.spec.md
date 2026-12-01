@@ -1,0 +1,332 @@
+# Draft acceptance pack — `compose-steps-range@1`
+
+**Status:** Draft for the Operator's Gate A review. Freeze and later lifecycle state are recorded by Vouch (`python3 vouch.lock status --root .vouch`), not in this file.
+
+**Acceptance owner:** Operator, who approves the draft semantics. **Pack drafter:** Claude. **Implementer after freeze:** GPT 6.1 Sol through a T3 delegated task. **Approver for freeze, implementation review, merge, and publication:** GPT 6 Astra through a T3 delegated task, as a separate agent from the drafter and implementer.
+
+This unit carries the `compose-steps-range` Governed Scope contract, version 1, in `governance/scopes/compose-steps-range.1.json`. It is a leaf. It depends on the published `range-summary-contract@1` and `derive-daily-steps@1`, and, as Decision 11 recommends, directly on `summary-contract@1`. `portal-state-presentation` depends on it.
+
+## What this unit does
+
+`derive-daily-steps@1` writes one daily Steps summary per local date. When the day has a value, its body is `{"steps":n}`: the exact sum of the step counts it could place safely. `range-summary-contract@1` checks the daily summaries given for a period and counts their dates, states, conditions, and coverage, but never reads a body (its Decision 1). It leaves the Steps sum to this unit.
+
+This unit is that sum. Given a period and the daily Steps summaries the caller read for it, it:
+1. checks that every input has exactly the expected type, before it compares, hashes, or orders anything (R4);
+2. calls `range_summary_contract.summarize_range` with them, which checks the period, the order, the measure, and the publication conditions, and returns the `RangeSummary` (R5);
+3. refuses any summary built by a derivation version it cannot read (R6);
+4. reads the body of each date that has a value, strictly (R7);
+5. adds those daily totals exactly (R8), and returns them with the `RangeSummary` unchanged (R10–R12).
+
+ADR 0041 sets the rule: "ranges sum only explicitly safe known-Steps contributions and expose coverage counts without averaging or projection". A date without a value adds nothing, and is never read as zero (ADR 0030).
+
+## What it does not do
+
+- It builds no period and reads no clock. The caller builds the period with a `range-summary-contract@1` builder.
+- It does not re-check what `range-summary-contract@1` checks, or count anything that unit counts. It does not decide which dates have a value.
+- It does not derive, re-derive, or correct a day. A partial day's body already holds only the steps `derive-daily-steps@1` could place safely.
+- It computes no average, rate, trend, projection, or estimate for uncovered dates (ADR 0041).
+- It reads no store, decides no publication condition, and stores nothing. A range result is computed when asked for and then discarded (ADR 0023).
+- It does not decide how a total, a gap, or a condition is shown. The presentation units do.
+
+## Interface
+
+The module `activity_tracker_portal.compose_steps_range` provides two frozen dataclasses, one function, one exception, and constants. It reads no clock, store, file, or network. It imports `range_summary_contract`, `derive_daily_steps`, and `summary_contract`, and opens no store.
+
+**Constants.**
+- `COMPOSITION_VERSION = "compose-steps-range@1"`.
+- `MEASURE = "daily-steps"` and `RECORD_TYPE = "steps"`: `derive_daily_steps.MEASURE` and `derive_daily_steps.RECORD_TYPE`, the very same objects.
+- `SUPPORTED_DERIVATION_VERSIONS = ("derive-daily-steps@1",)`: its one item is `derive_daily_steps.DERIVATION_VERSION`.
+- `DAILY_STEPS_MAX = 9007199254740991`: 2^53 − 1, the largest daily total `derive-daily-steps@1` writes (its R13).
+- `FAILURES = ("steps-range-input-invalid", "steps-range-derivation-unsupported", "steps-range-invariant-violated")`.
+
+**Values.**
+- `DailySteps(local_date, steps)`: one date with a value, a `date`, and its body total, an `int`.
+- `StepsRange`, with exactly these fields:
+  - `composition_version`: `COMPOSITION_VERSION`;
+  - `range_summary`: the `range_summary_contract.RangeSummary` that `summarize_range` returned, the very same object;
+  - `total_steps`: an `int`, the sum of the daily totals of every date in `range_summary.valued_dates`, or `None` when that tuple is empty;
+  - `daily_steps`: a tuple of `DailySteps`, one for each date in `range_summary.valued_dates`, in the same order.
+
+Neither value's `repr` shows a date or a step total (Decision 12). `StepsRange`'s shows only the composition version, the measure, the record type, and three counts: the dates in the period, the dates with a value, and the absent dates. `DailySteps`'s shows neither field.
+
+**Operations.**
+- `compose_steps_range(*, period, days) -> StepsRange`. `period` is a `range_summary_contract.RangePeriod`. `days` is any iterable of `range_summary_contract.RangeDay` other than a string, bytes, or mapping. Each day carries its publication conditions, as `range-summary-contract@1` defines.
+- `StepsRangeFailure(failure)`: its `args` are exactly `(failure,)`, and it keeps its name in a `failure` attribute.
+
+**How it uses `range-summary-contract@1`.** One call, through the module: `range_summary_contract.summarize_range(measure=MEASURE, record_type=RECORD_TYPE, period=period, days=checked_days)`, where `checked_days` is the tuple of days R4 built. It never builds or changes a `RangeSummary` itself.
+
+**How it reads `derive-daily-steps@1`'s body.** Body version 1 is the RFC 8785 canonical bytes of `{"steps":n}` (`derive-daily-steps@1` Interface). For a canonical object with one key holding an integer from 1 to 2^53 − 1, those bytes are exactly `{"steps":` then `n` in decimal digits with no sign or leading zero, then `}`. `derive_daily_steps` publishes no decoder, so this unit checks that exact form (Decision 1).
+
+## Requirements
+
+### R1 — Governed Scope contract
+
+The contract has the shared shape, kind `leaf`, and version 1. It depends on `range-summary-contract`, `derive-daily-steps`, and `summary-contract`, each at version 1, and nothing else (Decision 11). Its named failures, in the order the four compose units share, are `steps-range-input-invalid`, an invariant refusal for a fault in the caller's input; `steps-range-derivation-unsupported`, a refusal; and `steps-range-invariant-violated`, an invariant refusal for a defect in this unit or a dependency (Decision 10). Its inputs are `range_period`, `daily_steps_summaries`, and `publication_conditions`. It has no observable effects, and its effects declaration is empty. It does not contradict the scope-map row.
+
+Proposed tests: `test_contract_shape_and_dependencies`, `test_effects_declaration_is_empty`, `test_scope_map_row_does_not_contradict_contract`.
+
+### R2 — Pure and deterministic
+
+- `compose_steps_range` reads only its arguments. It reads no clock, store, file, network, environment, or host timezone database, writes nothing, and logs nothing.
+- The same arguments give equal results, whatever the process, `TZ`, locale, or hash seed.
+- It does not change its input. `StepsRange` and `DailySteps` are frozen.
+
+Proposed tests: `test_same_input_gives_equal_results`, `test_result_ignores_host_timezone_locale_and_hash_seed`, `test_compose_reads_no_clock_or_io`, `test_input_is_not_mutated`, `test_values_are_frozen`.
+
+### R3 — Constants
+
+- The constants hold exactly the values in the Interface, in that order.
+- `MEASURE` and `RECORD_TYPE` are the objects `derive_daily_steps` publishes, and the pair is listed in `summary_contract.MEASURES`. `SUPPORTED_DERIVATION_VERSIONS` holds `derive_daily_steps.DERIVATION_VERSION`. `DAILY_STEPS_MAX` equals 2^53 − 1.
+- This unit adds no state, condition, or period name.
+
+Proposed tests: `test_constants_are_exact`, `test_shared_names_are_the_dependencies_objects`.
+
+### R4 — Inputs and their exact types
+
+Before it compares, hashes, or orders any caller value, the unit:
+- reads `days` once, into a tuple. `days` may be a list, tuple, set, frozenset, iterator, or generator. A `str`, `bytes`, mapping, `None`, number, or bare `RangeDay` is refused;
+- requires each day's `publication_conditions` to be exactly a `list`, `tuple`, `set`, or `frozenset`, as `range-summary-contract@1`'s checks accept, and copies it into a tuple. Any other collection, such as a generator or a subclass of one of those four, is refused;
+- checks every object reachable from `period` and the days through these fields, and requires each to be exactly the type named, never a subclass:
+  - `RangePeriod`: `kind` a `str`, `first_date` and `last_date` each a `date`;
+  - `RangeDay`: `summary` a `HealthSummary`, and each publication condition a `str`;
+  - `HealthSummary`: `header` a `SummaryHeader`, `header_bytes` and `evidence_bytes` `bytes`, `body_bytes` `bytes` or `None`, `summary_sha256` a `str`;
+  - `SummaryHeader`: `contract_version`, `derivation_version`, `measure`, `record_type`, `processor_version`, and `primary_state` each a `str`; `local_date` a `date`; `source_selection_policy` an `int` or `None`; `fallback_timezone_identities` and `evidence_conditions` tuples of `str`; `coverage` a `Coverage` of six `int`s; `watermark` a `DataWatermark`; `body_sha256` a `str` or `None`;
+  - `DataWatermark`: `positions` a tuple of `DeliveryPosition`, `evidence_set_sha256` a `str`;
+  - `DeliveryPosition`: `installation_id` a `str`, `sequence` an `int`, and `receipt_time` and `processed_at` each a `datetime` whose `tzinfo` is exactly a `datetime.timezone`.
+
+A `bool` is not an `int`, and a `datetime` is not a `date`. So a `period` that is not exactly a `RangePeriod` is refused here. Any failure here, of whatever kind, is `steps-range-input-invalid` (R13). After these checks, `summarize_range` receives a tuple of new `RangeDay`s holding the same summaries and the tuples of conditions.
+
+Proposed tests: `test_days_may_be_any_iterable_read_once`, `test_bare_values_and_mappings_are_refused`, `test_inputs_must_have_exact_types`.
+
+### R5 — Range checks come from `range-summary-contract@1`
+
+- The unit calls `range_summary_contract.summarize_range` once, through the module, as the Interface says. The period, the order of the days, their measure, record type, and summary-contract version, their dates, and their publication conditions are checked there, by `range-summary-contract@1` R8 and R9, and nowhere else.
+- An exception it raises whose type is exactly `RangeSummaryFailure` becomes `steps-range-input-invalid`, whatever its name, without being inspected (R13). That includes `range-input-invalid` and `range-period-invalid`. For the period: a period reaches this unit only after a builder accepted it, so a period refused here is a caller defect (Decision 10). No `RangeSummaryFailure` reaches the caller.
+- So a period whose dates disagree with its kind is `steps-range-input-invalid`, as are a day of another measure, such as a Heart Rate summary, and days out of order, repeated, or outside the period.
+
+Proposed tests: `test_range_summary_is_summarize_ranges`, `test_invalid_period_is_input_invalid`, `test_range_input_faults_are_input_invalid`, `test_range_summary_failures_are_translated`.
+
+### R6 — Supported derivation version
+
+- Every given day's header must carry a `derivation_version` in `SUPPORTED_DERIVATION_VERSIONS`, whatever its primary state. Any other is `steps-range-derivation-unsupported`, and no body is read (Decision 2).
+- This check runs only on days that `summarize_range` accepted. A day that is also out of order, or of another measure, is `steps-range-input-invalid`.
+
+Proposed tests: `test_only_derive_daily_steps_1_is_read`, `test_unsupported_derivation_is_refused_on_any_day`, `test_range_faults_precede_unsupported_derivation`.
+
+### R7 — Reading a day's body
+
+For each date in the `RangeSummary`'s `valued_dates`, the unit reads that day's `body_bytes`:
+- it is `bytes`, and its SHA-256, in lower-case hex, equals the header's `body_sha256`;
+- it is exactly `{"steps":` + digits + `}`, with no space, sign, leading zero, fraction, or exponent, and no other key (Decision 1);
+- the digits denote an integer from 1 to `DAILY_STEPS_MAX` (Decision 5).
+
+A day whose state has no value must have `body_bytes` and `body_sha256` both `None`. Any mismatch is `steps-range-input-invalid`, and the whole range is refused (Decision 3). The unit raises its own private refusal for each of these checks, since an unexpected exception after R4 is `steps-range-invariant-violated` (R13).
+
+Proposed tests: `test_bodies_from_the_real_derivation_are_read`, `test_body_must_match_its_header_digest`, `test_body_must_be_the_exact_steps_object`, `test_body_total_bounds_are_exact`, `test_day_without_value_must_have_no_body`.
+
+### R8 — The range total
+
+- `total_steps` is the exact integer sum of the body totals of every date in `valued_dates`: the `measured` and `partial` dates (`range-summary-contract@1` Decision 2).
+- A `partial` date adds its whole body. That body already holds only the steps `derive-daily-steps@1` could place safely; the unresolved records are in no body (Decision 4).
+- A date with a publication condition adds its body like any other. The condition is counted in the `RangeSummary`, and the range is not `complete` (Decision 4).
+- A date whose state has no value, and an absent date, add nothing.
+- The sum is a Python `int`, with no cap, rounding, or conversion to a float (Decision 6). A 366-date range of daily totals of 2^53 − 1 gives exactly 366 × (2^53 − 1).
+- There is no mean, rate, or estimate for uncovered dates (ADR 0041).
+
+Proposed tests: `test_total_is_the_exact_sum_of_valued_dates`, `test_partial_dates_add_their_whole_body`, `test_dates_with_publication_conditions_add`, `test_dates_without_value_add_nothing`, `test_largest_range_total_is_exact`.
+
+### R9 — No value is not zero
+
+- When `valued_dates` is empty, `total_steps` is `None` and `daily_steps` is empty, whatever the states of the given days (Decision 5).
+- A body of `{"steps":0}` is `steps-range-input-invalid`. `derive-daily-steps@1` never writes it: a day with a value always has at least 1 step (its R12).
+- So `total_steps` is never 0.
+
+Proposed tests: `test_range_without_value_has_no_total`, `test_zero_steps_body_is_refused`.
+
+### R10 — Per-date totals
+
+`daily_steps` has one `DailySteps` for each date in `valued_dates`, in the same order. Its `local_date` is that date, and its `steps` the date's body total (Decision 7). The totals add up to `total_steps`. So a view never reads a Steps body itself.
+
+Proposed tests: `test_daily_steps_follow_valued_dates`.
+
+### R11 — Counts and completeness
+
+- `range_summary` is the object `summarize_range` returned, unchanged. The absent dates, the counts of dates by primary state, evidence condition, and publication condition, the summed coverage, the versions, and `complete` are all read from it (Decision 8).
+- The unit adds no count, state, or flag. Having a total does not make a range complete, and `complete` is never true for a range with an absent, `partial`, or conditioned date.
+
+Proposed tests: `test_counts_and_complete_are_range_summarys`, `test_total_does_not_change_completeness`.
+
+### R12 — The result value
+
+- `StepsRange` and `DailySteps` have exactly the Interface's fields, in that order. `StepsRange` has no bytes, digest, primary state, or watermark of its own. This unit has no encoder or decoder.
+- No `repr` of either value, or of any part of either that this unit builds, shows a date or a step total (Decision 12). `StepsRange`'s shows only the composition version, the measure, the record type, and the counts of dates in the period, dates with a value, and absent dates. It does not include the `RangeSummary`'s own `repr`, which `range-summary-contract@1` owns and which shows dates. `DailySteps`'s shows neither field.
+
+Proposed tests: `test_steps_range_fields_are_exact`, `test_reprs_carry_no_dates_or_health_values`.
+
+### R13 — Failure boundary
+
+This follows the boundary the four derive units settled in implementation review, with the failure mapping aligned across the four compose units.
+- **Phase 1** is R4: reading the caller's iterables and checking exact types. Caller code can run only here, through iteration and through the class checks themselves. Any exception raised in this phase is `steps-range-input-invalid`, and it is never inspected: not its type name, `args`, attributes, or `str`.
+- **Phase 2** starts when R4 has passed. No caller code can run in it. The unit trusts a failure name only from an exception whose type is exactly this module's own private refusal, raised by this module's code: its body checks (R7) and its derivation check (R6) raise it.
+- An exception whose type is exactly `RangeSummaryFailure`, from `summarize_range`, is `steps-range-input-invalid`. Its name is never read (R5).
+- Anything else in phase 2 is `steps-range-invariant-violated` (Decision 10): another exception from `summarize_range`, including a subclass of `RangeSummaryFailure`; a result from it that is not exactly a `RangeSummary`; and any other exception, including direct subclasses of `BaseException`, `ExceptionGroup`, and `BaseExceptionGroup`.
+- In phase 1, those same exceptions, and exception groups, are `steps-range-input-invalid`, including a `BaseExceptionGroup` that holds a `KeyboardInterrupt`.
+- `KeyboardInterrupt`, `SystemExit`, and `GeneratorExit`, and their subclasses, propagate unchanged from either phase.
+- A `StepsRangeFailure` or private refusal raised by caller code, with any name, is `steps-range-input-invalid`. So is one whose class is a subclass with a poisoned `args`, `failure`, or `__str__`.
+
+Proposed tests: `test_caller_raised_failures_are_input_invalid_and_never_inspected`, `test_forged_and_poisoned_refusals_are_input_invalid`, `test_other_base_exceptions_and_groups_follow_their_phase`, `test_process_control_propagates`, `test_subclasses_are_refused_before_their_hooks_run`, `test_internal_refusals_keep_their_module_constants`, `test_upstream_misbehaviour_is_invariant_violated`.
+
+### R14 — Health-data-free failures
+
+- Every failure of this unit is a fresh `StepsRangeFailure`. Its `failure` is the very object in `FAILURES`, its `args` are exactly `(failure,)`, and `vars` of it is exactly `{"failure": failure}`.
+- Its `__cause__` and `__context__` are `None`, also when the caller makes the call while handling an exception, inside a generator's `throw`, or inside a context manager's `__exit__`.
+- The boundary frame that raises it holds no caller data in its locals: no argument, bound argument, day, summary, body, daily total, sum, or caught exception. No later frame in its traceback does either.
+
+Proposed tests: `test_failures_carry_only_their_name`, `test_failure_traceback_holds_no_input`, `test_caller_exceptions_are_never_chained`.
+
+## Decisions for the Operator
+
+Each item is the drafter's recommendation for the Operator to approve or change.
+
+1. **How this unit reads a day's Steps body.** `derive-daily-steps@1` writes the body but publishes no function to read it.
+   - **Recommended:** read it here, strictly. The body must be exactly `{"steps":n}`, with `n` written as plain decimal digits, and its SHA-256 must match the header. That is the only form `derive-daily-steps@1` writes, and the only canonical form `summary-contract@1` allows for it. Anything else is refused.
+   - Alternative: ask for a `derive-daily-steps@2` that adds a body reader, and wait for it. One reader beside the writer, but this unit waits for another version of a published unit.
+   - Alternative: parse the body as general JSON, then check the key and the number. Accepts the same bodies, with more code and more ways to differ from the writer.
+   - Consequence: if `derive-daily-steps` ever changes its body, it gets a new derivation version, and Decision 2 stops this unit from misreading it.
+
+2. **A day built by a derivation version this unit does not read.** Today only `derive-daily-steps@1` exists. A later `derive-daily-steps@2` might change what the body means.
+   - **Recommended:** refuse the whole range with `steps-range-derivation-unsupported` when any given day, with or without a value, has a derivation version other than `derive-daily-steps@1`. A new derivation version then needs a new version of this unit before its ranges can be shown, and the Portal can say so.
+   - Alternative: refuse only when a day with a value has an unknown version. Days without a value carry only header facts that `range-summary-contract@1` already counts. Slightly fewer refusals, but this unit would still be counting a day it does not understand as part of a Steps range.
+   - Alternative: skip such a day, as if it had no value, and count it separately. The range stays visible, but its total silently covers fewer days than `range-summary-contract@1` says have a value, and a new count would be needed.
+   - Alternative: read any version's body if it has a `steps` key. A changed meaning would pass unnoticed.
+
+3. **A day with a value whose body is malformed.** `summary-contract@1`'s `build_summary` and `decode_summary` both check the body, so only a defective caller or a hand-built summary can give one.
+   - **Recommended:** refuse the whole range with `steps-range-input-invalid`. It is a defect, not a health state, and a total that quietly leaves a day out would look trustworthy.
+   - Alternative: skip the day and count it as unusable. The range stays visible, but it needs a count that `range-summary-contract@1` does not have, for a case that only a defect produces.
+   - Alternative: a separate failure name, such as `steps-range-body-invalid`. Clearer in a log, but the caller's response is the same as for any other input defect.
+
+4. **Which days add to the total.** `range-summary-contract@1` says a date has a value when its summary is `measured` or `partial`, whatever its publication conditions (its Decision 2).
+   - **Recommended:** add every such date's whole body. A `partial` day's body holds only the steps `derive-daily-steps@1` could place safely; crossing, overlapping, and unselected intervals are in no body. These are ADR 0041's "explicitly safe known-Steps contributions". A day kept visible with a publication condition, such as `refresh-failed` or `conflicted`, is the prior trusted result ADR 0030 allows when qualified; its condition is counted, and the range is not `complete`.
+   - Alternative: `measured` days only. Each partial day's safe steps would be dropped, which ADR 0041 rules out ("discarding valid days").
+   - Alternative: leave out days with a publication condition. During an ordinary refresh, a range would lose days whose results are still the published ones, and the total would no longer match `valued_dates`.
+   - Alternative: two totals, one with and one without conditioned days. More to explain; the per-date totals (Decision 7) already let a view mark which days carry a condition.
+
+5. **No value is not zero.** A range can have no date with a value, for example when every day is `missing` or absent.
+   - **Recommended:** `total_steps` is `None` then, never 0. A body of `{"steps":0}` is refused, because `derive-daily-steps@1` never writes one: a day with no Steps records is `missing`, not a measured 0 (its R12). So a total of 0 can never appear, and nothing can mistake "no evidence" for "no steps".
+   - Alternative: return 0 with an empty list of valued dates. Every reader must remember to check the list first; ADR 0030 forbids presenting absence as a zero.
+   - Alternative: accept a `{"steps":0}` body as a contribution of 0. Harmless arithmetically, but it accepts a body the writer cannot produce, so a forged or corrupt summary would pass.
+   - Consequence: a measured day with a total of 0 cannot exist under `derive-daily-steps@1`, so no rule is needed for one. If a later derivation version writes one, it is a new version, and Decision 2 applies until this unit reads it.
+
+6. **How large the total can get.** A daily total is at most 2^53 − 1 and a range has at most 366 dates, so a range total can pass 2^53, beyond which a binary64 number is no longer exact.
+   - **Recommended:** a Python `int`, with no cap. It is exact at any size. The result is a value in memory, never stored or encoded (`range-summary-contract@1` Decision 12), so nothing here needs a JSON number. A real range is far below 2^53 anyway: 366 days of 100,000 steps is about 37 million.
+   - Alternative: refuse a total above 2^53 − 1 with a new failure, so any later JSON or JavaScript consumer gets an exact number. One more failure name for a case no real range reaches.
+   - Alternative: decimal text. Always exact, but every reader parses text for no benefit in memory.
+   - Consequence: if a later unit exports or sends the total as JSON, that unit must write it as an integer token or as text. That is a residual for it.
+
+7. **Per-date totals in the result.** Summary views "initially render daily points" (scope map, Operator surfaces).
+   - **Recommended:** return `daily_steps`, one `DailySteps(local_date, steps)` for each date with a value, beside `total_steps`. The Steps body is then read in one place only, and a view can draw daily points or mark conditioned days without decoding bodies itself. All four compose units return one entry per contributing day (aligned across the four units). Each entry is a small frozen value rather than a plain `(date, total)` pair so that its printed form can hide both (Decision 12).
+   - Alternative: the total only, as the scope-map row lists. A view drawing daily points must then read Steps bodies itself, a second reader of the derive unit's layout.
+   - Alternative: one entry for every date in the period, with `None` where there is no value. That repeats what `absent_dates` and the state counts already say.
+
+8. **The result's counts.** The scope-map row asks for "complete, partial, unresolved, missing, and other coverage and condition counts".
+   - **Recommended:** carry `range-summary-contract@1`'s `RangeSummary` unchanged, and add no count. Its `primary_state_counts` count `measured`, `partial`, `unresolved`, `missing`, and every other state by date; `absent_dates` lists dates with no summary; it counts evidence conditions, including `selection-unresolved` and `unallocatable-interval`, and publication conditions; its `coverage` sums record standings; and its `complete` flag is the only completeness claim. The number of dates that added to the total is the length of `valued_dates`. The row's word "complete" maps to the `measured` count and the `complete` flag, and the proposed row wording below says so.
+   - Alternative: copy the counts into this unit's own fields. Two copies of the same facts that could drift.
+   - Alternative: add Steps-specific counts, such as unresolved records by cause. The daily body does not hold causes (`derive-daily-steps@1` Decision 10), so this unit cannot compute them.
+   - Gaps, flagged rather than filled: coverage counts record-to-date attributions, so a crossing interval counts once per date it touches (`range-summary-contract@1` Decision 10; `derive-daily-steps@1` Decision 1). And the conditions alone do not say whether a day's unresolved records cross midnight or overlap; record detail does.
+
+9. **What the caller passes.**
+   - **Recommended:** a `RangePeriod` from a `range-summary-contract@1` builder and the days as `RangeDay`s, exactly what `summarize_range` takes. This unit passes them on, so the period, order, gap, and condition rules are written once. The caller is expected to be `portal-state-presentation`, through `operational-store@9`'s presentation reads.
+   - Alternative: the caller passes a `RangeSummary` it already computed, plus the days. Saves one call, but a caller could pair a summary with days it was not built from.
+   - Alternative: the caller passes today and a period request, and this unit builds the period. That repeats the builder choice the presentation units already make.
+
+10. **Failure names.**
+    - **Recommended:** three names, the same three in all four compose units (aligned across the four units). `steps-range-input-invalid`, an invariant refusal, for any fault in the caller's input: a type fault, anything `range-summary-contract@1` refuses, including a period, and a malformed body. `steps-range-derivation-unsupported`, a refusal, for Decision 2. `steps-range-invariant-violated`, an invariant refusal, for any other failure after the input checks, such as `range-summary-contract@1` breaking its own contract for input this unit has already checked. None carries a date, a total, or an identity. The `<prefix>-input-invalid` and `<prefix>-invariant-violated` pair matches the derive units.
+    - The draft's first recommendation, replaced in that alignment: a fourth name, `steps-range-period-invalid`, a refusal, for a period `range-summary-contract@1` refuses. A period reaches this unit only after a `range-summary-contract@1` builder accepted it, and the builder already gives the Portal `range-period-invalid` for the Operator's bad request. A period refused here can only come from a defective caller, so it is an input fault.
+    - Alternative: pass `range-summary-contract@1`'s failures through unchanged. Its failures carry only their names too, but the caller would handle two exception types from one call, as `derive-daily-steps@1` Decision 13 avoided.
+    - Alternative: drop `steps-range-invariant-violated` and call every unexpected failure input-invalid. A defect in this unit or its dependency would look like a caller fault.
+
+11. **A direct dependency on `summary-contract@1`.**
+    - **Recommended:** declare it. R4's exact-type checks need `summary_contract`'s classes: `HealthSummary`, `SummaryHeader`, `Coverage`, `DataWatermark`, and `DeliveryPosition`. `range_summary_contract` publishes none of them. Every derive unit that imports `summary_contract` declares it, and the scope-map row then lists it too (see "Proposed scope-map change").
+    - Alternative: reach those classes through `range_summary_contract`'s or `derive_daily_steps`'s internal names. No new dependency line, but this unit would rely on names neither unit publishes.
+    - Alternative: check only `RangeDay` and `RangePeriod` exactly, and leave the summary's insides to `summarize_range`. A caller's subclass inside a header could then run code, or raise a `BaseException`, after the boundary's first phase.
+
+12. **The result's printed form.** A logged or printed `StepsRange` would otherwise show step totals and dates, including the dates inside its `RangeSummary`.
+    - **Recommended:** no `repr` this unit builds shows a date or a step total (aligned across the four units). `StepsRange`'s shows only the composition version, the measure, the record type, and the counts of dates in the period, dates with a value, and absent dates. `DailySteps`'s shows neither field. This goes further than `summary-contract@1`, which hides only body bytes. The fields themselves are unchanged.
+    - The draft's first recommendation, widened in that alignment: hide only `total_steps` and `daily_steps`. The `RangeSummary`'s dates would still be printed.
+    - Alternative: the default `repr`. Easier to debug, but a log line could carry health values and dates.
+    - Consequence: the `RangeSummary` object itself, printed on its own, still shows its dates; its `repr` belongs to `range-summary-contract@1` (Residuals).
+
+## Proposed scope-map change
+
+The dependencies cell already lists `summary-contract`, added for all four compose rows before Gate A; it stays if the Operator approves Decision 11. For the drafter to apply after the Operator's approval, in the `compose-steps-range` row, the outputs cell reads: "Exact integer sum of the safe known Steps in the bodies of the measured and partial dates, with no total when no date has a value, and each such date's total, beside the unchanged range-summary-contract result: absent dates, counts of dates by every primary state, evidence condition, and publication condition, summed coverage, and its complete flag; no mean, projection, or rounding."
+
+The inputs cell is unchanged. The contract test requires the row's dependencies to equal the contract's.
+
+## Ground rules
+
+- **Data.** Python only, standard library plus the published `range_summary_contract`, `derive_daily_steps`, and `summary_contract`. All identities, dates, times, and step counts are synthetic. No store is opened.
+- **Summaries.** Ordinary days are built through the published `derive_daily_steps.derive_daily_steps` from synthetic Steps revisions, which `interpret_steps.PROCESSOR` builds. Edge bodies, such as daily totals of 2^53 − 1, another derivation version, and malformed bodies, are built through `summary_contract.build_summary`. Some days pass through `summary_contract.decode_summary`, as a store read would.
+- **Model.** The suite computes each expected `StepsRange` from the fixture's own facts, never from the unit's output, and compares it field by field, including value types.
+- **Markers.** Distinctive step totals, dates, and identities show that no failure or `repr` carries them.
+- **Unbound inputs, reviewed rather than frozen.** The binding is the contract, this spec, the suite, the runner, and the effects declaration. These stay outside it:
+  - `docs/governance/scope-map.md`, read by R1's scope-map test;
+  - the published code, contracts, and packs of `range-summary-contract@1`, `derive-daily-steps@1`, `summary-contract@1`, and `interpret-steps@1`, which their own bindings freeze;
+  - the execution environment: `uv`, `pyproject.toml`, `uv.lock`, and the managed Python;
+  - `tests/governance/test_compose_steps_range_contract.py`, which the governance suite runs and this runner does not.
+
+## Freeze prerequisites
+
+After Gate A, the executable pack adds:
+- the suite `tests/acceptance/test_compose_steps_range_1.py`: 47 tests, one per proposed name in R1–R14, grouped by requirement;
+- the runner `tests/acceptance/run_compose_steps_range_1.sh`, which runs only this suite;
+- no fixture files;
+- the Interface stub `src/activity_tracker_portal/compose_steps_range.py`:
+  - the real constants, with `MEASURE`, `RECORD_TYPE`, and the supported derivation version read from `derive_daily_steps`;
+  - the real frozen dataclasses `StepsRange` and `DailySteps`, with the Interface's fields in its order and the R12 representations;
+  - the real `StepsRangeFailure`;
+  - `compose_steps_range`, raising `NotImplementedError("compose-steps-range@1")`.
+
+**RED, against the stub.**
+- 8 tests pass, because they read only the contract, the effects declaration, the scope map, and the constants, or build `StepsRange` and `DailySteps` directly: the three R1 tests, the two R3 tests, `test_values_are_frozen`, `test_steps_range_fields_are_exact`, and `test_reprs_carry_no_dates_or_health_values`.
+- The other 39 fail. Every failure is the stub's `NotImplementedError`. That includes the refusal tests, which expect a `StepsRangeFailure`, and `test_process_control_propagates`, which expects a `KeyboardInterrupt` that the stub never reaches. The executable pack records the exact number of failing entries, counting subtests.
+- `tests/unit`, `tests/governance`, and the bound runners of `range-summary-contract@1`, `derive-daily-steps@1`, and `summary-contract@1` still pass.
+
+**Boundary tests the suite carries from the derive units.** These are requirements R13 and R14 pin, ported from `tests/unit/test_derive_failure_boundaries.py`:
+- `publication_conditions` given as a generator, a `str`, `None`, or a subclass of `list`, `tuple`, `set`, or `frozenset`, each refused without iterating it;
+- iterables for `days` that raise on `iter` or `next`, with a `dict`, a marker string, or a failure-name `str` subclass carrying a marker as payload, both normally and inside a caller's `except ValueError` block;
+- a raised `StepsRangeFailure` and the private refusal, each with every name in `FAILURES`;
+- subclasses of `StepsRangeFailure` and of the private refusal whose `args`, `failure`, or `__str__` raises;
+- a direct `BaseException` subclass, a `BaseExceptionGroup` and an `ExceptionGroup` with a marker, and a `BaseExceptionGroup` that holds a `KeyboardInterrupt`, each raised by caller code in phase 1 (`steps-range-input-invalid`) and by a `summarize_range` stand-in in phase 2 (`steps-range-invariant-violated`);
+- `KeyboardInterrupt`, `SystemExit`, and `GeneratorExit`, and a subclass of each, from `iter` and from `next`, normally and inside a handler;
+- subclasses of `str`, `int`, `bytes`, `date`, `datetime`, and `tuple` whose `__eq__`, `__hash__`, `__len__`, `__bool__`, or `__lt__` records its call and raises, placed in the period, a publication condition, and each header field; and subclasses of `RangePeriod`, `RangeDay`, `HealthSummary`, `SummaryHeader`, `Coverage`, `DataWatermark`, and `DeliveryPosition` whose `__getattribute__` records its call and raises. Each is `steps-range-input-invalid`, and no hook is called;
+- a `datetime` whose `tzinfo` is a caller's `tzinfo` subclass, refused without calling it;
+- calls made inside a generator's `throw` and a context manager's `__exit__`;
+- `summarize_range` replaced, through its module, by stand-ins that raise an exact `RangeSummaryFailure` with either of its names, another name, or a marker, from inside a handler for a marker exception (each `steps-range-input-invalid`, never inspected, R5), and by stand-ins that raise a subclass of it with a valid name or a `ValueError`, or return something that is not a `RangeSummary` (each `steps-range-invariant-violated`).
+
+Each failure is checked as `derive-daily-steps@1`'s suite does: the name is the module's constant, `args` and `vars` are exact, `__cause__` and `__context__` are `None`, and the boundary frame and every later frame hold no input. "Holds" means what the walker of `duplicate-observation-contract@1` can reach, which the suite reuses unchanged; `TracebackException(capture_locals=True)` output from those frames carries no marker.
+
+**The purity test** reuses `derive-daily-steps@1`'s: a subprocess with an audit hook, direct wrappers for `os.stat`, `os.lstat`, `os.fstat`, and `os.access`, file-system activity and environment reads allowed only while the import system loads a module, clock guards that record each read, `os.environ` and `os.environb` guarded, and any log record or stderr output flagged. It preloads the three dependencies, builds every summary before the guarded calls, and runs the scenario twice, including refusals for every failure name.
+
+The implementer reviews the pack read-only for tests a correct implementation could not pass, and those findings are resolved before freeze. The approver then confirms at Gate B that the pack carries this draft, that RED is genuine, that the effects declaration is empty as the contract says, and that the residuals below are complete.
+
+## Residuals
+
+Not mechanically provable here; the approver confirms these in implementation review:
+- no clock, I/O, environment, or logging. A C-level clock read such as `date.today()` cannot be intercepted;
+- no input held in a raising frame through an itertools iterator or another C-level object the suite's walker cannot open;
+- the module opens no store and reads only the body bytes and header fields R6 and R7 name;
+- summaries are trusted as `build_summary` or `decode_summary` returned them, as in `range-summary-contract@1` Decision 8. This unit checks the body against the header's digest, but a hand-built summary whose header and body agree with each other but not with its evidence is not caught.
+
+Flags for the Operator and other units:
+- **Scope-map dependencies.** The row lists `range-summary-contract` and `derive-daily-steps` only. Decision 11 adds `summary-contract`.
+- **Who calls this unit.** The scope map makes `portal-state-presentation` the dependent; `refresh-summary-state` does not depend on any compose unit, and ranges are composed at query time (ADR 0023). Daily summaries for a range reach the caller through `operational-store@9`'s presentation reads.
+- **Measured zero.** Steps has no measured zero (`derive-daily-steps@1` R12), so this unit refuses a zero body (R9). Presentation should not expect a zero total.
+- **Exporting a total.** A total above 2^53 − 1 cannot be written as an exact JSON number. Any later unit that exports or sends one must write it as an integer token or as text (Decision 6).
+- **Shared shape across the compose units.** The four compose units are drafted in parallel. The result shape (the `RangeSummary` unchanged plus the measure's aggregate), the two-phase boundary, the three failure names and their mapping, the version constant, the contract inputs, the printed forms, the per-day entries, and the direct `summary-contract` dependency were aligned across them before Gate A.
+- **`RangeSummary`'s own `repr`.** It shows the period's dates and the valued and absent dates. This unit's `repr` does not include it (R12), but a caller printing `range_summary` directly still sees them. Hiding them would need a `range-summary-contract` change.
+
+Left to other units:
+- periods, input checks, counts, coverage, and `complete`: `range-summary-contract@1`;
+- the daily Steps derivation and its body: `derive-daily-steps@1`;
+- reading daily summaries for a range and attaching publication conditions: `operational-store@9` and the units that use its presentation reads;
+- which zone makes a date "today", the default range, and how totals, gaps, states, and conditions are drawn: `render-portal-view` and `portal-state-presentation`.
