@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from typing import Literal
 
 from activity_tracker_portal.operational_store import (
@@ -59,7 +59,7 @@ def decide(record: SourceRecord) -> Decision:
         if evidence.kind == "projection":
             assert evidence.last_modified_time is not None
             assert evidence.projection_sha256 is not None
-            modified_at = evidence.last_modified_time.astimezone(UTC)
+            modified_at = evidence.last_modified_time.astimezone(timezone.utc)  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
             if newest_time is None or modified_at > newest_time:
                 newest_time = modified_at
                 projections.clear()

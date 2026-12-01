@@ -10,15 +10,16 @@ The implementation uses one sorted boundary sequence for interval unions,
 conflict checks, and exact per-session and daily duration partitions.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # noqa: I001  # Preserve the published module import order and import-time behavior.
 
-import hashlib
 from bisect import bisect_right
 from collections.abc import Iterable
 from dataclasses import dataclass, field, fields
-from datetime import UTC, date, datetime, timezone
+from datetime import date, datetime, timezone
 from functools import wraps
 from inspect import signature
+import hashlib
+
 from zoneinfo import ZoneInfo
 
 from . import summary_contract
@@ -165,7 +166,7 @@ def _prepare_positions(positions):
         times = []
         for value in (position.receipt_time, position.processed_at):
             _require(type(value) is datetime and value.utcoffset() is not None)
-            times.append(value.astimezone(UTC))
+            times.append(value.astimezone(timezone.utc))  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
         result.append(
             summary_contract.DeliveryPosition(position.installation_id, position.sequence, *times)
         )
@@ -355,7 +356,7 @@ def _policies(values):
         _require(first <= last)
         ordered.append((first, last, policy.policy_id, origins))
     ordered.sort(key=lambda row: row[0])
-    for previous, current in zip(ordered, ordered[1:], strict=False):
+    for previous, current in zip(ordered, ordered[1:]):  # noqa: B905  # Preserve the published zip call and its default truncation behavior.
         _require(previous[1] < current[0])
     return [row[0] for row in ordered], ordered
 

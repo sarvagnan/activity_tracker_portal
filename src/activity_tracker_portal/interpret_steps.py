@@ -16,15 +16,9 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import Any
 
-from .interpret_source_projection import (
-    BodySchema,
-    Endpoint,
-    NumericField,
-    Quarantine,
-    TemporalHeader,
-)
+from .interpret_source_projection import BodySchema, NumericField, Quarantine, TemporalHeader
 
 COUNT_MIN = 1
 COUNT_MAX = 1_000_000
@@ -48,7 +42,7 @@ class _StepsProcessor:
         self, record: Mapping[str, Any], temporal: TemporalHeader
     ) -> Mapping[str, Any] | Quarantine:
         # The parent supplies both interval endpoints after its common checks.
-        if temporal.start.instant.epoch_ns == cast(Endpoint, temporal.end).instant.epoch_ns:
+        if temporal.start.instant.epoch_ns == temporal.end.instant.epoch_ns:  # ty: ignore[missing-union-attribute]  # Interval processors receive the end endpoint established by the shared interpreter.
             return Quarantine("steps-interval-empty", "/record/end_time")
         count = record["count"]
         if not COUNT_MIN <= count <= COUNT_MAX:

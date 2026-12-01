@@ -75,12 +75,21 @@ def snapshot_repository(root: Path) -> RepositoryState:
 def report_path_is_safe(root: Path, path: Path) -> bool:
     """Return whether a report can be written without changing guarded repository state."""
     root = root.resolve()
+    # Check both the named destination and its target: resolving a tracked
+    # symlink first could otherwise lose the tracked repository path.
+    for candidate in (Path(os.path.abspath(path)), path.resolve()):
+        if not candidate.is_relative_to(root):
+            continue
+        relative = candidate.relative_to(root)
+        if not relative.parts or relative.parts[0] == ".git":
+            return False
+        tracked = _run_git(root, "ls-files", "-z", "--", str(relative)).stdout
+        if tracked:
+            return False
     path = path.resolve()
     if not path.is_relative_to(root):
         return True
     relative = path.relative_to(root)
-    if not relative.parts or relative.parts[0] == ".git":
-        return False
     result = subprocess.run(
         ["git", "-C", str(root), "check-ignore", "--no-index", "--quiet", "--", str(relative)],
         check=False,

@@ -42,6 +42,10 @@ class LintExclusionsTest(unittest.TestCase):
         self.assertNotIn("exclude", ruff.get("lint", {}))
         self.assertNotIn("exclude", ruff.get("format", {}))
         self.assertNotIn("include", ty["src"])
+        for key in ("include", "extend-include"):
+            self.assertNotIn(key, ruff, "Ruff must retain default Python discovery")
+            self.assertNotIn(key, ruff.get("lint", {}))
+            self.assertNotIn(key, ruff.get("format", {}))
 
     def test_pipelines_use_the_shared_exclusion_adapter(self) -> None:
         manifest = tomllib.loads((ROOT / ".codecheck.toml").read_text())

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -61,6 +62,32 @@ class CodecheckTests(unittest.TestCase):
 
         assert exit_code == 2
         assert not (root / "result.json").exists()
+
+    def test_cli_rejects_ignored_tracked_report_destinations(self) -> None:
+        root = make_git_repository(self.tmp_path / "repo")
+        config = _config(root)
+        (root / ".gitignore").write_text(".results/\nsource.txt\n", encoding="utf-8")
+
+        for report_option in ("--json-report", "--junit-report"):
+            with self.subTest(report_option=report_option):
+                self.assertEqual(
+                    main(["check", "--config", str(config), report_option, "source.txt"]), 2
+                )
+                self.assertEqual((root / "source.txt").read_text(), "original\n")
+
+    def test_cli_rejects_tracked_symlink_report_to_external_file(self) -> None:
+        root = make_git_repository(self.tmp_path / "repo")
+        config = _config(root)
+        external = self.tmp_path / "external.json"
+        external.write_text("original\n", encoding="utf-8")
+        (root / "report.json").symlink_to(external)
+        subprocess.run(["git", "-C", str(root), "add", "report.json"], check=True)
+        (root / ".gitignore").write_text(".results/\nreport.json\n", encoding="utf-8")
+
+        self.assertEqual(
+            main(["check", "--config", str(config), "--json-report", "report.json"]), 2
+        )
+        self.assertEqual(external.read_text(), "original\n")
 
     def test_cli_unknown_pipeline_is_configuration_error(self) -> None:
         tmp_path = self.tmp_path

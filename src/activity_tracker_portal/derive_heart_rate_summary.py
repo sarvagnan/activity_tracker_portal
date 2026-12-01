@@ -10,15 +10,14 @@ builds (packs/derive-heart-rate-summary-1.spec.md).
 
 """
 
-from __future__ import annotations
+from __future__ import annotations  # noqa: I001  # Preserve the published module import order and import-time behavior.
 
-import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field, fields
-from datetime import UTC, date, datetime, timezone
+from datetime import date, datetime, timezone
 from functools import wraps
 from inspect import signature
-from typing import cast
+import re
 from zoneinfo import ZoneInfo
 
 from . import duplicate_observation_contract, summary_contract
@@ -176,7 +175,7 @@ def _prepare_positions(positions):
         times = []
         for value in (position.receipt_time, position.processed_at):
             _require(type(value) is datetime and value.utcoffset() is not None)
-            times.append(value.astimezone(UTC))
+            times.append(value.astimezone(timezone.utc))  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
         result.append(
             summary_contract.DeliveryPosition(position.installation_id, position.sequence, *times)
         )
@@ -253,19 +252,10 @@ def _outcome(value: Outcome, processor_version: str | None) -> None:
     if processor_version is not None:
         _require(value.processor_version == processor_version)
     if value.kind == "revision":
-        _require(
-            type(cast(date, value.first_date)) is date and type(cast(date, value.last_date)) is date
-        )
-        _require(
-            cast(date, value.first_date) <= cast(date, value.last_date)
-            and type(value.body_bytes) is bytes
-        )
+        _require(type(value.first_date) is date and type(value.last_date) is date)
+        _require(value.first_date <= value.last_date and type(value.body_bytes) is bytes)  # ty: ignore[unsupported-operator]  # The preceding _require establishes exact date fields for a revision.
     else:
-        _require(
-            cast(date, value.first_date) is None
-            and cast(date, value.last_date) is None
-            and value.body_bytes is None
-        )
+        _require(value.first_date is None and value.last_date is None and value.body_bytes is None)
 
 
 def _records(
@@ -310,7 +300,7 @@ def _usable(record: RecordEvidence) -> bool:
 
 
 def _span(record: RecordEvidence) -> Outcome:
-    return cast(Outcome, record.outcome) if _usable(record) else record.last_revision
+    return record.outcome if _usable(record) else record.last_revision  # ty: ignore[invalid-explicit-return]  # Validated records provide a revision outcome or last revision for the span.
 
 
 def _policies(
@@ -333,7 +323,7 @@ def _policies(
         start, end = policy.first_date or date.min, policy.last_date or date.max
         _require(start <= end and start <= last and end >= first)
     result.sort(key=lambda policy: policy.first_date or date.min)
-    for previous, following in zip(result, result[1:], strict=False):
+    for previous, following in zip(result, result[1:]):  # noqa: B905  # Preserve the published zip call and its default truncation behavior.
         _require((previous.last_date or date.max) < (following.first_date or date.min))
     return result
 
@@ -351,7 +341,7 @@ def _policy_on(policies: list[SelectionPolicy], day: date) -> SelectionPolicy | 
 
 
 def _samples(outcome: Outcome) -> list[tuple[int, int, date | None]]:
-    body = summary_contract._load_object(cast(bytes, outcome.body_bytes))
+    body = summary_contract._load_object(outcome.body_bytes)  # ty: ignore[invalid-argument-type]  # Revision validation establishes bytes before decoding sample data.
     _require(set(body) == {"samples"} and type(body["samples"]) is list)
     result = []
     for sample in body["samples"]:
@@ -366,19 +356,18 @@ def _samples(outcome: Outcome) -> list[tuple[int, int, date | None]]:
         _require(type(text) is str)
         match = _INSTANT.fullmatch(text)
         _require(match is not None)
-        match = cast(re.Match[str], match)
-        instant_date = date.fromisoformat(match[1])
-        hour, minute, second = int(match[2]), int(match[3]), int(match[4])
+        instant_date = date.fromisoformat(match[1])  # ty: ignore[not-subscriptable]  # The preceding _require rejects a missing regular-expression match.
+        hour, minute, second = int(match[2]), int(match[3]), int(match[4])  # ty: ignore[not-subscriptable]  # The preceding _require rejects a missing regular-expression match.
         _require(hour < 24 and minute < 60 and second < 60)
         instant = (
             (instant_date.toordinal() - _EPOCH_ORDINAL) * 86400 + hour * 3600 + minute * 60 + second
-        ) * 1_000_000_000 + int((match[5] or "").ljust(9, "0"))
+        ) * 1_000_000_000 + int((match[5] or "").ljust(9, "0"))  # ty: ignore[not-subscriptable]  # The preceding _require rejects a missing regular-expression match.
         day = None
         if "local_date" in sample:
             day_text = sample["local_date"]
             _require(type(day_text) is str and _DATE.fullmatch(day_text) is not None)
             day = date.fromisoformat(day_text)
-            _require(cast(date, outcome.first_date) <= day <= cast(date, outcome.last_date))
+            _require(outcome.first_date <= day <= outcome.last_date)  # ty: ignore[unsupported-operator]  # Revision validation establishes both exact date bounds.
         result.append((instant, bpm, day))
     # Use the dependency's RFC 8785 encoder, including its number rule.
     _require(summary_contract._encode(body) == outcome.body_bytes)
@@ -427,7 +416,7 @@ def _derive(
     by_id = {record.record_id: record for record in records}
     for record in records:
         span = _span(record)
-        _require(cast(date, span.first_date) <= last and cast(date, span.last_date) >= first)
+        _require(span.first_date <= last and span.last_date >= first)  # ty: ignore[unsupported-operator]  # Validated revision spans have non-None dates; usable outcomes are present.
         if (
             record.selection_kind == "projection"
             and record.outcome is None
@@ -440,19 +429,11 @@ def _derive(
     for record in records:
         if _usable(record):
             for day in days:
-                if (
-                    cast(date, cast(Outcome, record.outcome).first_date)
-                    <= day
-                    <= cast(date, cast(Outcome, record.outcome).last_date)
-                ):
+                if record.outcome.first_date <= day <= record.outcome.last_date:  # ty: ignore[missing-union-attribute, unsupported-operator]  # Validated revision spans have non-None dates; usable outcomes are present.
                     available[day].add((record.source_system_kind, record.origin))
     applicable = {day: _policy_on(policies, day) for day in days}
     unresolved = {
-        day: (
-            len(cast(SelectionPolicy, applicable[day]).origins) > 1
-            if applicable[day]
-            else len(available[day]) > 1
-        )
+        day: (len(applicable[day].origins) > 1 if applicable[day] else len(available[day]) > 1)  # ty: ignore[missing-union-attribute]  # The conditional branch already excludes a missing applicable policy.
         for day in days
     }
     admitted = {}
@@ -462,12 +443,9 @@ def _derive(
         admitted[record.record_id] = {
             day
             for day in days
-            if cast(date, span.first_date) <= day <= cast(date, span.last_date)
+            if span.first_date <= day <= span.last_date  # ty: ignore[unsupported-operator]  # Validated revision spans have non-None dates; usable outcomes are present.
             and not unresolved[day]
-            and (
-                applicable[day] is None
-                or origin == cast(SelectionPolicy, applicable[day]).origins[0]
-            )
+            and (applicable[day] is None or origin == applicable[day].origins[0])  # ty: ignore[missing-union-attribute]  # The conditional branch already excludes a missing applicable policy.
         }
 
     observations = []
@@ -476,9 +454,7 @@ def _derive(
     for record in records:
         if not _usable(record):
             continue
-        samples = _samples(
-            cast(Outcome, record.outcome)
-        )  # Even wholly excluded revisions are checked.
+        samples = _samples(record.outcome)  # Even wholly excluded revisions are checked.  # ty: ignore[invalid-argument-type]  # _usable excludes missing or non-revision outcomes before sampling.
         record_days = admitted[record.record_id]
         dates = []
         for index, (instant, bpm, day) in enumerate(samples):
@@ -513,7 +489,7 @@ def _derive(
     try:
         resolution = duplicate_observation_contract.resolve(observations)
     except duplicate_observation_contract.DuplicateObservationFailure:
-        raise _Refusal(FAILURES[3])  # noqa: B904 - Internal context is discarded by the public failure boundary.
+        raise _Refusal(FAILURES[3])  # noqa: B904  # Preserve implicit chaining inside the existing public failure boundary.
 
     reasons: dict[int, set[str]] = {}
     placed_contributions = []
@@ -521,15 +497,9 @@ def _derive(
     for is_tie, resolutions in ((False, resolution.contributions), (True, resolution.ties)):
         for item in resolutions:
             members = (
-                tuple(
-                    member
-                    for value_class in cast(
-                        duplicate_observation_contract.UnresolvedTie, item
-                    ).classes
-                    for member in value_class.members
-                )
+                tuple(member for value_class in item.classes for member in value_class.members)  # ty: ignore[missing-union-attribute]  # is_tie records the preceding isinstance test for this exact resolution.
                 if is_tie
-                else cast(duplicate_observation_contract.Contribution, item).members
+                else item.members  # ty: ignore[missing-union-attribute]  # is_tie records the preceding isinstance test for this exact resolution.
             )
             dated = set()
             has_undated = False
@@ -540,10 +510,8 @@ def _derive(
                 day = sample_dates[member.record_id][member.index]
                 if day is None:
                     has_undated = True
-                    span = cast(Outcome, by_id[member.record_id].outcome)
-                    candidate |= (
-                        cast(date, span.first_date) <= local_date <= cast(date, span.last_date)
-                    )
+                    span = by_id[member.record_id].outcome
+                    candidate |= span.first_date <= local_date <= span.last_date  # ty: ignore[missing-union-attribute, unsupported-operator]  # Validated revision spans have non-None dates; usable outcomes are present.
                 else:
                     dated.add(day)
                     candidate |= day == local_date
@@ -552,9 +520,7 @@ def _derive(
                 if local_date not in dated:
                     continue
                 if not is_tie:
-                    placed_contributions.append(
-                        cast(duplicate_observation_contract.Contribution, item)
-                    )
+                    placed_contributions.append(item)
                     continue
                 conditions = {"equal-time-conflict"}
             elif candidate:
@@ -575,27 +541,27 @@ def _derive(
     selected_origins = set(policy.origins) if policy else None
     for record in records:
         span = _span(record)
-        if not cast(date, span.first_date) <= local_date <= cast(date, span.last_date):
+        if not span.first_date <= local_date <= span.last_date:  # ty: ignore[unsupported-operator]  # Validated revision spans have non-None dates; usable outcomes are present.
             continue
         if (
             selected_origins is not None
             and (record.source_system_kind, record.origin) not in selected_origins
         ):
             continue
-        outcome = cast(Outcome, record.outcome)
+        outcome = record.outcome
         outcome_id, version, identity = None, processor_version, None
         if record.selection_kind == "conflict":
             standing, version = "in-conflict", None
         elif record.job_failed:
             standing = "failed"
         else:
-            outcome_id, identity = outcome.outcome_id, outcome.policy_identity
-            if outcome.kind != "revision":
+            outcome_id, identity = outcome.outcome_id, outcome.policy_identity  # ty: ignore[missing-union-attribute]  # Validated non-conflict, non-failed records have an outcome.
+            if outcome.kind != "revision":  # ty: ignore[missing-union-attribute]  # Validated non-conflict, non-failed records have an outcome.
                 standing = {
                     "quarantine": "quarantined",
                     "policy-pending": "policy-pending",
                     "unmodeled": "unresolved",
-                }[outcome.kind]
+                }[outcome.kind]  # ty: ignore[missing-union-attribute]  # Validated non-conflict, non-failed records have an outcome.
             elif unresolved[local_date]:
                 standing = "unresolved"
                 conditions.add("selection-unresolved")
@@ -617,16 +583,18 @@ def _derive(
     minimum, maximum = BPM_MAX, BPM_MIN
     for item in placed_contributions:
         contributors = {
-            member.record_id for member in item.members if member.record_id in contributing
+            member.record_id
+            for member in item.members  # ty: ignore[missing-union-attribute]  # Only Contribution instances are appended to placed_contributions.
+            if member.record_id in contributing
         }
         if not contributors:
             continue
         count += 1
-        total += item.value
-        minimum, maximum = min(minimum, item.value), max(maximum, item.value)
-        if item.is_group:
+        total += item.value  # ty: ignore[missing-union-attribute]  # Only Contribution instances are appended to placed_contributions.
+        minimum, maximum = min(minimum, item.value), max(maximum, item.value)  # ty: ignore[missing-union-attribute]  # Only Contribution instances are appended to placed_contributions.
+        if item.is_group:  # ty: ignore[missing-union-attribute]  # Only Contribution instances are appended to placed_contributions.
             groups += 1
-            group_members += len(item.members)
+            group_members += len(item.members)  # ty: ignore[missing-union-attribute]  # Only Contribution instances are appended to placed_contributions.
             if len(contributors) >= 2:
                 conditions.add("duplicate-grouped")
     body = None
@@ -652,7 +620,7 @@ def _derive(
             body,
         )
     except summary_contract.SummaryContractFailure:
-        raise _Refusal(FAILURES[3])  # noqa: B904 - Internal context is discarded by the public failure boundary.
+        raise _Refusal(FAILURES[3])  # noqa: B904  # Preserve implicit chaining inside the existing public failure boundary.
 
 
 @_failure_boundary

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from importlib.resources import files
 
 from .operational_store import (
@@ -91,7 +91,7 @@ def _utc(value: datetime) -> datetime | None:
             fold=datetime.fold.__get__(value),
         )
         if plain.utcoffset() is not None:
-            return plain.astimezone(UTC)
+            return plain.astimezone(timezone.utc)  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
     except ValueError, OverflowError, TypeError:
         pass
     return None
@@ -135,10 +135,10 @@ def _validate_request(
     start = None if effective_from is None else _utc(effective_from)
     if effective_from is not None and (start is None or start > instant):
         raise FallbackTimezoneRefusal("effective-time-invalid")
-    replacing_snapshot = _policy_ids_snapshot(replacing)
-    if replacing_snapshot is None or not _valid_policy_ids(replacing_snapshot):
+    replacing = _policy_ids_snapshot(replacing)  # ty: ignore[invalid-assignment]  # Overwrite the caller object before validation to preserve refusal-frame privacy.
+    if replacing is None or not _valid_policy_ids(replacing):
         raise FallbackTimezoneRefusal("replacement-invalid")
-    return zone, start, replacing_snapshot, instant
+    return zone, start, replacing, instant
 
 
 def _plan_from_timeline(
@@ -206,7 +206,7 @@ def set_fallback_timezone_policy(
             return FallbackTimezoneResult(policy, True, 0, 0)
 
     proposed = None
-    try:  # noqa: SIM105 - Preserve exception groups intact; suppress() can split them.
+    try:  # noqa: SIM105  # Preserve exception-group handling; suppress would split matching groups.
         proposed = _plan_from_timeline(timeline, zone, start, replacing)
     except FallbackTimezoneRefusal:
         pass

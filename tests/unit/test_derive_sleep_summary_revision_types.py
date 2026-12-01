@@ -71,7 +71,7 @@ def revision(day, selection_id, outcome_id):
             1,
             data,
         ),
-        PROCESSOR,
+        PROCESSOR,  # ty: ignore[invalid-argument-type]  # Frozen processor attributes satisfy the protocol read-only use at runtime.
         (),
     )
     if not isinstance(result, CanonicalRevision):

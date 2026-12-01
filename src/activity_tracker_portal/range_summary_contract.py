@@ -14,8 +14,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from functools import wraps
 from inspect import signature
-from types import FunctionType
-from typing import Any, cast
+from typing import Any
 
 from . import summary_contract as _summary_contract
 from .summary_contract import (
@@ -119,9 +118,7 @@ class _InvalidPeriod(Exception):
 def _failure_boundary(operation: Callable[..., Any]) -> Callable[..., Any]:
     """Expose a named failure without the worker traceback or caller inputs."""
     default_failure = (
-        "range-input-invalid"
-        if cast(FunctionType, operation).__name__ == "summarize_range"
-        else "range-period-invalid"
+        "range-input-invalid" if operation.__name__ == "summarize_range" else "range-period-invalid"  # ty: ignore[missing-attribute]  # This decorator receives named functions; preserve its existing public annotation.
     )
     parameters = signature(operation)
 
