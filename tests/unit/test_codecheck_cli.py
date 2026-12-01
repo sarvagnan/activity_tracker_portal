@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -231,3 +232,38 @@ class CodecheckTests(unittest.TestCase):
         config = _config(root)
 
         assert main(["missing", "--config", str(config)]) == 2
+
+    def test_ignored_only_parent_move_after_replace_fails_delivery(self) -> None:
+        for option in ("--json-report", "--junit-report"):
+            with self.subTest(option=option):
+                root = make_git_repository(self.tmp_path / option.removeprefix("--"))
+                config = _config(root)
+                (root / ".gitignore").write_text(".results*/\n", encoding="utf-8")
+                replace = os.replace
+
+                def move_after_replace(*args, root=root, replace=replace, **kwargs):
+                    replace(*args, **kwargs)
+                    (root / ".results").rename(root / ".results-moved")
+                    (root / ".results").mkdir()
+
+                with patch("codecheck.report.os.replace", move_after_replace):
+                    self.assertEqual(
+                        main(["check", "--config", str(config), option, ".results/out"]), 2
+                    )
+                self.assertFalse((root / ".results/out").exists())
+                self.assertTrue((root / ".results-moved/out").is_file())
+
+    def test_report_leaf_replaced_after_publication_fails_delivery(self) -> None:
+        root = make_git_repository(self.tmp_path / "repo")
+        config = _config(root)
+        replace = os.replace
+
+        def replace_published_file(*args, **kwargs):
+            replace(*args, **kwargs)
+            (root / ".results/out").unlink()
+            (root / ".results/out").write_text("different file\n", encoding="utf-8")
+
+        with patch("codecheck.report.os.replace", replace_published_file):
+            self.assertEqual(
+                main(["check", "--config", str(config), "--json-report", ".results/out"]), 2
+            )

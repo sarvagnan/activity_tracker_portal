@@ -54,3 +54,24 @@ class CodecheckTests(unittest.TestCase):
         assert suite.attrib["failures"] == "2"
         assert suite.find("./testcase[@name='lint']/failure") is not None
         assert suite.find("./testcase[@name='read-only guard']/failure") is not None
+
+    def test_direct_writers_accept_both_macos_temporary_path_spellings(self) -> None:
+        with tempfile.TemporaryDirectory(dir="/tmp") as temporary:
+            resolved = Path(temporary).resolve()
+            spellings = [Path(temporary), resolved]
+            if Path("/private/tmp").is_dir():
+                spellings = [Path("/tmp") / resolved.name, Path("/private/tmp") / resolved.name]
+            for directory in spellings:
+                for writer, name in (
+                    (write_json_report, "result.json"),
+                    (write_junit_report, "result.xml"),
+                ):
+                    with self.subTest(directory=directory, writer=writer.__name__):
+                        path = directory / name
+                        writer(_result(), path)
+                        self.assertTrue(path.is_file())
+                        if name.endswith("json"):
+                            self.assertEqual(json.loads(path.read_text())["schema_version"], 1)
+                        else:
+                            self.assertEqual(ET.parse(path).getroot().tag, "testsuite")
+                        path.unlink()

@@ -15,6 +15,63 @@ ROOT = Path(__file__).resolve().parents[2]
 FIXED_EXCLUSIONS = {".venv", "node_modules", "sender", ".vouch", "vouch.lock", ".codecheck-results"}
 
 
+def assert_checker_coverage(test: unittest.TestCase, root: Path, expected: set[str]) -> None:
+    """Use actual tool listings, with single-file probes for multiline names."""
+    probes = (
+        (["ruff", "check", "--show-files"], None),
+        (["ruff", "format", "--check", "--verbose"], r"format_path; path=(.*)"),
+        (["ty", "check", "--error-on-warning", "-vv", "--no-progress"], r"Checking file '(.*)'"),
+    )
+    special = {name for name in expected if "\n" in str(root / name)}
+    for arguments, pattern in probes:
+        with test.subTest(checker=arguments[:2]):
+
+            def run(probe: str | None = None, arguments: list[str] = arguments) -> str:
+                selection = ["--codecheck-file", probe] if probe is not None else []
+                completed = subprocess.run(
+                    [
+                        sys.executable,
+                        "tools/python_check.py",
+                        arguments[0],
+                        *selection,
+                        *arguments[1:],
+                        "--color",
+                        "never",
+                    ],
+                    cwd=root,
+                    check=False,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                )
+                output = os.fsdecode(completed.stdout)
+                test.assertIn(completed.returncode, (0, 1), output)
+                return output
+
+            output = run()
+            for name in special:
+                absolute = str(root / name)
+                # A single-file invocation disambiguates legal embedded newlines.
+                record = (
+                    f"format_path; path={absolute}\n"
+                    if arguments[0:2] == ["ruff", "format"]
+                    else f"Checking file '{absolute}'"
+                    if arguments[0] == "ty"
+                    else absolute + "\n"
+                )
+                single = run(name)
+                if pattern is None:
+                    test.assertEqual(single, record)
+                else:
+                    test.assertIn(record, single)
+                test.assertIn(record, output)
+                output = output.replace(record, "")
+            names = re.findall(pattern, output) if pattern else output.split("\n")
+            actual = {
+                Path(name).relative_to(root).as_posix() for name in names if name.endswith(".py")
+            }
+            test.assertEqual(actual | special, expected, output)
+
+
 class LintExclusionsTest(unittest.TestCase):
     def test_exemptions_are_existing_unique_bound_python_paths(self) -> None:
         config = tomllib.loads((ROOT / "pyproject.toml").read_text())
@@ -80,37 +137,15 @@ class LintExclusionsTest(unittest.TestCase):
             and not FIXED_EXCLUSIONS.intersection(Path(os.fsdecode(path)).parts)
             and os.fsdecode(path) not in exemptions
         }
-        probes = (
-            (["ruff", "check", "--show-files"], None),
-            (["ruff", "format", "--check", "--verbose"], r"format_path; path=(.*)"),
-            (
-                ["ty", "check", "--error-on-warning", "-vv", "--no-progress"],
-                r"Checking file '(.*)'",
-            ),
-        )
-        for arguments, pattern in probes:
-            with self.subTest(checker=arguments[:2]):
-                completed = subprocess.run(
-                    [sys.executable, "tools/python_check.py", *arguments, "--color", "never"],
-                    cwd=ROOT,
-                    check=False,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    text=True,
-                )
-                self.assertIn(completed.returncode, (0, 1), completed.stdout)
-                names = (
-                    re.findall(pattern, completed.stdout)
-                    if pattern
-                    else completed.stdout.splitlines()
-                )
-                # Ruff also reports TOML files; this gate is specifically for Python.
-                actual = {
-                    Path(name).relative_to(ROOT).as_posix()
-                    for name in names
-                    if name.endswith(".py")
-                }
-                self.assertEqual(actual, expected, completed.stdout)
+        # Read-only checks canonicalize aliases, omitting ineligible targets.
+        expected = {
+            target.relative_to(ROOT).as_posix()
+            for name in expected
+            if (target := (ROOT / name).resolve()).is_relative_to(ROOT)
+            and target.is_file()
+            and target.relative_to(ROOT).as_posix() in expected
+        }
+        assert_checker_coverage(self, ROOT, expected)
 
     def test_pipelines_use_the_shared_exclusion_adapter(self) -> None:
         manifest = tomllib.loads((ROOT / ".codecheck.toml").read_text())

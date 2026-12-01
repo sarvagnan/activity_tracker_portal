@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -9,7 +10,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from tests.governance.test_lint_exclusions import assert_checker_coverage
 from tools import python_check
 
 
@@ -120,4 +123,94 @@ class PythonCheckTest(unittest.TestCase):
         self.assertEqual(
             python_check.eligible_python_files(self.root, ["bound.py"]),
             ["kept.py", "tools/python_check.py"],
+        )
+
+    def test_fix_refuses_symlink_to_bound_or_external_bytes(self) -> None:
+        protected = self.root / "bound.py"
+        protected.write_text('import os\nvalue:int = "bad"\n', encoding="utf-8")
+        original = protected.read_bytes()
+        (self.root / "alias.py").symlink_to(protected)
+        (self.root / "pyproject.toml").write_text(
+            '[tool.codecheck-python]\nbound-exclusions = ["bound.py"]\n', encoding="utf-8"
+        )
+        for arguments in (("ruff", "check", "--fix"), ("ruff", "format")):
+            with self.subTest(arguments=arguments):
+                result = self.run_checker(*arguments)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn("Refusing to fix symlinked Python path", result.stdout)
+                self.assertEqual(protected.read_bytes(), original)
+        (self.root / "alias.py").unlink()
+        with tempfile.TemporaryDirectory() as external:
+            target = Path(external) / "outside.py"
+            target.write_bytes(original)
+            (self.root / "alias.py").symlink_to(target)
+            for arguments in (("ruff", "check", "--fix"), ("ruff", "format")):
+                result = self.run_checker(*arguments)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertEqual(target.read_bytes(), original)
+
+    def test_read_only_symlinks_check_only_eligible_real_target_once(self) -> None:
+        (self.root / "kept.py").write_text("value: int = 1\n", encoding="utf-8")
+        (self.root / "alias.py").symlink_to("kept.py")
+        (self.root / "outside.py").symlink_to("/no-such-python-target.py")
+        self.assertEqual(
+            python_check.checker_python_files(self.root, [], mutating=False),
+            ["kept.py", "tools/python_check.py"],
+        )
+        result = self.run_checker("ruff", "check", "--show-files")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertEqual(result.stdout.count(str(self.root / "kept.py")), 1)
+        self.assertNotIn(str(self.root / "alias.py"), result.stdout)
+
+    def test_competing_ty_policies_cannot_disable_effective_rules(self) -> None:
+        (self.root / "sample.py").write_text('value: int = "bad"\n', encoding="utf-8")
+        baseline = self.run_checker("ty", "check", "--error-on-warning")
+        self.assertEqual(baseline.returncode, 1, baseline.stdout)
+        self.assertIn("invalid-assignment", baseline.stdout)
+        for relative in ("ty.toml", ".ty.toml", "tools/ty.toml", "tools/.ty.toml"):
+            with self.subTest(relative=relative):
+                config = self.root / relative
+                config.write_text('[rules]\ninvalid-assignment = "ignore"\n', encoding="utf-8")
+                try:
+                    result = self.run_checker("ty", "check", "--error-on-warning")
+                    self.assertEqual(result.returncode, 2, result.stdout)
+                    self.assertIn("Competing ty configuration", result.stdout)
+                finally:
+                    config.unlink()
+
+    def test_user_and_environment_ty_policies_are_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as user:
+            home = Path(user)
+            for directory in (
+                home / ".config/ty",
+                home / "Library/Application Support/ty",
+                home / "xdg/ty",
+                home / "appdata/ty",
+            ):
+                directory.mkdir(parents=True)
+                config = directory / "ty.toml"
+                config.write_text('[rules]\ninvalid-assignment = "ignore"\n', encoding="utf-8")
+                try:
+                    with patch.dict(
+                        os.environ,
+                        {
+                            "HOME": user,
+                            "XDG_CONFIG_HOME": str(home / "xdg"),
+                            "APPDATA": str(home / "appdata"),
+                        },
+                    ):
+                        result = self.run_checker("ty", "check")
+                    self.assertEqual(result.returncode, 2, result.stdout)
+                    self.assertIn("Competing user-level ty configuration", result.stdout)
+                finally:
+                    config.unlink()
+            with patch.dict(os.environ, {"TY_CONFIG_FILE": str(home / "override.toml")}):
+                result = self.run_checker("ty", "check")
+            self.assertEqual(result.returncode, 2, result.stdout)
+            self.assertIn("Competing ty environment overrides: TY_CONFIG_FILE", result.stdout)
+
+    def test_governance_coverage_handles_newlines_in_python_names(self) -> None:
+        (self.root / "file\nwith linefeed.py").write_text("answer: int = 1\n", encoding="utf-8")
+        assert_checker_coverage(
+            self, self.root, {"tools/python_check.py", "file\nwith linefeed.py"}
         )

@@ -134,7 +134,7 @@ def _open_directory(path: Path, *, create: bool) -> int:
 
 def _atomic_write(path: Path | ReportDestination, content: bytes) -> None:
     if isinstance(path, Path):
-        with _pinned_destination(path.absolute()) as destination:
+        with _pinned_destination(path.resolve()) as destination:
             _atomic_write(destination, content)
         return
     path.verify()
@@ -150,15 +150,22 @@ def _atomic_write(path: Path | ReportDestination, content: bytes) -> None:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
-        path.verify()
-        # Both names are relative to the retained handle: replacing a leaf symlink
-        # replaces that link itself, never its target. Parent swaps cannot redirect it.
-        os.replace(
-            temporary,
-            path.path.name,
-            src_dir_fd=path.directory_fd,
-            dst_dir_fd=path.directory_fd,
-        )
+            written = os.fstat(handle.fileno())
+            path.verify()
+            # Both names are relative to the retained handle: replacing a leaf symlink
+            # replaces that link itself, never its target. Parent swaps cannot redirect it.
+            os.replace(
+                temporary,
+                path.path.name,
+                src_dir_fd=path.directory_fd,
+                dst_dir_fd=path.directory_fd,
+            )
+            path.verify()
+            # Verify publication at the requested pathname, not only at the pinned handle.
+            published = path.path.stat(follow_symlinks=False)
+            if not os.path.samestat(written, published):
+                raise GitStateError(f"Report file changed after publication: {path.path}")
+            path.verify()
     finally:
         with suppress(FileNotFoundError):
             os.unlink(temporary, dir_fd=path.directory_fd)
