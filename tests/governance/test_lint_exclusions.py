@@ -3,6 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
+import re
+import subprocess
+import sys
 import tomllib
 import unittest
 from pathlib import Path
@@ -42,10 +46,71 @@ class LintExclusionsTest(unittest.TestCase):
         self.assertNotIn("exclude", ruff.get("lint", {}))
         self.assertNotIn("exclude", ruff.get("format", {}))
         self.assertNotIn("include", ty["src"])
+        for policy in [ty, *ty.get("overrides", [])]:
+            self.assertTrue(
+                all(level == "error" for level in policy.get("rules", {}).values()),
+                "ty rules must retain defaults or become errors, including per-file overrides",
+            )
         for key in ("include", "extend-include"):
             self.assertNotIn(key, ruff, "Ruff must retain default Python discovery")
             self.assertNotIn(key, ruff.get("lint", {}))
             self.assertNotIn(key, ruff.get("format", {}))
+
+    def test_effective_checker_coverage_matches_git_inventory(self) -> None:
+        config = tomllib.loads((ROOT / "pyproject.toml").read_text())
+        exemptions = config["tool"]["codecheck-python"]["bound-exclusions"]
+        listed = subprocess.run(
+            [
+                "git",
+                "-C",
+                str(ROOT),
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+            ],
+            check=True,
+            stdout=subprocess.PIPE,
+        )
+        expected = {
+            os.fsdecode(path)
+            for path in listed.stdout.split(b"\0")
+            if path.endswith(b".py")
+            and not FIXED_EXCLUSIONS.intersection(Path(os.fsdecode(path)).parts)
+            and os.fsdecode(path) not in exemptions
+        }
+        probes = (
+            (["ruff", "check", "--show-files"], None),
+            (["ruff", "format", "--check", "--verbose"], r"format_path; path=(.*)"),
+            (
+                ["ty", "check", "--error-on-warning", "-vv", "--no-progress"],
+                r"Checking file '(.*)'",
+            ),
+        )
+        for arguments, pattern in probes:
+            with self.subTest(checker=arguments[:2]):
+                completed = subprocess.run(
+                    [sys.executable, "tools/python_check.py", *arguments, "--color", "never"],
+                    cwd=ROOT,
+                    check=False,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                )
+                self.assertIn(completed.returncode, (0, 1), completed.stdout)
+                names = (
+                    re.findall(pattern, completed.stdout)
+                    if pattern
+                    else completed.stdout.splitlines()
+                )
+                # Ruff also reports TOML files; this gate is specifically for Python.
+                actual = {
+                    Path(name).relative_to(ROOT).as_posix()
+                    for name in names
+                    if name.endswith(".py")
+                }
+                self.assertEqual(actual, expected, completed.stdout)
 
     def test_pipelines_use_the_shared_exclusion_adapter(self) -> None:
         manifest = tomllib.loads((ROOT / ".codecheck.toml").read_text())

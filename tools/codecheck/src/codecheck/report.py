@@ -2,21 +2,24 @@ from __future__ import annotations
 
 import json
 import os
+import secrets
 import shlex
-import tempfile
 import xml.etree.ElementTree as ET
-from dataclasses import asdict
+from collections.abc import Generator
+from contextlib import contextmanager, suppress
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
+from codecheck.git_state import GitStateError, report_destination_is_safe, validate_report_path
 from codecheck.model import RunResult, StepResult
 
 
-def write_json_report(result: RunResult, path: Path) -> None:
+def write_json_report(result: RunResult, path: Path | ReportDestination) -> None:
     payload = {"schema_version": 1, **asdict(result)}
     _atomic_write(path, (json.dumps(payload, indent=2) + "\n").encode())
 
 
-def write_junit_report(result: RunResult, path: Path) -> None:
+def write_junit_report(result: RunResult, path: Path | ReportDestination) -> None:
     failures = sum(step.status in {"failed", "timed_out"} for step in result.steps)
     failures += int(bool(result.changed_paths))
     skipped = sum(step.status == "skipped" for step in result.steps)
@@ -77,17 +80,85 @@ def _add_step_case(suite: ET.Element, step: StepResult) -> None:
         output.text = step.output
 
 
-def _atomic_write(path: Path, content: bytes) -> None:
-    path = path.resolve()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
-    temporary_path = Path(temporary)
+@dataclass(frozen=True)
+class ReportDestination:
+    path: Path
+    directory_fd: int
+    root: Path | None = None
+
+    def verify(self) -> None:
+        # Re-open without following any parent symlink and compare directory identity.
+        current_fd = _open_directory(self.path.parent, create=False)
+        try:
+            if not os.path.samestat(os.fstat(current_fd), os.fstat(self.directory_fd)):
+                raise GitStateError(f"Report directory changed: {self.path.parent}")
+        finally:
+            os.close(current_fd)
+        if self.root is not None and not report_destination_is_safe(self.root, self.path):
+            raise GitStateError(f"Report destination is no longer safe: {self.path}")
+
+
+@contextmanager
+def prepare_report(root: Path, path: Path) -> Generator[ReportDestination]:
+    """Validate before the pipeline and retain the destination's directory handle."""
+    resolved = validate_report_path(root, path)
+    with _pinned_destination(resolved, root) as destination:
+        yield destination
+
+
+@contextmanager
+def _pinned_destination(path: Path, root: Path | None = None) -> Generator[ReportDestination]:
+    directory_fd = _open_directory(path.parent, create=True)
+    try:
+        yield ReportDestination(path, directory_fd, root)
+    finally:
+        os.close(directory_fd)
+
+
+def _open_directory(path: Path, *, create: bool) -> int:
+    """Traverse by directory descriptors; a swapped symlink is never followed."""
+    descriptor = os.open(path.anchor, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for part in path.parts[1:]:
+            if create:
+                with suppress(FileExistsError):
+                    os.mkdir(part, dir_fd=descriptor)
+            child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=descriptor)
+            os.close(descriptor)
+            descriptor = child
+        return descriptor
+    except BaseException:
+        os.close(descriptor)
+        raise
+
+
+def _atomic_write(path: Path | ReportDestination, content: bytes) -> None:
+    if isinstance(path, Path):
+        with _pinned_destination(path.absolute()) as destination:
+            _atomic_write(destination, content)
+        return
+    path.verify()
+    temporary = f".{path.path.name}.{secrets.token_hex(16)}"
+    descriptor = os.open(
+        temporary,
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+        0o600,
+        dir_fd=path.directory_fd,
+    )
     try:
         with os.fdopen(descriptor, "wb") as handle:
             handle.write(content)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(temporary_path, path)
-    except BaseException:
-        temporary_path.unlink(missing_ok=True)
-        raise
+        path.verify()
+        # Both names are relative to the retained handle: replacing a leaf symlink
+        # replaces that link itself, never its target. Parent swaps cannot redirect it.
+        os.replace(
+            temporary,
+            path.path.name,
+            src_dir_fd=path.directory_fd,
+            dst_dir_fd=path.directory_fd,
+        )
+    finally:
+        with suppress(FileNotFoundError):
+            os.unlink(temporary, dir_fd=path.directory_fd)

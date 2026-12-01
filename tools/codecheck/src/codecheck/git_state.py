@@ -72,24 +72,26 @@ def snapshot_repository(root: Path) -> RepositoryState:
     )
 
 
-def report_path_is_safe(root: Path, path: Path) -> bool:
-    """Return whether a report can be written without changing guarded repository state."""
-    root = root.resolve()
-    # Check both the named destination and its target: resolving a tracked
-    # symlink first could otherwise lose the tracked repository path.
-    for candidate in (Path(os.path.abspath(path)), path.resolve()):
-        if not candidate.is_relative_to(root):
-            continue
-        relative = candidate.relative_to(root)
-        if not relative.parts or relative.parts[0] == ".git":
-            return False
-        tracked = _run_git(root, "ls-files", "-z", "--", str(relative)).stdout
-        if tracked:
-            return False
-    path = path.resolve()
+def validate_report_path(root: Path, path: Path) -> Path:
+    """Resolve once, retaining the named-path check for tracked symlinks."""
+    named = Path(os.path.abspath(path))
+    resolved = path.resolve()
+    if not all(report_destination_is_safe(root, candidate) for candidate in (named, resolved)):
+        raise GitStateError(
+            f"Report path {path} must be untracked and Git-ignored inside the repository"
+        )
+    return resolved
+
+
+def report_destination_is_safe(root: Path, path: Path) -> bool:
+    """Check an already resolved destination without resolving it again."""
     if not path.is_relative_to(root):
-        return True
+        return False
     relative = path.relative_to(root)
+    if not relative.parts or ".git" in relative.parts:
+        return False
+    if _run_git(root, "ls-files", "-z", "--", str(relative)).stdout:
+        return False
     result = subprocess.run(
         ["git", "-C", str(root), "check-ignore", "--no-index", "--quiet", "--", str(relative)],
         check=False,

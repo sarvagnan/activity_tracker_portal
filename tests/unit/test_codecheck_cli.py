@@ -5,8 +5,12 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+import codecheck.cli
 from codecheck.cli import main
+from codecheck.report import write_json_report, write_junit_report
+from codecheck.runner import run_pipeline
 from codecheck_test_support import make_git_repository
 
 
@@ -88,6 +92,138 @@ class CodecheckTests(unittest.TestCase):
             main(["check", "--config", str(config), "--json-report", "report.json"]), 2
         )
         self.assertEqual(external.read_text(), "original\n")
+
+    def test_report_leaf_swapped_to_tracked_symlink_during_step(self) -> None:
+        for option in ("--json-report", "--junit-report"):
+            with self.subTest(option=option):
+                root = make_git_repository(self.tmp_path / option.removeprefix("--"))
+                config = _config(root)
+                text = config.read_text().replace(
+                    "print('ok')",
+                    "from pathlib import Path; Path('.results/out').symlink_to('../source.txt')",
+                )
+                config.write_text(text)
+                self.assertEqual(
+                    main(["check", "--config", str(config), option, ".results/out"]), 0
+                )
+                self.assertEqual((root / "source.txt").read_text(), "original\n")
+                self.assertFalse((root / ".results/out").is_symlink())
+
+    def test_report_parent_swapped_to_tracked_directory_during_step(self) -> None:
+        for option in ("--json-report", "--junit-report"):
+            with self.subTest(option=option):
+                root = make_git_repository(self.tmp_path / option.removeprefix("--"))
+                config = _config(root)
+                tracked = root / "tracked"
+                tracked.mkdir()
+                (tracked / "out").write_text("original\n")
+                subprocess.run(["git", "-C", str(root), "add", "tracked"], check=True)
+                config.write_text(
+                    config.read_text().replace(
+                        "print('ok')",
+                        "from pathlib import Path; Path('.results').rename('.results-old'); "
+                        "Path('.results').symlink_to('tracked', target_is_directory=True)",
+                    )
+                )
+                self.assertEqual(
+                    main(["check", "--config", str(config), option, ".results/out"]), 2
+                )
+                self.assertEqual((tracked / "out").read_text(), "original\n")
+
+    def test_report_parent_swapped_after_last_validation_cannot_redirect_write(self) -> None:
+        from codecheck.report import ReportDestination
+
+        root = make_git_repository(self.tmp_path / "repo")
+        config = _config(root)
+        (root / "tracked").mkdir()
+        (root / "tracked/out").write_text("original\n")
+        subprocess.run(["git", "-C", str(root), "add", "tracked"], check=True)
+        verify = ReportDestination.verify
+        calls = 0
+
+        def swap_after_validation(destination: ReportDestination) -> None:
+            nonlocal calls
+            verify(destination)
+            calls += 1
+            if calls == 2:
+                (root / ".results").rename(root / ".results-old")
+                (root / ".results").symlink_to("tracked", target_is_directory=True)
+
+        with patch.object(ReportDestination, "verify", swap_after_validation):
+            self.assertEqual(
+                main(
+                    [
+                        "check",
+                        "--config",
+                        str(config),
+                        "--json-report",
+                        ".results/out",
+                    ]
+                ),
+                2,
+            )
+        self.assertEqual((root / "tracked/out").read_text(), "original\n")
+        self.assertTrue((root / ".results-old/out").is_file())
+
+    def test_cli_checks_repository_again_after_either_report_write(self) -> None:
+        for option, name, writer in (
+            ("--json-report", "write_json_report", write_json_report),
+            ("--junit-report", "write_junit_report", write_junit_report),
+        ):
+            with self.subTest(option=option):
+                root = make_git_repository(self.tmp_path / name)
+                config = _config(root)
+
+                def changed_after_write(result, destination, writer=writer, root=root):
+                    writer(result, destination)
+                    (root / "source.txt").write_text("changed during report write\n")
+
+                with patch.object(codecheck.cli, name, changed_after_write):
+                    self.assertEqual(
+                        main(
+                            [
+                                "check",
+                                "--config",
+                                str(config),
+                                option,
+                                ".results/out",
+                            ]
+                        ),
+                        2,
+                    )
+
+    def test_cli_detects_change_between_pipeline_snapshot_and_report_snapshot(self) -> None:
+        root = make_git_repository(self.tmp_path / "repo")
+        config = _config(root)
+
+        def change_after_pipeline(*args, **kwargs):
+            result = run_pipeline(*args, **kwargs)
+            (root / "source.txt").write_text("changed after final pipeline snapshot\n")
+            return result
+
+        with patch.object(codecheck.cli, "run_pipeline", change_after_pipeline):
+            self.assertEqual(
+                main(["check", "--config", str(config), "--json-report", ".results/out"]), 2
+            )
+
+    def test_cli_rejects_reports_outside_repository(self) -> None:
+        root = make_git_repository(self.tmp_path / "repo")
+        config = _config(root)
+        for option in ("--json-report", "--junit-report"):
+            with self.subTest(option=option):
+                self.assertEqual(
+                    main(
+                        [
+                            "check",
+                            "--config",
+                            str(config),
+                            option,
+                            str(self.tmp_path / "outside"),
+                        ]
+                    ),
+                    2,
+                )
+        self.assertFalse((self.tmp_path / "outside").exists())
 
     def test_cli_unknown_pipeline_is_configuration_error(self) -> None:
         tmp_path = self.tmp_path
