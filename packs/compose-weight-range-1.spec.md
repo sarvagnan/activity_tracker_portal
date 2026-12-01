@@ -365,9 +365,9 @@ The daily summaries are built before the guarded phase.
   - the three R1 tests;
   - both R3 tests;
   - `test_values_are_frozen`, `test_result_fields_are_exact`, `test_no_aggregate_or_judgement_names`, and `test_reprs_carry_no_dates_or_health_values`.
-- The other 49 fail, with 1,469 failing entries, counting subtests: 1,396 failures and 73 errors. Every one comes from the stub's `NotImplementedError`:
+- The other 49 fail, with 1,625 failing entries, counting subtests: 1,552 failures and 73 errors. Every one comes from the stub's `NotImplementedError`:
   - the 73 errors are the `NotImplementedError` itself;
-  - 1,347 failures come from the suite's refusal check, which catches any exception and then finds a `NotImplementedError` where it expects a `WeightRangeFailure`;
+  - 1,503 failures come from the suite's refusal check, which catches any exception and then finds a `NotImplementedError` where it expects a `WeightRangeFailure`;
   - 48 failures are `test_process_control_propagates`, which catches a `NotImplementedError` where it expects the very `KeyboardInterrupt`, `SystemExit`, or `GeneratorExit` it raised, because the stub reads neither the hostile iterable nor a dependency;
   - 1 failure is the check in `test_days_may_be_any_other_iterable_read_once` that a generator was read to its end, which the stub never reads.
 
@@ -381,13 +381,15 @@ The daily summaries are built before the guarded phase.
   - missing, failed, quarantined, policy-pending, Unmodeled, and Source Conflict days.
 
   Before any test uses a derived day, the suite checks its state and evidence conditions against its own one-day model, which also gives the day's latest point from its weighings.
-- **Built days.** `summary_contract.build_summary`, with bodies the suite encodes with its own RFC 8785 writer, gives the cases the derive unit cannot reach easily:
+- **Built days.** These are supplemental decoder-domain examples, not stand-ins for realizable days; every rule they exercise is also exercised with real derived days. `summary_contract.build_summary`, with bodies the suite encodes with its own RFC 8785 writer, gives the cases the derive unit cannot reach easily:
   - other derivation versions and other measures;
   - instants in 0001, in 9999, and before 1970, with nine fraction digits;
   - masses of 5e-324, the largest binary64, and 0.1;
   - record identities above 2^63;
-  - measured days with a withheld latest point;
-  - dates that share an instant, or whose instants run backwards.
+  - measured days with a withheld latest point, which are refusal fixtures;
+  - processor versions other than `interpret-weight@1`, and a partial day carrying every reported condition at once.
+
+  Two dates that share an instant, and a week whose instants step backwards, are real derived days, written at offsets from −12:00 to +14:00. A built header may pair a 2026 date with an instant in 0001: that exercises the decoder's pass-through of its own domain, not a day the derive unit could give.
 
   Damaged bodies, digests, and headers are `dataclasses.replace` copies of real summaries.
 - **Model.** Entries and `latest` come from each fixture's own facts, never from the decoder. The expected `range_summary` is the published `summarize_range` on the same days, which R5 says it is.
@@ -404,7 +406,7 @@ The daily summaries are built before the guarded phase.
 - **Every derivation version before any body** (*settles*): when any given day is unsupported, the decoder is never called, whatever the dates of the unsupported day and of a body fault.
 - **A dependency's unexpected failure comes in its own step** (*settles*): `summarize_range` raising a `ValueError` over a range that also holds an unsupported day is `weight-range-invariant-violated`.
 - **Decoder calls** (*settles*):
-  - once for each valued day, with the summary as the only positional argument, in any order;
+  - once for each valued day, with the summary as its only argument, in any order. Each call is read through the decoder's published signature, so `decode_weight_series_body(summary)` and `decode_weight_series_body(summary=summary)` are the same call;
   - never for a day without a value, or for a valued day whose digest check fails;
   - no further call after the first refusal.
 
@@ -430,25 +432,35 @@ The daily summaries are built before the guarded phase.
 - **Process control** propagates as the very object raised.
 - **Representations** (*settles*):
   - each starts with its class name and shows `COMPOSITION_VERSION`;
-  - the only integers shown are counts: for `WeightRange`, the date count, the entry count, and the number of entries with a point; for `WeightDay`, 0, 1, or one of its condition counts;
+  - the only integers shown are counts: for `WeightRange`, the date count, the entry count, and the number of entries with a point, and each of the three must be shown, checked on a range where they differ (7, 3, and 2); for `WeightDay`, 0, 1, or one of its condition counts;
   - no state, condition, type name of a nested value, `date(`, or byte literal appears, in `repr`, `str`, `format`, or inside a container's `repr`.
-- **Interface imports and private names** (*settles*): `test_constants_match_published_units` parses the module.
+- **Interface and private names** (*settles*): `test_constants_match_published_units` parses only this unit's own source, `src/activity_tracker_portal/compose_weight_range.py`. It names, replaces, and depends on no private function of any dependency.
   - Its package imports must be exactly `range_summary_contract`, `derive_weight_series`, and `summary_contract`. A relative and an absolute spelling of the same import name the same module, so `from activity_tracker_portal.summary_contract import HealthSummary` counts as `summary_contract`, as `from .summary_contract import HealthSummary` does.
-  - No private name of a dependency may be imported, or read as an attribute of a dependency module or of its alias, and no private function of a dependency may be bound in the module.
-- **No private summary-contract@1 helper while composing** (*settles*): Weight has no body reader of its own. In `test_bodies_are_read_through_the_derive_decoder`, the decoder stand-in answers from bodies decoded beforehand, and every private function of `summary_contract` is replaced by a raising stand-in for the call. The exceptions are the ones `summarize_range` itself calls while it runs (today `_require` and `_condition_names`). The suite finds those at run time by replacing each one in turn under `summarize_range` alone. The range must then compose as the model gives, with no stand-in called. So a unit that parses or re-encodes a body itself through `_load_object` or `_encode`, even by `getattr`, fails.
+  - It refuses any static use of a private name of a package module: importing it; reading it as an attribute of an expression that names a package module, through an alias or a fully qualified chain such as `activity_tracker_portal.derive_weight_series._failure_boundary`; reading it through `getattr`, `hasattr`, `vars(...)`, or `__dict__` with a constant name; and importing a private module with `import`, `importlib.import_module`, or `__import__`. The module's own private names are allowed.
+  - The checker is itself checked against 13 sources it must refuse and 5 equivalent ones it must allow.
+  - A name computed at run time is not seen (Residuals).
+- **The call and the fields** (*settles*): `compose_weight_range` takes exactly `period` and `days`, both keyword-only and required. A positional argument, a missing one, or an extra keyword is refused by Python with a `TypeError` before the operation runs, so it is never a unit failure. Every field of `WeightDay` and `WeightRange` is required, in the Interface's order, with no default.
+- **Exceptions are never inspected** (*settles*): a caller's exception in phase 1 and a dependency's exception in phase 2 are classified by exact type alone. `test_poisoned_exception_subclasses_are_never_inspected` raises subclasses of this unit's failures, both dependencies' failures, `SummaryContractFailure`, `ValueError`, and a non-control `BaseException`. Each has one hook that records any use while the operation runs and then raises: `__str__`, `__repr__`, `__getattribute__`, `__eq__`, `__hash__`, or the `args`, `__class__`, or `failure` property. No use may be recorded, and the failure name must still be the one the phase gives.
+- **Forged private refusals** (*settles*): the suite builds this module's private exception classes with `cls.__new__(cls)` and sets only `args`, never calling their constructor, so a private refusal whose constructor takes other arguments still passes.
 - **Failures:** the suite checks 18 refusals among marker inputs: each phase-1 kind, range, period, derivation, each body fault, and the two stand-ins' exact failures, `ValueError`s, and wrong results. The markers are in record identities, instants, masses, dates in 2031, a delivery position's installation and sequence, a derivation version, and condition text. Each refusal is checked in the five call contexts with the derive units' walker, unchanged, and with `TracebackException(capture_locals=True)`. The forbidden objects are every input object, each dependency exception a stand-in raised, and each caller payload.
-- **The purity test** preloads `summary_contract`, `range_summary_contract`, `derive_weight_series`, `duplicate_observation_contract`, `interpret_weight`, `interpret_source_projection`, and `tzdata`. It runs 12 scenarios twice: 4 valid ranges and 8 refusals, one of each kind. Both runs must give exactly 8 refusals and equal text.
+- **The purity test** installs the `os.environ` and `os.environb` guards before the unit is first imported, recording reads only during the calls, so a mapping the unit binds at import, such as `from os import environb`, is the guarded one. It preloads `summary_contract`, `range_summary_contract`, `derive_weight_series`, `duplicate_observation_contract`, `interpret_weight`, `interpret_source_projection`, and `tzdata`. It runs 12 scenarios twice: 4 valid ranges and 8 refusals, one of each kind. Both runs must give exactly 8 refusals and equal text.
+- **Published Interfaces only:** the suite reads dependency values through their public dataclass fields and published signatures, never their `repr` text, `vars()`, `__dict__`, slots, private constructors, or call order inside them. Scenario output and the not-mutated check render values field by field. Hostile and forged values are built with `dataclasses.replace`, `object.__new__` with `object.__setattr__` over `dataclasses.fields`, or direct construction.
 - **Timing:** no test has a time limit. The subprocesses' 600 s timeout only guards against a hang.
 
-**Passability.** A throwaway reference implementation, kept outside the repository, passes all 58 tests: the runner takes about 2 s to 3 s on the drafting machine. Of 81 incorrect implementations, 79 fail at least one test. Two pass:
+**Passability.** A throwaway reference implementation, kept outside the repository, passes all 58 tests: the runner takes about 2 s to 5 s on the drafting machine. Of 97 incorrect implementations, 94 fail at least one test. Three pass:
 - one keeps the input in an `itertools.chain` in the raising frame. The walker cannot open it (Residuals);
-- one keeps a lambda that closes over the inputs, which `del` then empties. It holds nothing, so it is not a leak.
+- one keeps a lambda that closes over the inputs, which `del` then empties. It holds nothing, so it is not a leak;
+- one reaches `summary_contract._encode` through `getattr` with a name built at run time. The static check does not see a computed name (Residuals).
 
-Three correct variants must pass and do: a public dependency class imported by an absolute spelling, the same class imported by a relative spelling, and `hashlib.sha256` bound at import.
+Five correct variants must pass and do:
+- a public dependency class imported by an absolute spelling, and the same class by a relative one;
+- `hashlib.sha256` bound at import;
+- the decoder called as `decode_weight_series_body(summary=summary)`;
+- a private refusal whose constructor takes two arguments.
 
 One gap was found and closed while drafting: an implementation without the bare-`RangeDay` refusal passed, because an iterable `RangeDay` subclass was still refused later by its item type. The suite now records any iteration of it.
 
-The 79 are:
+The 94 are:
 - **Settled decisions:**
   - Decision 1: a day without a value, or a withheld day, given no entry; evidence conditions dropped; publication conditions in the caller's order or repeated;
   - Decision 2: a withheld day plotted with its last resolved weighing;
@@ -464,7 +476,8 @@ The 79 are:
   - UTC: a naive or `ZoneInfo` time accepted, or UTC compared by equality;
   - exact types: a `RangeDay`, `HealthSummary`, or text-field subclass accepted, a `bool` sequence accepted, the `unresolved`, `policy_pending`, and `failed` counts left unchecked, publication conditions taken from any iterable, or their names compared before their types;
   - the unit's own code: a `hashlib.sha256` failure raised as `weight-range-input-invalid`, or turned into a day without a point;
-  - private helpers: a body parsed with `summary_contract._load_object`, `_encode` reached by `getattr`, or `_load_object` bound at import.
+  - private names: a body parsed with `summary_contract._load_object`, `_load_object` bound at import, a fully qualified `activity_tracker_portal.derive_weight_series._failure_boundary` read, a read through `vars(summary_contract)`, or a private module imported;
+  - the Interface: a positional call accepted, `days` given a default, or `WeightDay.point` given a default.
 - **Failures:**
   - a caller's forged public or private refusal trusted;
   - a dependency refusal passed through, raised inside the handler, or the caller's context not cleared;
@@ -472,16 +485,36 @@ The 79 are:
   - a subclass of either dependency failure taken as its refusal, or the decoder's refusal inspected by name;
   - a wrong result type from either dependency, raised as `weight-range-input-invalid` or not checked;
   - process control swallowed at the boundary, in phase 1, or around a dependency call;
-  - the input kept in the raising frame's locals, or inside a lambda default, a generator, a `functools.partial`, a tuple iterator, or a `map`.
-- **Representations:** a date, a state, or record identities shown.
-- **Purity:** a clock read on a refusal path behind a boundary that swallows every exception, and an `os.environb` read.
+  - the input kept in the raising frame's locals, or inside a lambda default, a generator, a `functools.partial`, a tuple iterator, or a `map`;
+  - a caller's exception read in phase 1 through `args` or `repr`, or a dependency's exception read through `str`, `getattr`, `==`, `hash`, or `isinstance`, each with the inspection's own failure suppressed.
+- **Representations:** a date, a state, or record identities shown, or the three `WeightRange` counts left out.
+- **Purity:** a clock read on a refusal path behind a boundary that swallows every exception, an `os.environb` read, and `os.environ` or `os.environb` read through an alias bound at import.
 
 **Implementer review resolutions.** Sol's read-only review of the pack at a6571a7 found no blocking finding and no test that a correct implementation could not pass. It made two should-fix findings and one note, and each is resolved:
 1. **Three `Coverage` counts untyped (should-fix).** The scalar cases and the hostile placements covered only `contributing`, `in_conflict`, and `quarantined`. So an implementation that left `unresolved`, `policy_pending`, and `failed` unchecked passed, and let a caller `int` subclass run inside `summarize_range`. Both now cover all six counts, written out in the suite, each with `True`, `3.0`, `"3"`, and `None` and each hook, and `summarize_range` must still never be reached. Sol's mutant now fails.
 2. **Import spelling (should-fix).** The import check recorded the module for a relative `from` import but the imported names for an absolute one, so `from activity_tracker_portal.summary_contract import HealthSummary` failed where `from .summary_contract import HealthSummary` passed. Both spellings now name the module. Both variants pass.
 3. **R14 wording (note).** R14 said an exact `RangeSummaryFailure` or `WeightSeriesFailure` after phase 1 is input-invalid, whichever dependency raised it, while R5, R7, and the refinement above make the other dependency's exact failure invariant-violated. R14 now says that only the exact failure of the dependency being called is input-invalid. The tests are unchanged.
 
-Two rules were also applied identically across the four compose packs, though the review did not raise them here: the conditional `hashlib.sha256` probe for unexpected exceptions in the unit's own code, and the ban on private `summary_contract` helpers while composing. Both are under the refinements above. The private-helper probe reads the published `summary_contract` at run time, which stays outside the binding with the other published code.
+Two rules were also applied identically across the four compose packs, though the review did not raise them here: the conditional `hashlib.sha256` probe for unexpected exceptions in the unit's own code, and the ban on private `summary_contract` helpers while composing. At Gate B round 1 the run-time helper probe was replaced by the static check of this unit's own source, under the refinements above, so the suite no longer depends on any dependency's private functions.
+
+**Gate B round 1 resolutions.** The approver objected at 552899f with five P2 and two P3 findings. Each is resolved:
+1. **Private helper names frozen (P2).** The run-time probe required `_load_object` and `_encode` by name, so a consistent rename inside `summary_contract` failed the pack. The probe and every helper replacement, count, and name are gone. A static check of this unit's own source takes their place (*Interface and private names*). It names no dependency's private function, so a consistent rename passes.
+2. **Exceptions inspectable (P2).** A composer that called `str(exc)` on a dependency's exception, or read a caller's exception in phase 1 and suppressed the failure, passed. Each poison hook now records any use while the operation runs before it raises, and no use may be recorded, in both phases (*Exceptions are never inspected*). The hooks are `__str__`, `__repr__`, `__getattribute__`, `__eq__`, `__hash__`, and the `args`, `__class__`, and `failure` properties. Seven inspection mutants, Astra's three among them, now fail.
+3. **`os.environb` alias (P2).** The purity subprocess installed its environment guards after importing the unit, so `from os import environb as _host_env` escaped them. The guards are now installed before the unit's first import and record only during the calls. Alias mutants for both mappings fail.
+4. **Decoder call spelling (P2).** The stand-ins read `args[0]`, so a keyword call `decode_weight_series_body(summary=summary)` failed although the published decoder accepts it. Every stand-in call is now read through the dependency's published signature. The keyword variant passes.
+5. **Fully qualified private read (P2).** The static check resolves aliases and dotted chains, so `activity_tracker_portal.derive_weight_series._failure_boundary` is refused, as are reads through `getattr`, `vars()`, and `__dict__` with constant names, and private-module imports.
+6. **R13 counts (P3).** A `WeightRange` repr with none of its counts passed. The suite now requires each of the three counts on a range where they differ (7, 3, and 2). Punctuation and order stay free.
+7. **Fixture provenance (P3).** The same-instant pair and the backwards week are now real derived days, written at real offsets. The remaining built days are named above as supplemental decoder-domain examples. The approved fixture rule is unchanged, and every rule they exercise is also exercised with real derived days.
+
+The coordinator's shared fixes, applied identically in the four compose packs, are also in:
+- the static private-name check (finding 1);
+- dependency values read only through published fields and signatures, with scenario output and the not-mutated check rendered field by field instead of through a dependency's `repr`;
+- private refusals forged through `cls.__new__`;
+- the inspection hooks (finding 2);
+- environment guards before import (finding 3);
+- the keyword-only call and required fields (*The call and the fields*).
+
+No change to approved semantics was needed.
 
 The implementer then reviews the pack read-only for tests a correct implementation could not pass, and those findings are resolved before freeze. The approver confirms at Gate B that:
 - the pack carries this draft;
@@ -497,12 +530,12 @@ The row's dependencies list `summary-contract` (Decision 9), and its outputs nam
 
 Not mechanically provable here; the approver confirms these in implementation review:
 - no clock, I/O, environment, or logging. A C-level clock read cannot be intercepted;
-- the module never opens a store. The suite checks that it imports, reads, binds, and calls no private name of its dependencies that it can see: a private name built at run time and used only through a dependency that is not `summary_contract` is caught only in review;
-- bodies are read only through `decode_weight_series_body`. The suite checks that the decoder is called once per valued day, that its refusals are translated, and that no private `summary_contract` helper is called while composing. An implementation that parses bodies with its own code, or with the standard library alone, and gives the same answer is caught only in review;
+- the module never opens a store. The suite checks statically that this unit's own source imports no private module and reaches no private name of a package module by a constant spelling. A name computed at run time, such as `getattr(summary_contract, "_enc" + "ode")`, or reached through `sys.modules` or another indirect lookup, is caught only in review;
+- bodies are read only through `decode_weight_series_body`. The suite checks that the decoder is called once per valued day, that its refusals are translated, and that the unit reaches no private `summary_contract` helper statically. An implementation that parses bodies with its own code, the standard library, or a dynamically reached helper, and gives the same answer, is caught only in review;
 - summaries are trusted as `build_summary` or `decode_summary` returned them (`range-summary-contract@1` Decision 8). R7's body checks catch the body cases above, but a hand-built `HealthSummary` whose header disagrees with its own header bytes or manifest is not caught;
 - `RangeSummary` and the decoder's `WeightPoint` keep their own representations. Printed directly, they show dates and record identities. R13 covers only this unit's classes;
 - no failure's traceback keeps input inside an object the walker cannot open, such as an itertools iterator.
-- a `days` object whose `__getattribute__` runs caller code. an `isinstance` check on `days` reads `__class__` through it, so the suite places hostile hooks only inside `days` and on `days`' iteration hooks, never on its attribute lookup.
+- a `days` object whose `__getattribute__` runs caller code. An `isinstance` check on `days` reads `__class__` through it, so the suite places hostile hooks only inside `days` and on `days`' iteration hooks, never on its attribute lookup.
 
 Upgrades:
 - From the first `derive-weight-series@2` summary a caller passes, every Weight range refuses with `weight-range-derivation-unsupported`. That lasts until a `compose-weight-range@2` that reads it is published. `activate-processor-generation` and `refresh-summary-state` should not activate a new Weight derivation before then.

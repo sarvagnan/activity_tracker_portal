@@ -13,6 +13,7 @@ that failures, tracebacks, and reprs carry no input.
 
 from __future__ import annotations
 
+import ast
 import collections
 import collections.abc
 import contextlib
@@ -519,34 +520,72 @@ def returning(factory):
     return behaviour
 
 
-# Private summary_contract helpers this unit may not use to read a body (Interface; Decision 1). summarize_range calls
-# the published check_publication_conditions, which needs these two at call time, so they stay real.
-SUMMARY_PRIVATE_NEEDED = frozenset({"_condition_names", "_require"})
+# ---- This unit's own source (Interface; Decision 1) ----
+
+PACKAGE = "activity_tracker_portal"
+UNIT_SOURCE = ROOT / "src" / PACKAGE / "compose_steps_range.py"
 
 
-def summary_private_helpers() -> dict:
-    """summary_contract's private functions, including the private helpers it imports."""
-    return {name: value for name, value in vars(summary_contract).items()
-            if name.startswith("_") and not name.startswith("__") and callable(value) and not isinstance(value, type)}
+def private_package_access(source: str) -> list[str]:
+    """Each place where `source` reaches a private name of a module of the package: an import of a `_` name, an
+    attribute read of a `_` name on an expression naming a package module (through an alias or fully qualified, and
+    `__dict__` included), `getattr` or `vars(...)[...]` with a constant `_` name on such a module, and `import_module`
+    or `__import__` of a private module. The source's own private names are not package-module access."""
+    tree = ast.parse(source)
+    found = []
 
+    def private_path(text: str) -> bool:
+        return any(part.startswith("_") for part in text.split(".") if part)
 
-@contextlib.contextmanager
-def private_helpers_forbidden():
-    """Replace every private summary_contract function, except those summarize_range needs, with a stand-in that
-    records its call and raises. The list of calls is yielded."""
-    used = []
+    modules = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            path = node.module or ""
+            if not (node.level > 0 or path.split(".")[0] == PACKAGE):
+                continue
+            if private_path(path):
+                found.append(f"import from {'.' * node.level}{path}")
+            for alias in node.names:
+                if alias.name.startswith("_"):
+                    found.append(f"import {alias.name}")
+                elif path in ("", PACKAGE):
+                    modules.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0] != PACKAGE:
+                    continue
+                if private_path(alias.name):
+                    found.append(f"import {alias.name}")
+                modules.add(alias.asname or PACKAGE)
 
-    def forbidden(name):
-        def guard(*args, **kwargs):
-            used.append(name)
-            raise AssertionError(f"summary_contract.{name} was used")
-        return guard
+    def names_module(expr) -> bool:
+        if isinstance(expr, ast.Name):
+            return expr.id in modules or expr.id == PACKAGE
+        if isinstance(expr, ast.Attribute):
+            return not expr.attr.startswith("_") and names_module(expr.value)
+        return False
 
-    with contextlib.ExitStack() as stack:
-        for name in summary_private_helpers():
-            if name not in SUMMARY_PRIVATE_NEEDED:
-                stack.enter_context(mock.patch.object(summary_contract, name, forbidden(name)))
-        yield used
+    def private_constant(expr) -> bool:
+        return isinstance(expr, ast.Constant) and isinstance(expr.value, str) and expr.value.startswith("_")
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr.startswith("_") and names_module(node.value):
+            found.append(f"attribute {node.attr}")
+        elif isinstance(node, ast.Call):
+            func = node.func
+            name = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else ""
+            if name in ("getattr", "hasattr", "setattr") and len(node.args) >= 2 and names_module(node.args[0]) \
+                    and private_constant(node.args[1]):
+                found.append(f"{name} {node.args[1].value}")
+            if name in ("import_module", "__import__") and node.args and isinstance(node.args[0], ast.Constant) \
+                    and isinstance(node.args[0].value, str) and private_path(node.args[0].value) \
+                    and (node.args[0].value.startswith(".") or node.args[0].value.split(".")[0] == PACKAGE):
+                found.append(f"{name} {node.args[0].value}")
+        elif isinstance(node, ast.Subscript) and private_constant(node.slice) and isinstance(node.value, ast.Call) \
+                and isinstance(node.value.func, ast.Name) and node.value.func.id == "vars" and node.value.args \
+                and names_module(node.value.args[0]):
+            found.append(f"vars {node.slice.value}")
+    return found
 
 
 class CallerFailure(BaseException):
@@ -582,6 +621,52 @@ class CountingIterable:
     def __iter__(self):
         self.opened += 1
         return iter(self.items)
+
+
+def forged_refusal(name, cls=None):
+    """This module's private refusal, or a subclass, carrying `name`, built without calling its constructor."""
+    cls = module._Refusal if cls is None else cls
+    refusal = cls.__new__(cls)
+    BaseException.args.__set__(refusal, (name,))
+    return refusal
+
+
+HOOKS = ("__str__", "__repr__", "__getattribute__", "__eq__", "__hash__", "args", "__class__")
+
+
+def recording_exception(base: type, hook: str, calls: list, armed: list, payload):
+    """An exception of a subclass of `base` whose `hook` records its call while `armed[0]` is true, and otherwise
+    behaves as the base's. Built before it is armed."""
+    def note():
+        if armed[0]:
+            calls.append(hook)
+    if hook == "__getattribute__":
+        def member(self, name):
+            note()
+            return base.__getattribute__(self, name)
+    elif hook in ("__str__", "__repr__"):
+        def member(self):
+            note()
+            return getattr(base, hook)(self)
+    elif hook == "__eq__":
+        def member(self, other):
+            note()
+            return self is other
+    elif hook == "__hash__":
+        def member(self):
+            note()
+            return id(self)
+    elif hook == "args":
+        member = property(lambda self: (note(), BaseException.args.__get__(self))[1])
+    else:
+        member = property(lambda self: (note(), type(self))[1])
+    namespace = {hook: member}
+    if hook == "__eq__":
+        namespace["__hash__"] = lambda self: id(self)
+    kind = type("Recording" + base.__name__, (base,), namespace)
+    if base is module._Refusal:
+        return forged_refusal(payload, kind)
+    return kind(payload)
 
 
 def hostile_value(base: type, value, hook: str, calls: list, raised: type):
@@ -653,6 +738,17 @@ def scenario_inputs() -> list[tuple[str, dict]]:
     ]
 
 
+def rendered(value):
+    """A value's public fields as JSON-ready data, for comparison across processes."""
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {item.name: rendered(getattr(value, item.name)) for item in dataclasses.fields(value)}
+    if isinstance(value, tuple):
+        return [rendered(item) for item in value]
+    if isinstance(value, date):
+        return value.isoformat()
+    return value
+
+
 def scenario_text(calls=None) -> str:
     """Every scenario call's result, rendered as text for comparison across processes."""
     out = []
@@ -668,7 +764,7 @@ def scenario_text(calls=None) -> str:
             else:
                 with summarize_replaced(raising(lambda: RangeSummaryFailure("range-input-invalid"))):
                     result = compose_steps_range(**given)
-            out.append([repr(result), repr(result.range_summary), result.total_steps,
+            out.append([repr(result), rendered(result.range_summary), result.total_steps,
                         [[day.local_date.isoformat(), day.primary_state, list(day.evidence_conditions),
                           list(day.publication_conditions), day.steps] for day in result.days]])
         except StepsRangeFailure as failure:
@@ -968,7 +1064,13 @@ class Checks(unittest.TestCase):
             raised.append(factory())
             raise raised[-1]
 
-        with mock.patch.object(hashlib, "sha256", failing):
+        real_sha256 = hashlib.sha256
+
+        def unpatched(real, kwargs):
+            with mock.patch.object(hashlib, "sha256", real_sha256):
+                return real(**kwargs)
+
+        with summarize_replaced(unpatched), mock.patch.object(hashlib, "sha256", failing):
             try:
                 outcome = compose_steps_range(period=period, days=days)
             except StepsRangeFailure as failure:
@@ -1169,8 +1271,10 @@ class Environ(collections.abc.MutableMapping):
         self.inner, self.reads = inner, environment_reads
     def note(self, key):
         # A module's own top-level code may read the environment while it is being imported.
-        if not loading():
+        if phase[0] == "calls" and not loading():
             self.reads.append(str(key)[:40])
+    def copy(self):
+        return dict(self.inner)
     def __getitem__(self, key):
         self.note(key); return self.inner[key]
     def __setitem__(self, key, value):
@@ -1198,17 +1302,18 @@ for name in ("time", "time_ns", "monotonic", "monotonic_ns", "perf_counter", "pe
 time.gmtime = explicit(time.gmtime, 0, "time.gmtime")
 time.asctime = explicit(time.asctime, 0, "time.asctime")
 time.strftime = explicit(time.strftime, 1, "time.strftime")
-import activity_tracker_portal.compose_steps_range as module
-import test_compose_steps_range_1 as t
-# Every input is built, through the published processor and derivation, before the calls begin.
-calls = t.scenario_inputs()
 # Both the text mapping and, where the platform has one, the bytes mapping are guarded, so os.getenv and
-# os.getenvb are covered too.
+# os.getenvb are covered too. They are guarded before the unit is imported, so a name it binds at import, such as
+# `from os import environb`, is the guarded mapping.
 original = os.environ
 os.environ = Environ(original)
 original_bytes = os.environb if os.supports_bytes_environ else None
 if original_bytes is not None:
     os.environb = Environ(original_bytes)
+import activity_tracker_portal.compose_steps_range as module
+import test_compose_steps_range_1 as t
+# Every input is built, through the published processor and derivation, before the calls begin.
+calls = t.scenario_inputs()
 phase[0] = "calls"
 try:
     first = t.scenario_text(calls)
@@ -1297,8 +1402,8 @@ class R3Constants(unittest.TestCase):
         self.assertIn(RECORD_TYPE, summary_contract.MEASURES[MEASURE])
         self.assertEqual(DAILY_STEPS_MAX, 2**53 - 1)
         # No state, condition, or period name of its own: any other public tuple of names is a dependency's object.
-        shared = [value for owner in (summary_contract, range_summary_contract)
-                  for value in vars(owner).values() if type(value) in (tuple, frozenset)]
+        shared = [getattr(owner, name) for owner in (summary_contract, range_summary_contract)
+                  for name in owner.__all__ if type(getattr(owner, name)) in (tuple, frozenset)]
         for name, value in vars(module).items():
             if name.startswith("_") or name in ("FAILURES", "SUPPORTED_DERIVATION_VERSIONS"):
                 continue
@@ -1558,8 +1663,10 @@ class R5RangeChecks(Checks):
     def test_range_summary_is_summarize_ranges(self) -> None:
         period = custom(D0, D0 + timedelta(days=9))
         givens = [derived("measured", D0), built(DaySpec(D0 + timedelta(days=2), "partial", steps=99, first_id=21)),
-                  derived("unresolved", D0 + timedelta(days=5))]
-        conditions = [["superseded", "conflicted", "superseded"], ("refresh-failed",), {"conflicted", "superseded"}]
+                  derived("unresolved", D0 + timedelta(days=5)), derived("missing", D0 + timedelta(days=7))]
+        conditions = [["superseded", "conflicted", "superseded"], ("refresh-failed",),
+                      {"conflicted", "superseded", "reconciliation-pending"},
+                      frozenset({"newer-evidence-pending", "refresh-failed", "reconciliation-failed"})]
         givens = [g.attached(c) for g, c in zip(givens, conditions)]
         days = [g.day() for g in givens]
         returned = []
@@ -1583,10 +1690,8 @@ class R5RangeChecks(Checks):
             self.assertIsNot(passed, day)
             self.assertIs(passed.summary, day.summary)
             self.assertIs(type(passed.publication_conditions), tuple)
-            if type(day.publication_conditions) in (list, tuple):
-                self.assertEqual(passed.publication_conditions, tuple(day.publication_conditions))
-            else:
-                self.assertEqual(sorted(passed.publication_conditions), sorted(day.publication_conditions))
+            # A list or tuple as given; a set or frozenset in its iteration order, which is stable in this process.
+            self.assertEqual(passed.publication_conditions, tuple(day.publication_conditions))
         self.assertIs(result.range_summary, returned[0])
         # An equal but distinct RangeSummary from summarize_range is the very object returned.
         copies = []
@@ -1767,15 +1872,36 @@ class R7ReadingBodies(Checks):
         givens = [derived(kind, day, (1000 + k, 7 + k, 3)) for k, (kind, day) in enumerate(zip(DERIVED_KINDS, dates))]
         self.composed(period, givens)
         self.composed(period, [decoded(g) for g in givens])
-        # The unit reads bodies with its own code: summary_contract's private helpers are neither bound nor used.
-        private = summary_private_helpers()
-        for name, value in vars(module).items():
-            self.assertFalse(any(value is helper for helper in private.values()), name)
-        decoded_givens = [decoded(g) for g in givens]
-        with private_helpers_forbidden() as used:
-            self.composed(period, givens)
-            self.composed(period, decoded_givens)
-        self.assertEqual(used, [])
+        # The unit reads bodies with its own code: its source reaches no private name of another package module.
+        self.assertEqual(private_package_access(UNIT_SOURCE.read_text(encoding="utf-8")), [])
+        # The check itself finds each form of access.
+        allowed = ("from . import derive_daily_steps, range_summary_contract, summary_contract\n"
+                   "import hashlib\nclass _Refusal(Exception): pass\ndef _read(body):\n    return _Refusal, hashlib._hashlib\n"
+                   "x = summary_contract.MEASURES\ny = getattr(summary_contract, 'PUBLICATION_CONDITIONS')\n")
+        self.assertEqual(private_package_access(allowed), [])
+        refused = [
+            "from .summary_contract import _encode",
+            "from activity_tracker_portal.summary_contract import _load_object as load",
+            "from . import _interpret_projection_json",
+            "from ._interpret_projection_json import _number",
+            "import activity_tracker_portal._interpret_projection_json",
+            "from . import summary_contract\nsummary_contract._encode({})",
+            "from . import summary_contract as sc\nsc._load_object(b'')",
+            "from activity_tracker_portal import summary_contract as sc\nsc._encode",
+            "import activity_tracker_portal.summary_contract\nactivity_tracker_portal.summary_contract._encode",
+            "import activity_tracker_portal.summary_contract as sc\nsc._encode",
+            "from . import summary_contract\ngetattr(summary_contract, '_encode')",
+            "from . import summary_contract\nvars(summary_contract)['_encode']",
+            "from . import summary_contract\nsummary_contract.__dict__['_encode']",
+            "import importlib\nimportlib.import_module('activity_tracker_portal._interpret_projection_json')",
+            "import importlib\nimportlib.import_module('._interpret_projection_json', 'activity_tracker_portal')",
+            "__import__('activity_tracker_portal._interpret_projection_json')",
+            "from . import range_summary_contract\nrange_summary_contract._checked_period_dates",
+            "from . import derive_daily_steps\nderive_daily_steps._Refusal",
+        ]
+        for source in refused:
+            with self.subTest(refused=source):
+                self.assertNotEqual(private_package_access(source), [])
         # Single-record days at the processor's count bounds, and sums near the top of its range.
         for counts in ((1, 1, 1), (interpret_steps.COUNT_MAX, interpret_steps.COUNT_MAX, 1),
                        (interpret_steps.COUNT_MIN, interpret_steps.COUNT_MAX, 1), (999_983, 1, 1)):
@@ -1838,9 +1964,6 @@ class R7ReadingBodies(Checks):
                 given = built(DaySpec(D0, steps=total, first_id=11))
                 self.composed(period, [given])
                 self.composed(period, [decoded(given)])
-                with private_helpers_forbidden() as used:
-                    self.composed(period, [given])
-                self.assertEqual(used, [])
         refused = {
             "zero": steps_body(0),
             "2^53": steps_body(SAFE + 1),
@@ -2092,6 +2215,22 @@ class R12ResultValue(unittest.TestCase):
                 self.assertTrue(dataclasses.is_dataclass(cls))
                 self.assertTrue(cls.__dataclass_params__.frozen)
                 self.assertEqual([f.name for f in dataclasses.fields(cls)], names)
+                for item in dataclasses.fields(cls):
+                    self.assertIs(item.default, dataclasses.MISSING, item.name)
+                    self.assertIs(item.default_factory, dataclasses.MISSING, item.name)
+        # The operation takes exactly its two keyword-only arguments; any other call is a TypeError, not a failure.
+        period, givens = base_range()
+        days = [g.day() for g in givens]
+        for label, call in (("positional", lambda: compose_steps_range(period, days)),
+                            ("positional period", lambda: compose_steps_range(period, days=days)),
+                            ("no days", lambda: compose_steps_range(period=period)),
+                            ("no period", lambda: compose_steps_range(days=days)),
+                            ("nothing", lambda: compose_steps_range()),
+                            ("another keyword", lambda: compose_steps_range(period=period, days=days, today=D0))):
+            with self.subTest(call=label):
+                with self.assertRaises(TypeError) as caught:
+                    call()
+                self.assertNotIsInstance(caught.exception, StepsRangeFailure)
         for name in RANGE_FIELDS:
             self.assertNotRegex(name, r"bytes|digest|sha256|watermark|primary_state|mean|average|rate")
         # No public encoder or decoder is defined here. Names imported from elsewhere are not checked.
@@ -2133,9 +2272,8 @@ class R12ResultValue(unittest.TestCase):
             for text in (repr(entry), str(entry)):
                 self.assertRegex(text, r"^\W*StepsDay\W*$")
         for name in FAILURES:
-            for text in (repr(StepsRangeFailure(name)), str(StepsRangeFailure(name))):
-                self.assertRegex(text, r"^\W*(StepsRangeFailure\W*)?" + re.escape(name) + r"\W*$")
-        self.assertEqual(str(StepsRangeFailure(INVALID)), INVALID)
+            self.assertRegex(repr(StepsRangeFailure(name)), r"^StepsRangeFailure\W*" + re.escape(name) + r"\W*$")
+            self.assertEqual(str(StepsRangeFailure(name)), name)
 
 
 # ---- R13 ----
@@ -2153,12 +2291,38 @@ class R13FailureBoundary(Checks):
             else:
                 payload = NamedFailure(FAILURES[1])
                 payload.marker = marker
-            for failure_type in (StepsRangeFailure, module._Refusal, RangeSummaryFailure, ValueError, TypeError,
-                                 StopIteration):
-                out.append((f"{failure_type.__name__} {payload_kind}", failure_type, payload))
+            for label, failure_type in (("StepsRangeFailure", StepsRangeFailure), ("_Refusal", forged_refusal),
+                                        ("RangeSummaryFailure", RangeSummaryFailure), ("ValueError", ValueError),
+                                        ("TypeError", TypeError), ("StopIteration", StopIteration)):
+                out.append((f"{label} {payload_kind}", failure_type, payload))
         return out
 
+    def recording_probe(self, phase: int) -> None:
+        """Caller exceptions (phase 1) and summarize_range exceptions (phase 2) whose `__str__`, `__repr__`,
+        `__getattribute__`, `__eq__`, `__hash__`, `args`, or `__class__` record their use: the unit uses none of them."""
+        period, givens = base_range()
+        days = [g.day() for g in givens]
+        bases = (ValueError, StepsRangeFailure, module._Refusal, RangeSummaryFailure, CallerFailure)
+        for base in bases:
+            for hook in HOOKS:
+                with self.subTest(base=base.__name__, hook=hook, phase=phase):
+                    calls, armed = [], [False]
+                    raised = recording_exception(base, hook, calls, armed, MARKER_TEXT.encode().decode())
+                    if phase == 1:
+                        given, behaviour, expected = RaisingIterable(lambda payload: raised, MARKER_TEXT, "next"), None, INVALID
+                    else:
+                        given, behaviour, expected = days, raising(lambda: raised), INVARIANT
+                    forbidden = input_objects(period, given) | {id(raised)}
+                    armed[0] = True
+                    try:
+                        failure = self.captured(period, given, behaviour)
+                    finally:
+                        armed[0] = False
+                    self.assertEqual(calls, [], "the unit inspected the exception")
+                    self.check_failure(failure, expected, forbidden)
+
     def test_caller_raised_failures_are_input_invalid_and_never_inspected(self) -> None:
+        self.recording_probe(1)
         period, givens = base_range()
         for label, failure_type, payload in self.caller_cases():
             for stage in ("iter", "next"):
@@ -2187,14 +2351,16 @@ class R13FailureBoundary(Checks):
         factories = []
         for base in (StepsRangeFailure, module._Refusal):
             for name in FAILURES:
-                factories.append((f"{base.__name__} {name}", lambda base=base, name=name: base(name.encode().decode())))
+                factories.append((f"{base.__name__} {name}", lambda base=base, name=name: (
+                    forged_refusal(name.encode().decode()) if base is module._Refusal else base(name.encode().decode()))))
             for attribute in ("args", "failure", "__str__"):
                 def poison(base=base, attribute=attribute):
                     def explode(*args):
                         raise ValueError(MARKER_TEXT)
                     # Construct before poisoning: the public constructor assigns failure.
                     subtype = type("PoisonedFailure", (base,), {})
-                    value = subtype(FAILURES[1].encode().decode())
+                    value = (forged_refusal(FAILURES[1].encode().decode(), subtype) if base is module._Refusal
+                             else subtype(FAILURES[1].encode().decode()))
                     setattr(subtype, attribute, explode if attribute == "__str__" else property(explode))
                     return value
                 factories.append((f"poisoned {base.__name__} {attribute}", poison))
@@ -2372,6 +2538,7 @@ class R13FailureBoundary(Checks):
                 self.in_contexts(lambda: self.assert_safe_failure(expected, period, days, behaviour=behaviour))
 
     def test_upstream_misbehaviour_is_invariant_violated(self) -> None:
+        self.recording_probe(2)
         period, givens = base_range()
         days = [g.day() for g in givens]
         subclass = type("CallerRangeFailure", (RangeSummaryFailure,), {})
@@ -2386,10 +2553,10 @@ class R13FailureBoundary(Checks):
         ]
         for name in FAILURES:
             raised.append((f"StepsRangeFailure {name}", lambda name=name: StepsRangeFailure(name)))
-            raised.append((f"_Refusal {name}", lambda name=name: module._Refusal(name)))
+            raised.append((f"_Refusal {name}", lambda name=name: forged_refusal(name)))
         returned = [
             ("None", lambda result: None),
-            ("a dict", lambda result: dict(vars(result)) if hasattr(result, "__dict__") else {}),
+            ("a dict", lambda result: {f.name: getattr(result, f.name) for f in dataclasses.fields(result)}),
             ("a tuple", lambda result: dataclasses.astuple(result)),
             ("a subclass", lambda result: summary_subclass(*(getattr(result, f.name)
                                                              for f in dataclasses.fields(result)))),

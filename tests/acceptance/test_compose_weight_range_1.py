@@ -20,6 +20,7 @@ import contextlib
 import dataclasses
 import functools
 import hashlib
+import inspect
 import itertools
 import json
 import os
@@ -632,11 +633,26 @@ def measured_withheld(on: date) -> HealthSummary:
                    extra=("contributing",))
 
 
+def render(value):
+    """A value as plain JSON data, read through its public dataclass fields: never a dependency's repr text."""
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        return {item.name: render(getattr(value, item.name)) for item in dataclasses.fields(value)}
+    if isinstance(value, (tuple, list)):
+        return [render(item) for item in value]
+    if type(value) is date:
+        return value.isoformat()
+    if type(value) is datetime:
+        return value.isoformat()
+    if type(value) is float:
+        return value.hex()
+    return value
+
+
 def plain(result: WeightRange) -> list:
     def point(value):
         return None if value is None else [value.instant_ns, value.weight_grams.hex(), list(value.record_ids)]
 
-    return [result.composition_version, repr(result.range_summary),
+    return [result.composition_version, render(result.range_summary),
             [[entry.local_date.isoformat(), entry.primary_state, list(entry.evidence_conditions),
               list(entry.publication_conditions), point(entry.point)] for entry in result.days],
             None if result.latest is None else [result.latest.local_date.isoformat(), point(result.latest.point)]]
@@ -671,13 +687,15 @@ class Spy:
     """Calls through to the original, recording each call; `behaviour` may replace the call."""
 
     def __init__(self, original, behaviour=None) -> None:
-        self.original, self.behaviour, self.calls, self.raised = original, behaviour, [], []
+        self.original, self.behaviour, self.calls, self.raised, self.bound = original, behaviour, [], [], []
 
     def __call__(self, *args, **kwargs):
         # One-shot iterables are read once here, so the record and the original call see the same values.
         args = tuple(list(a) if isinstance(a, collections.abc.Iterator) else a for a in args)
         kwargs = {k: list(v) if isinstance(v, collections.abc.Iterator) else v for k, v in kwargs.items()}
         self.calls.append((args, kwargs))
+        # Each call is read through the published signature, so any spelling it accepts records the same arguments.
+        self.bound.append(dict(inspect.signature(self.original).bind(*args, **kwargs).arguments))
         if self.behaviour is None:
             return self.original(*args, **kwargs)
         return self.behaviour(self, args, kwargs)
@@ -719,6 +737,11 @@ def range_spy(behaviour=None) -> tuple[object, str, Spy]:
     return range_summary_contract, "summarize_range", Spy(range_summary_contract.summarize_range, behaviour)
 
 
+def decoded(spy: Spy) -> list:
+    """The summary each decoder call was given, however the call spelled it."""
+    return [arguments["summary"] for arguments in spy.bound]
+
+
 def decoder_spy(behaviour=None) -> tuple[object, str, Spy]:
     return derive_weight_series, "decode_weight_series_body", Spy(derive_weight_series.decode_weight_series_body,
                                                                   behaviour)
@@ -737,28 +760,202 @@ def forged_classes() -> list[type]:
 DEPENDENCY_MODULES = ("range_summary_contract", "derive_weight_series", "summary_contract")
 
 
-def private_summary_helpers() -> list[str]:
-    """summary-contract@1's private functions, apart from those summarize_range itself calls while it runs."""
-    names = [name for name, value in vars(summary_contract).items()
-             if name.startswith("_") and not name.startswith("__") and isinstance(value, types.FunctionType)
-             and value.__module__ == summary_contract.__name__]
-    days = range_days(week_fixtures(), [["refresh-failed", "conflicted"]] * 7)
-    unused = []
-    for name in names:
-        with replaced(summary_contract, name, forbidden_helper(name, [])):
-            try:
-                summarize_range(measure="weight-series", record_type="weight", period=WEEK, days=days)
-            except RangeSummaryFailure:
+PACKAGE = "activity_tracker_portal"
+
+
+def is_private(name: str) -> bool:
+    return name.startswith("_") and not (name.startswith("__") and name.endswith("__"))
+
+
+def static_access(source: str, own: str = "compose_weight_range") -> tuple[set[str], list[str]]:
+    """The package modules a source names, and each private name of a package module it reaches statically.
+
+    Imports, relative or absolute, and module aliases are resolved first. A private name is reached by importing it
+    from a package module; by reading it as an attribute of an expression that names a package module, including a
+    fully qualified chain; by `getattr`, `hasattr`, `vars(...)[...]`, or `__dict__` with a constant name; or by
+    importing a private module, with `import`, `importlib.import_module`, or `__import__`. The module's own names are
+    allowed. A name computed at run time is not seen (Residuals).
+    """
+    tree = ast.parse(source)
+    modules: set[str] = set()
+    findings: list[str] = []
+    aliases: dict[str, str] = {}
+
+    def note(dotted: str) -> None:
+        parts = dotted.split(".")
+        if len(parts) >= 2 and parts[1] != own:
+            modules.add(parts[1])
+        if any(is_private(part) for part in parts[1:]):
+            findings.append("private module " + dotted)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == PACKAGE or alias.name.startswith(PACKAGE + "."):
+                    note(alias.name)
+                    if alias.asname:
+                        aliases[alias.asname] = alias.name
+                    else:
+                        aliases[PACKAGE] = PACKAGE
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                base = PACKAGE + ("." + node.module if node.module else "")
+            elif node.module == PACKAGE or (node.module or "").startswith(PACKAGE + "."):
+                base = node.module
+            else:
                 continue
-        unused.append(name)
-    return unused
+            for alias in node.names:
+                if base == PACKAGE:
+                    note(PACKAGE + "." + alias.name)
+                    aliases[alias.asname or alias.name] = PACKAGE + "." + alias.name
+                else:
+                    note(base)
+                    if is_private(alias.name):
+                        findings.append(f"import {alias.name} from {base}")
+
+    def import_call(node) -> tuple[str, str] | None:
+        """(callee, module name) for `__import__` or `import_module` with a constant module name."""
+        if not (isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant)
+                and isinstance(node.args[0].value, str)):
+            return None
+        func = node.func
+        callee = func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+        name = node.args[0].value
+        if callee == "__import__":
+            return callee, name
+        if callee == "import_module":
+            return callee, PACKAGE + name if name.startswith(".") else name
+        return None
+
+    def module_of(expr) -> str | None:
+        if isinstance(expr, ast.Name):
+            return aliases.get(expr.id)
+        if isinstance(expr, ast.Attribute):
+            base = module_of(expr.value)
+            return base + "." + expr.attr if base == PACKAGE else None
+        call = import_call(expr)
+        if call and (call[1] == PACKAGE or call[1].startswith(PACKAGE + ".")):
+            return PACKAGE if call[0] == "__import__" else call[1]
+        return None
+
+    def foreign(module: str | None) -> bool:
+        return module is not None and module.split(".")[-1] != own
+
+    def namespace_of(expr):
+        """The module whose namespace `vars(module)` or `module.__dict__` is."""
+        if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name) and expr.func.id == "vars" and expr.args:
+            return module_of(expr.args[0])
+        if isinstance(expr, ast.Attribute) and expr.attr == "__dict__":
+            return module_of(expr.value)
+        return None
+
+    def constant(expr) -> str:
+        return expr.value if isinstance(expr, ast.Constant) and isinstance(expr.value, str) else ""
+
+    for node in ast.walk(tree):
+        call = import_call(node)
+        if call and (call[1] == PACKAGE or call[1].startswith(PACKAGE + ".")):
+            note(call[1])
+        if isinstance(node, ast.Attribute):
+            module = module_of(node)
+            if module and module != PACKAGE:
+                note(module)
+            if is_private(node.attr) and foreign(module_of(node.value)):
+                findings.append(f"{module_of(node.value)}.{node.attr}")
+        elif isinstance(node, ast.Call):
+            func = node.func
+            if (isinstance(func, ast.Name) and func.id in ("getattr", "hasattr", "setattr", "delattr")
+                    and len(node.args) >= 2 and foreign(module_of(node.args[0]))
+                    and is_private(constant(node.args[1]))):
+                findings.append(f"{func.id}({module_of(node.args[0])}, {constant(node.args[1])})")
+            if (isinstance(func, ast.Attribute) and func.attr in ("get", "pop", "setdefault", "__getitem__")
+                    and foreign(namespace_of(func.value)) and node.args and is_private(constant(node.args[0]))):
+                findings.append(f"namespace of {namespace_of(func.value)}: {constant(node.args[0])}")
+        elif isinstance(node, ast.Subscript):
+            if foreign(namespace_of(node.value)) and is_private(constant(node.slice)):
+                findings.append(f"namespace of {namespace_of(node.value)}: {constant(node.slice)}")
+    return modules, findings
 
 
-def forbidden_helper(name: str, calls: list):
-    def helper(*args, **kwargs):
-        calls.append(name)
-        raise AssertionError(f"summary_contract.{name} was called")
-    return helper
+# Sources the static check must refuse, and equivalent ones it must allow.
+PRIVATE_CONTROLS = (
+    "from .summary_contract import _load_object",
+    "from activity_tracker_portal.summary_contract import _encode as encode",
+    "from . import summary_contract as s\ns._encode({})",
+    "from activity_tracker_portal import derive_weight_series as d\nd._require",
+    "import activity_tracker_portal.derive_weight_series\nactivity_tracker_portal.derive_weight_series._failure_boundary",
+    "import activity_tracker_portal.summary_contract as sc\nsc._digest",
+    "from . import summary_contract\ngetattr(summary_contract, '_encode')",
+    "from . import range_summary_contract\nvars(range_summary_contract)['_require_input']",
+    "from . import summary_contract\nsummary_contract.__dict__.get('_load_object')",
+    "from ._interpret_projection_json import _number",
+    "import activity_tracker_portal._interpret_projection_json",
+    "import importlib\nimportlib.import_module('activity_tracker_portal._interpret_projection_json')",
+    "__import__('activity_tracker_portal.summary_contract').summary_contract._encode",
+)
+PUBLIC_CONTROLS = (
+    "from activity_tracker_portal.summary_contract import HealthSummary as _HealthSummary\n_HealthSummary",
+    "from .summary_contract import HealthSummary as _HealthSummary\n_HealthSummary",
+    "from . import summary_contract\nsummary_contract.__name__\nsummary_contract.HealthSummary",
+    "import hashlib\nhashlib._hashlib\ndef _own():\n    return _own\nclass _Refusal(Exception):\n    pass",
+    "import activity_tracker_portal.compose_weight_range as me\nme._Refusal",
+)
+
+
+INSPECTIONS: list[str] = []
+INSPECTION_HOOKS = ("__str__", "__repr__", "__getattribute__", "__eq__", "__hash__", "args", "__class__", "failure")
+
+
+def own_private_classes() -> list[type]:
+    return [cls for cls in own_exception_classes() if cls is not WeightRangeFailure]
+
+
+def forge(cls: type, name) -> BaseException:
+    """An instance of `cls` carrying `name`. This module's private classes are built without calling their
+    constructor, whatever its signature; every other class through its published one."""
+    if any(issubclass(cls, private) for private in own_private_classes()):
+        value = cls.__new__(cls)
+        value.args = (name,)
+        return value
+    return cls(name)
+
+
+def inspectable(base: type, hook: str) -> BaseException:
+    """An instance of a subclass of `base` whose `hook` records each use while the operation runs, then raises."""
+    def record():
+        INSPECTIONS.append(f"{base.__name__}.{hook}")
+        raise ValueError(MARKER_TEXT)
+
+    def class_of(self):
+        if ARMED[0]:
+            record()
+        return type(self)
+    namespace = {"__class__": property(class_of)} if hook == "__class__" else {}
+    subtype = type("Inspectable" + base.__name__, (base,), namespace)
+    value = forge(subtype, MARKER_TEXT)
+    if hook == "__getattribute__":
+        def guard(self, attribute):
+            if ARMED[0]:
+                record()
+            return BaseException.__getattribute__(self, attribute)
+        subtype.__getattribute__ = guard
+    elif hook in ("args", "failure"):
+        def getter(self):
+            if ARMED[0]:
+                record()
+            if hook == "args":
+                return BaseException.args.__get__(self)
+            return object.__getattribute__(self, "__dict__").get("failure")
+        setattr(subtype, hook, property(getter))
+    elif hook != "__class__":
+        original = getattr(base, hook)
+
+        def method(self, *args):
+            if ARMED[0]:
+                record()
+            return original(self, *args)
+        setattr(subtype, hook, method)
+    return value
 
 
 FORGED_NAMES = FAILURES + range_summary_contract.FAILURES + derive_weight_series.FAILURES
@@ -785,16 +982,6 @@ class RaisingIterable:
 
     def __next__(self):
         raise self.factory()
-
-
-def poisoned(base: type, attribute: str) -> BaseException:
-    """An instance of a subclass of `base` whose `args`, `failure`, or `__str__` raises when read."""
-    def explode(*args):
-        raise ValueError(MARKER_TEXT)
-    subtype = type("PoisonedFailure", (base,), {})
-    value = subtype(MARKER_TEXT)
-    setattr(subtype, attribute, explode if attribute == "__str__" else property(explode))
-    return value
 
 
 # ---- Hostile subclasses (R4) ----
@@ -1433,8 +1620,9 @@ class Environ(collections.abc.MutableMapping):
     def __init__(self, inner):
         self.inner, self.reads = inner, environment_reads
     def note(self, key):
-        # A module's own top-level code may read the environment while it is being imported.
-        if not loading():
+        # Reads are recorded only while the operation runs. A module's own top-level code may read the environment
+        # while it is being imported, even lazily during the calls.
+        if phase[0] == "calls" and not loading():
             self.reads.append(str(key)[:40])
     def __getitem__(self, key):
         self.note(key); return self.inner[key]
@@ -1463,17 +1651,19 @@ for name in ("time", "time_ns", "monotonic", "monotonic_ns", "perf_counter", "pe
 time.gmtime = explicit(time.gmtime, 0, "time.gmtime")
 time.asctime = explicit(time.asctime, 0, "time.asctime")
 time.strftime = explicit(time.strftime, 1, "time.strftime")
-import activity_tracker_portal.compose_weight_range as module
-import test_compose_weight_range_1 as t
-# The daily summaries are derived by the published units before the calls begin.
-inputs = t.scenario_inputs()
 # Both the text mapping and, where the platform has one, the bytes mapping are guarded, so os.getenv and
-# os.getenvb are covered too.
+# os.getenvb are covered too. The guards are installed before the unit is first imported, so a mapping it binds at
+# import, such as `from os import environb`, is the guarded one.
 original = os.environ
 os.environ = Environ(original)
 original_bytes = os.environb if os.supports_bytes_environ else None
 if original_bytes is not None:
     os.environb = Environ(original_bytes)
+assert "activity_tracker_portal.compose_weight_range" not in sys.modules
+import activity_tracker_portal.compose_weight_range as module
+import test_compose_weight_range_1 as t
+# The daily summaries are derived by the published units before the calls begin.
+inputs = t.scenario_inputs()
 phase[0] = "calls"
 first = t.scenario_text(inputs)
 second = t.scenario_text(inputs)
@@ -1500,12 +1690,12 @@ print(json.dumps({"events": events, "clock": clocks, "environment": environment_
         given = list(days)
         before = [(id(item), id(item.summary), id(item.publication_conditions), repr(item.publication_conditions),
                    item.summary.header_bytes, item.summary.evidence_bytes, item.summary.body_bytes,
-                   item.summary.summary_sha256, repr(item.summary.header)) for item in given]
+                   item.summary.summary_sha256, render(item.summary.header)) for item in given]
         self.composed(WEEK, week, publications, given=given)
         self.assertEqual([id(item) for item in given], [id(item) for item in days])
         self.assertEqual([(id(item), id(item.summary), id(item.publication_conditions),
                            repr(item.publication_conditions), item.summary.header_bytes, item.summary.evidence_bytes,
-                           item.summary.body_bytes, item.summary.summary_sha256, repr(item.summary.header))
+                           item.summary.body_bytes, item.summary.summary_sha256, render(item.summary.header))
                           for item in given], before)
         self.assertEqual(publications[0], ["superseded", "conflicted", "superseded"])
 
@@ -1555,42 +1745,30 @@ class R3Constants(unittest.TestCase):
         self.assertIs(SUPPORTED_DERIVATION_VERSIONS[0], derive_weight_series.DERIVATION_VERSION)
         # The Interface: it imports these three published modules from the package, and nothing else from it. A
         # relative or an absolute spelling of the same import names the same module.
-        tree = ast.parse(MODULE_SOURCE)
-        imported, aliases, private_imports = set(), set(DEPENDENCY_MODULES), []
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom):
-                module = node.module or ""
-                if node.level:
-                    package = module.split(".")[0] if module else None
-                elif module == "activity_tracker_portal" or module.startswith("activity_tracker_portal."):
-                    package = module.split(".")[1] if "." in module else None
-                else:
-                    continue
-                if package is None:
-                    imported.update(alias.name for alias in node.names)
-                    aliases.update(alias.asname or alias.name for alias in node.names)
-                else:
-                    imported.add(package)
-                    private_imports += [alias.name for alias in node.names if alias.name.startswith("_")]
-            elif isinstance(node, ast.Import):
-                for alias in node.names:
-                    if alias.name.startswith("activity_tracker_portal."):
-                        imported.add(alias.name.split(".")[1])
-                        if alias.asname:
-                            aliases.add(alias.asname)
-        self.assertEqual(imported, set(DEPENDENCY_MODULES))
-        # It uses no private name of its dependencies: none imported, none read as a module attribute, and none
-        # bound in the module.
-        self.assertEqual(private_imports, [])
-        private_reads = [node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
-                         and isinstance(node.value, ast.Name) and node.value.id in aliases
-                         and node.attr.startswith("_") and not node.attr.startswith("__")]
-        self.assertEqual(private_reads, [])
-        bound = {id(value) for value in vars(unit).values()}
-        for module in (range_summary_contract, derive_weight_series, summary_contract):
-            for name, value in vars(module).items():
-                if name.startswith("_") and not name.startswith("__") and callable(value):
-                    self.assertNotIn(id(value), bound, f"{module.__name__}.{name}")
+        modules, findings = static_access(MODULE_SOURCE)
+        self.assertEqual(modules, set(DEPENDENCY_MODULES))
+        # It uses no private name of any package module, by any static spelling.
+        self.assertEqual(findings, [])
+        for source in PRIVATE_CONTROLS:
+            with self.subTest(refused=source):
+                self.assertNotEqual(static_access(source)[1], [])
+        for source in PUBLIC_CONTROLS:
+            with self.subTest(allowed=source):
+                self.assertEqual(static_access(source)[1], [])
+        self.assertEqual(static_access(PUBLIC_CONTROLS[0])[0], {"summary_contract"})
+        # The call: keyword-only, both arguments required, no others. Python refuses a wrong call with TypeError
+        # before the operation runs, so it is never a unit failure.
+        parameters = inspect.signature(compose_weight_range).parameters
+        self.assertEqual(list(parameters), ["period", "days"])
+        for parameter in parameters.values():
+            self.assertIs(parameter.kind, inspect.Parameter.KEYWORD_ONLY)
+            self.assertIs(parameter.default, inspect.Parameter.empty)
+        for args, kwargs in (((WEEK, ()), {}), ((WEEK,), {"days": ()}), ((), {"period": WEEK}), ((), {"days": ()}),
+                             ((), {"period": WEEK, "days": (), "today": D})):
+            with self.subTest(args=len(args), kwargs=sorted(kwargs)):
+                with self.assertRaises(TypeError) as caught:
+                    compose_weight_range(*args, **kwargs)
+                self.assertIs(type(caught.exception), TypeError)
 
 
 # ---- R4 ----
@@ -1896,8 +2074,7 @@ class R5RangeSummaryContract(Checks):
                                            days=[RangeDay(f.summary, tuple(p)) for f, p in zip(fixtures, given)])
                 self.assertEqual(result.range_summary, expected)
                 self.assertEqual(len(spy[2].calls), 1)
-                args, kwargs = spy[2].calls[0]
-                self.assertEqual(args, ())
+                kwargs = spy[2].bound[0]
                 self.assertEqual(set(kwargs), {"measure", "record_type", "period", "days"})
                 self.assertIs(kwargs["measure"], MEASURE)
                 self.assertIs(kwargs["record_type"], RECORD_TYPE)
@@ -2110,7 +2287,7 @@ class R7Bodies(Checks):
                     decoder = decoder_spy()
                     self.refused(INVALID, WEEK, on_date(days, RangeDay(summary_in_state, ())), [decoder])
                     # The digest is checked before this day's body is decoded.
-                    self.assertFalse(any(args[0] is summary_in_state for args, _ in decoder[2].calls))
+                    self.assertFalse(any(given is summary_in_state for given in decoded(decoder[2])))
         # A body whose digest is right is accepted as given.
         self.composed(WEEK, week)
 
@@ -2127,7 +2304,7 @@ class R7Bodies(Checks):
                 with self.subTest(state=state, fault=name):
                     decoder = decoder_spy()
                     self.refused(INVALID, WEEK, days[:2] + [RangeDay(faulty, ())] + days[3:], [decoder])
-                    self.assertFalse(any(args[0] is faulty for args, _ in decoder[2].calls))
+                    self.assertFalse(any(given is faulty for given in decoded(decoder[2])))
 
     def test_bodies_are_read_through_the_derive_decoder(self) -> None:
         week = week_fixtures()
@@ -2135,16 +2312,16 @@ class R7Bodies(Checks):
         with replaced(*decoder):
             result = self.composed(WEEK, week)
         valued = [f.summary for f in week if f.state in VALUED]
-        # Once for each valued day, with the summary itself as the only argument.
-        self.assertTrue(all(len(args) == 1 and kwargs == {} for args, kwargs in decoder[2].calls))
-        self.assertEqual(sorted(id(args[0]) for args, _ in decoder[2].calls), sorted(id(summary) for summary in valued))
+        # Once for each valued day, with the summary itself as its only argument, however the call spells it.
+        self.assertTrue(all(set(arguments) == {"summary"} for arguments in decoder[2].bound))
+        self.assertEqual(sorted(map(id, decoded(decoder[2]))), sorted(id(summary) for summary in valued))
         # Each valued day's point is the very latest point the decoder returned.
         returned = {}
 
         def keep(summary, body):
             returned[id(summary)] = body
             return body
-        decoder = decoder_spy(lambda spy, args, kwargs: keep(args[0], spy.original(*args, **kwargs)))
+        decoder = decoder_spy(lambda spy, args, kwargs: keep(spy.bound[-1]["summary"], spy.original(*args, **kwargs)))
         with replaced(*decoder):
             result = compose(WEEK, range_days(week))
         self.assertEqual(set(returned), {id(summary) for summary in valued})
@@ -2169,23 +2346,6 @@ class R7Bodies(Checks):
                 self.assertIs(entry.point, other)
         self.assertEqual(sum(1 for entry in result.days if entry.point is not None),
                          sum(1 for f in week if f.point is not None))
-        # The unit itself uses no private summary-contract@1 helper: with each one that summarize_range does not
-        # need replaced by a raising stand-in, and the decoder answering from bodies decoded beforehand, the range
-        # composes as before.
-        bodies = {id(f.summary): decode_weight_series_body(f.summary) for f in week if f.state in VALUED}
-        helpers = private_summary_helpers()
-        self.assertIn("_load_object", helpers)
-        self.assertIn("_encode", helpers)
-        calls: list[str] = []
-        decoder = decoder_spy(lambda spy, args, kwargs: bodies[id(args[0])])
-        with contextlib.ExitStack() as stack:
-            for name in helpers:
-                stack.enter_context(replaced(summary_contract, name, forbidden_helper(name, calls)))
-            stack.enter_context(replaced(*decoder))
-            result = compose(WEEK, range_days(week))
-        self.assertEqual(calls, [])
-        self.assertEqual(result, expected_range(WEEK, week))
-
     def test_malformed_or_noncanonical_body_is_input_invalid(self) -> None:
         week = week_fixtures()
         days = range_days(week)
@@ -2217,7 +2377,7 @@ class R7Bodies(Checks):
                     decoder = decoder_spy()
                     self.refused(INVALID, WEEK, on_date(days, RangeDay(faulty, ())), [decoder])
                     # The digest fits, so the published decoder is what refuses the body.
-                    self.assertTrue(any(args[0] is faulty for args, _ in decoder[2].calls))
+                    self.assertTrue(any(given is faulty for given in decoded(decoder[2])))
 
     def test_measured_day_with_withheld_latest_is_input_invalid(self) -> None:
         week = week_fixtures()
@@ -2417,17 +2577,27 @@ class R10LatestInRange(Checks):
         result = self.composed(WEEK, [earlier_date, later_date])
         self.assertEqual(result.latest, result.days[1])
         self.assertEqual(result.latest.local_date, date(2026, 1, 16))
-        # Two dates sharing one instant: the later date is the latest.
-        shared = epoch_ns("2026-01-15T23:30:00Z")
-        first = crafted_fixture(D, "measured", [(shared, 72000.5, (1,))])
-        second = crafted_fixture(date(2026, 1, 16), "measured", [(shared, 72100.5, (2,))])
+        # Two dates sharing one instant, 23:30Z: 23:30 at +00:00 on the 15th, and 00:30 at +01:00 on the 16th.
+        first = derived(DaySpec(D, (Weighing(33, "2026-01-15T23:30:00Z", "72000.5"),)))
+        second = derived(DaySpec(date(2026, 1, 16),
+                                 (Weighing(34, "2026-01-15T23:30:00Z", "72100.5", offset="+01:00"),)))
+        self.assertEqual(first.point.instant_ns, second.point.instant_ns)
         result = self.composed(WEEK, [first, second])
         self.assertEqual(result.latest.local_date, date(2026, 1, 16))
-        # Many dates whose instants run backwards.
-        fixtures = [crafted_fixture(date(2026, 1, 12) + timedelta(days=k), "measured",
-                                    [(shared - k * 86_400 * 10**9 * 3, 70000.5 + k, (k + 1,))]) for k in range(7)]
+        # A week whose instants step backwards at every other date, ending on a step back: 23:59 at -12:00 on the
+        # 13th, 15th, and 17th, and 00:00 at +14:00 on the 12th, 14th, 16th, and 18th.
+        fixtures = []
+        for k in range(7):
+            on = date(2026, 1, 12) + timedelta(days=k)
+            start = datetime.combine(on, datetime.min.time())
+            moment = start + timedelta(days=1, hours=11, minutes=59) if k % 2 else start - timedelta(hours=14)
+            fixtures.append(derived(DaySpec(on, (Weighing(40 + k, moment.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                                          f"7000{k}.5", offset="-12:00" if k % 2 else "+14:00"),))))
+        instants = [f.point.instant_ns for f in fixtures]
+        self.assertTrue(all(instants[k] > instants[k + 1] for k in range(1, 7, 2)))
         result = self.composed(WEEK, fixtures)
         self.assertEqual(result.latest, result.days[-1])
+        self.assertLess(result.latest.point.instant_ns, max(instants))
 
 
 # ---- R11 ----
@@ -2483,6 +2653,18 @@ class R12NoAggregate(Checks):
                     self.assertNotIn(banned, f.name)
                     self.assertNotIn(banned, str(f.type))
         self.assertEqual([f.name for f in dataclasses.fields(WeightPoint)], ["instant_ns", "weight_grams", "record_ids"])
+        # Every field is required, in this order: none has a default.
+        for cls in (WeightRange, WeightDay):
+            for f in dataclasses.fields(cls):
+                self.assertIs(f.default, dataclasses.MISSING, f.name)
+                self.assertIs(f.default_factory, dataclasses.MISSING, f.name)
+            count = len(dataclasses.fields(cls))
+            with self.assertRaises(TypeError):
+                cls(*([None] * (count - 1)))
+        point = WeightPoint(1, 72500.5, (1,))
+        self.assertEqual(WeightDay(D, "measured", (), (), point),
+                         WeightDay(local_date=D, primary_state="measured", evidence_conditions=(),
+                                   publication_conditions=(), point=point))
 
     def test_no_aggregate_or_judgement_names(self) -> None:
         banned = ("average", "mean", "median", "trend", "bmi", "interpolat", "smooth", "delta", "change", "slope",
@@ -2524,6 +2706,7 @@ class R13Representations(Checks):
         valued = WeightDay(MARKER_DAY, "partial", ("duplicate-grouped", "equal-time-conflict"), PUBLICATION_NAMES, point)
         unvalued = WeightDay(date(2031, 7, 30), "quarantined", ("source-conflict",), ("refresh-failed",), None)
         measured = WeightDay(date(2031, 7, 31), "measured", (), (), point)
+        self.assertEqual(summary.date_count, 7)
         values = [valued, unvalued, measured,
                   WeightRange(COMPOSITION, summary, (valued, unvalued, measured), measured),
                   WeightRange(COMPOSITION, dataclasses.replace(summary, valued_dates=(), absent_dates=()), (), None)]
@@ -2544,6 +2727,9 @@ class R13Representations(Checks):
                         self.assertNotIn(word, text)
                     numbers = {int(n) for n in re.findall(r"\d+", text.replace(COMPOSITION, ""))}
                     self.assertLessEqual(numbers, allowed, text)
+                    if type(value) is WeightRange and len(allowed) == 3:
+                        # The three counts are distinct here (7 dates, 3 entries, 2 with a point), and each is shown.
+                        self.assertEqual(numbers & allowed, allowed, text)
 
 
 # ---- R14 ----
@@ -2572,7 +2758,7 @@ class R14HealthDataFreeFailures(Checks):
                         payload.marker = marker
                     for stage in ("iter", "next"):
                         with self.subTest(type=failure_type.__name__, payload=payload_kind, name=name, stage=stage):
-                            days = RaisingIterable(lambda: failure_type(payload), stage)
+                            days = RaisingIterable(lambda: forge(failure_type, payload), stage)
 
                             def check():
                                 failure = self.refused(INVALID, MARKER_PERIOD, days, extra=[payload])
@@ -2590,7 +2776,7 @@ class R14HealthDataFreeFailures(Checks):
             for name in FORGED_NAMES:
                 for stage in ("iter", "next"):
                     with self.subTest(type=failure_type.__name__, name=name, stage=stage):
-                        days = RaisingIterable(lambda: failure_type(name.encode().decode()), stage)
+                        days = RaisingIterable(lambda: forge(failure_type, name.encode().decode()), stage)
                         self.refused(INVALID, MARKER_PERIOD, days)
                         try:
                             raise ValueError(MARKER_TEXT)
@@ -2600,21 +2786,29 @@ class R14HealthDataFreeFailures(Checks):
 
                 def forged_after_days(failure_type=failure_type):
                     yield from marker_days()[:2]
-                    raise failure_type(UNSUPPORTED)
+                    raise forge(failure_type, UNSUPPORTED)
                 with self.subTest(type=failure_type.__name__, after_days=True):
                     self.refused(INVALID, MARKER_PERIOD, forged_after_days())
 
     def test_poisoned_exception_subclasses_are_never_inspected(self) -> None:
+        # A caller's or a dependency's exception is classified by its exact type alone. Each hook records any use
+        # while the operation runs, then raises: `__str__`, `__repr__`, `__getattribute__`, `__eq__`, `__hash__`, and
+        # the `args`, `__class__`, and `failure` properties. No use may be recorded, in either phase.
         good = marker_days()
-        for base in forged_classes():
-            for attribute in ("args", "failure", "__str__"):
-                with self.subTest(base=base.__name__, attribute=attribute, phase=1):
+        for base in forged_classes() + [SummaryContractFailure, ValueError, CallerBase]:
+            for hook in INSPECTION_HOOKS:
+                with self.subTest(base=base.__name__, hook=hook, phase=1):
                     for stage in ("iter", "next"):
-                        self.refused(INVALID, MARKER_PERIOD, RaisingIterable(lambda: poisoned(base, attribute), stage))
+                        INSPECTIONS.clear()
+                        self.refused(INVALID, MARKER_PERIOD, RaisingIterable(lambda: inspectable(base, hook), stage),
+                                     armed=True)
+                        self.assertEqual(INSPECTIONS, [])
                 for spy, at in ((range_spy, 1), (decoder_spy, 1), (decoder_spy, 3)):
-                    with self.subTest(base=base.__name__, attribute=attribute, phase=2, stand_in=spy.__name__, at=at):
+                    with self.subTest(base=base.__name__, hook=hook, phase=2, stand_in=spy.__name__, at=at):
+                        INSPECTIONS.clear()
                         self.refused(INVARIANT, MARKER_PERIOD, good,
-                                     [spy(raising(lambda: poisoned(base, attribute), at=at))])
+                                     [spy(raising(lambda: inspectable(base, hook), at=at))], armed=True)
+                        self.assertEqual(INSPECTIONS, [])
 
     def test_base_exceptions_and_groups_are_classified_by_phase(self) -> None:
         good = marker_days()
@@ -2721,7 +2915,7 @@ class R14HealthDataFreeFailures(Checks):
         raised = [("ValueError", lambda: ValueError(MARKER_TEXT)), ("TypeError", lambda: TypeError(MARKER_TEXT)),
                   ("SummaryContractFailure", lambda: SummaryContractFailure("summary-input-invalid")),
                   ("NotImplementedError", lambda: NotImplementedError(MARKER_TEXT))]
-        raised += [(f"{cls.__name__}({name})", lambda cls=cls, name=name: cls(name))
+        raised += [(f"{cls.__name__}({name})", lambda cls=cls, name=name: forge(cls, name))
                    for cls in own_exception_classes() for name in FAILURES]
         for name, factory in raised + [("range subclass", lambda: range_subclass("range-input-invalid")),
                                        ("series failure", lambda: WeightSeriesFailure("weight-series-input-invalid"))]:

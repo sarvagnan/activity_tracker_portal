@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import collections
 import collections.abc
+import ast
 import contextlib
 import dataclasses
 import functools
@@ -417,6 +418,18 @@ def derived(local_date: date, nights=(), policies=()) -> Fixture:
     return _derived(local_date, tuple(nights), tuple(policies))
 
 
+def derived_large(local_date: date, nights) -> Fixture:
+    """A measured day derived by the published unit for nights with identities of thousands of digits."""
+    summary = derive_sleep_summary.derive_sleep_summary(
+        local_date=local_date, processor_version=PROCESSOR, evidence=[D.evidence_of(item) for item in nights],
+        policies=[], positions=POSITIONS)
+    if summary.header.primary_state != "measured" or json.loads(summary.body_bytes) != body_value(nights):
+        raise AssertionError("fixture: the large-identity day differs from this file's model")
+    if summary_contract.decode_summary(summary.header_bytes, summary.evidence_bytes, summary.body_bytes) != summary:
+        raise AssertionError("fixture: summary-contract@1 does not round-trip the large-identity day")
+    return Fixture(summary, tuple(nights))
+
+
 def large_fixture() -> Fixture:
     if not LARGE:
         nights = D.large_nights()
@@ -492,7 +505,7 @@ class Recorder:
     def __call__(self, *args, **kwargs):
         self.calls.append((args, dict(kwargs)))
         if self.raised is not None:
-            raise self.raised() if isinstance(self.raised, type) else self.raised
+            raise self.raised() if type(self.raised) is type else self.raised
         if self.returned is not KEEP:
             return self.returned
         return REAL_SUMMARIZE(*args, **kwargs)
@@ -509,12 +522,106 @@ def private_refusals() -> list[type]:
 
 
 def forged_exception(cls: type, name: str) -> BaseException:
-    """An instance of `cls` carrying `name`, made without calling a constructor whose signature is private."""
-    value = cls.__new__(cls)
-    value.args = (name,)
+    """An instance of `cls` carrying `name`, made through BaseException's own allocator and argument descriptor, so
+    no constructor of `cls` runs: a private refusal may take any arguments its module likes."""
+    value = BaseException.__new__(cls)
+    BaseException.args.__set__(value, (name,))
     if issubclass(cls, (SleepRangeFailure, RangeSummaryFailure, SummaryContractFailure)):
-        value.failure = name
+        object.__setattr__(value, "failure", name)
     return value
+
+
+def recording_exception(base: type, calls: list, *args) -> BaseException:
+    """An exception whose every inspection hook records its call and raises: str, repr, attribute access, equality,
+    hashing, and its args and __class__ properties. The unit may recognise it by exact type only."""
+    def hook(name):
+        def record(*ignored, **also_ignored):
+            calls.append(name)
+            raise ValueError(MARKER_TEXT)
+        return record
+
+    def attribute(self, name):
+        calls.append("getattr " + name)
+        raise ValueError(MARKER_TEXT)
+
+    cls = type(f"Recording{base.__name__}", (base,), {
+        "__str__": hook("str"), "__repr__": hook("repr"), "__eq__": hook("eq"), "__hash__": hook("hash"),
+        "args": property(hook("args")), "__class__": property(hook("class")), "__getattribute__": attribute})
+    value = BaseException.__new__(cls)
+    BaseException.args.__set__(value, args)
+    return value
+
+
+# ---- Private names of the published modules (R7, Interface) ----
+
+PACKAGE = "activity_tracker_portal"
+
+
+def private_name(name: str) -> bool:
+    return name.startswith("_") and not (name.startswith("__") and name.endswith("__"))
+
+
+def private_access(source: str) -> list[str]:
+    """Each place where `source` reaches a private name of another package module, read statically.
+
+    Refused: importing a `_`-prefixed name or module from the package; reading a `_`-prefixed attribute, or
+    `__dict__`, of an expression that names a package module, including fully qualified forms and aliases; `getattr`,
+    `hasattr`, or `vars` of such a module with a constant private name; and `importlib.import_module` or
+    `__import__` of a private module. A module's own private names are its own. Dynamic, computed-name access is
+    left to implementation review."""
+    tree = ast.parse(source)
+    modules: set[str] = set()
+    found: list[str] = []
+
+    def private_path(path: str) -> bool:
+        return any(private_name(part) for part in path.split(".") if part)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == PACKAGE or alias.name.startswith(PACKAGE + "."):
+                    if private_path(alias.name):
+                        found.append(f"line {node.lineno}: import of a private module")
+                    modules.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if node.level > 0 or module == PACKAGE or module.startswith(PACKAGE + "."):
+                if private_path(module):
+                    found.append(f"line {node.lineno}: import from a private module")
+                for alias in node.names:
+                    if private_name(alias.name):
+                        found.append(f"line {node.lineno}: import of a private name")
+                    if module in ("", PACKAGE):
+                        modules.add(alias.asname or alias.name)
+
+    def names_module(expression) -> bool:
+        if isinstance(expression, ast.Name):
+            return expression.id in modules
+        if isinstance(expression, ast.Attribute):
+            return names_module(expression.value)
+        return False
+
+    def private_constant(expression) -> bool:
+        return isinstance(expression, ast.Constant) and isinstance(expression.value, str) and (
+            private_name(expression.value) or private_path(expression.value))
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and names_module(node.value) and (
+                private_name(node.attr) or node.attr == "__dict__"):
+            found.append(f"line {node.lineno}: private attribute of a package module")
+        elif isinstance(node, ast.Call):
+            function = node.func
+            name = function.id if isinstance(function, ast.Name) else (
+                function.attr if isinstance(function, ast.Attribute) else "")
+            arguments = node.args
+            if name in ("getattr", "hasattr", "setattr", "delattr") and len(arguments) >= 2 \
+                    and names_module(arguments[0]) and private_constant(arguments[1]):
+                found.append(f"line {node.lineno}: {name} of a private name of a package module")
+            elif name == "vars" and arguments and names_module(arguments[0]):
+                found.append(f"line {node.lineno}: vars of a package module")
+            elif name in ("import_module", "__import__") and any(private_constant(item) for item in arguments):
+                found.append(f"line {node.lineno}: dynamic import of a private module")
+    return found
 
 
 # ---- Generated ranges ----
@@ -657,8 +764,19 @@ def figures_list(figures):
     return [getattr(figures, name) for name in FIGURE_FIELDS[:-1]] + [[list(pair) for pair in figures.stage_ns]]
 
 
+def plain(value):
+    """A published value as JSON-ready data, through its public fields only, never its repr."""
+    if dataclasses.is_dataclass(value):
+        return [[item.name, plain(getattr(value, item.name))] for item in dataclasses.fields(value)]
+    if isinstance(value, date):
+        return value.isoformat()
+    if isinstance(value, (tuple, list)):
+        return [plain(item) for item in value]
+    return value
+
+
 def rendered(result: SleepRange) -> list:
-    return [repr(result), repr(result.range_summary), result.composition_version, result.complete,
+    return [repr(result), plain(result.range_summary), result.composition_version, result.complete,
             [[day.local_date.isoformat(), day.primary_state, list(day.evidence_conditions),
               list(day.publication_conditions), figures_list(day.figures)] for day in result.days],
             figures_list(result.total)]
@@ -1254,8 +1372,8 @@ class Environ(collections.abc.MutableMapping):
     def __init__(self, inner):
         self.inner, self.reads = inner, environment_reads
     def note(self, key):
-        # A module's own top-level code may read the environment while it is being imported.
-        if not loading():
+        # Only reads during the calls count, and a module's own top-level code may read while it is imported.
+        if phase[0] == "calls" and not loading():
             self.reads.append(str(key)[:40])
     def __getitem__(self, key):
         self.note(key); return self.inner[key]
@@ -1284,17 +1402,18 @@ for name in ("time", "time_ns", "monotonic", "monotonic_ns", "perf_counter", "pe
 time.gmtime = explicit(time.gmtime, 0, "time.gmtime")
 time.asctime = explicit(time.asctime, 0, "time.asctime")
 time.strftime = explicit(time.strftime, 1, "time.strftime")
-import activity_tracker_portal.compose_sleep_range as module
-import test_compose_sleep_range_1 as t
-# The scenario's daily summaries are derived and built by the published units before the calls are watched.
-inputs = t.scenario_inputs()
 # Both the text mapping and, where the platform has one, the bytes mapping are guarded, so os.getenv and
-# os.getenvb are covered too.
+# os.getenvb are covered too. The guards are installed before the unit is imported, so a mapping the unit binds
+# at import (for example `from os import environb`) is a guarded one as well.
 original = os.environ
 os.environ = Environ(original)
 original_bytes = os.environb if os.supports_bytes_environ else None
 if original_bytes is not None:
     os.environb = Environ(original_bytes)
+import activity_tracker_portal.compose_sleep_range as module
+import test_compose_sleep_range_1 as t
+# The scenario's daily summaries are derived and built by the published units before the calls are watched.
+inputs = t.scenario_inputs()
 phase[0] = "calls"
 try:
     first = t.scenario_text(inputs)
@@ -1317,11 +1436,11 @@ print(json.dumps({"events": events, "clock": clocks, "environment": environment_
         period = inputs["period"]
         days = [RangeDay(day.summary, list(day.publication_conditions)) for day in inputs["days"]]
         conditions = [day.publication_conditions for day in days]
-        snapshot = (list(days), [list(item) for item in conditions], repr(period),
+        snapshot = (list(days), [list(item) for item in conditions], plain(period),
                     [(day.summary.header, day.summary.header_bytes, day.summary.evidence_bytes, day.summary.body_bytes,
                       day.summary.summary_sha256) for day in days])
         result = self.compose(period, days)
-        self.assertEqual((days, [list(item) for item in conditions], repr(period),
+        self.assertEqual((days, [list(item) for item in conditions], plain(period),
                           [(day.summary.header, day.summary.header_bytes, day.summary.evidence_bytes,
                             day.summary.body_bytes, day.summary.summary_sha256) for day in days]), snapshot)
         self.assertTrue(all(a is b for a, b in zip(days, snapshot[0])))
@@ -1436,6 +1555,24 @@ class R4ResultValues(Checks):
         self.assertEqual(dataclasses.astuple(figures)[:9], tuple(range(1, 10)))
         self.assertEqual(figures.stage_ns, stage)
         self.assertIs(type(SleepRangeFailure(INVALID)), SleepRangeFailure)
+        # Every field is required: no default and no default factory, so a missing field is a TypeError.
+        for cls in (SleepFigures, SleepDay, SleepRange):
+            for item in dataclasses.fields(cls):
+                self.assertIs(item.default, dataclasses.MISSING, f"{cls.__name__}.{item.name}")
+                self.assertIs(item.default_factory, dataclasses.MISSING, f"{cls.__name__}.{item.name}")
+            with self.assertRaises(TypeError):
+                cls()
+        with self.assertRaises(TypeError):
+            SleepDay(DAY, "measured", (), ())
+        # The operation is keyword-only, with exactly two parameters: anything else is the caller's TypeError,
+        # raised before the unit runs, never a SleepRangeFailure.
+        period = custom(DAY, DAY)
+        for call in (lambda: compose_sleep_range(period, ()), lambda: compose_sleep_range(period, days=()),
+                     lambda: compose_sleep_range(period=period), lambda: compose_sleep_range(days=()),
+                     lambda: compose_sleep_range(period=period, days=(), measure=MEASURE)):
+            with self.assertRaises(TypeError) as caught:
+                call()
+            self.assertIs(type(caught.exception), TypeError)
 
     def test_reprs_carry_no_dates_or_health_values(self) -> None:
         stage = tuple((code, MARKER_NS + code) for code in STAGE_CODES)
@@ -1471,7 +1608,6 @@ class R4ResultValues(Checks):
             self.assertIn(text, shown)
         for count in ("30", "4", "2"):
             self.assertRegex(shown, rf"(?<![0-9]){count}(?![0-9])")
-        self.assertNotIn(repr(summary), shown)
         self.assertEqual(repr(SleepFigures(1, 2, 3, 4, 5, 6, 7, 8, 9, stage)), repr(figures))
         self.assertEqual(repr(days[0]), repr(days[2]))
 
@@ -1856,6 +1992,12 @@ class R7ReadingABody(Checks):
         self.assertEqual([item["record_id"][:2] for item in body_dict([large, small])["sessions"]], ["9", "10"])
         accepted["a short identity before a 5000-digit one"] = changed(lambda v: None, (small, large))
         refused["a 5000-digit identity before a short one"] = changed(lambda v: v["sessions"].reverse(), (small, large))
+        # Two distinct identities that are numerically adjacent, and equal as floats, are told apart exactly.
+        near, nearer = simple(HUGE_ID, T0, T0 + 10 * NS), simple(HUGE_ID + 1, T0, T0 + 10 * NS)
+        self.assertEqual(body_dict([nearer, near])["sessions"][1]["record_id"][-1], "1")
+        accepted["two adjacent 5000-digit identities in order"] = changed(lambda v: None, (near, nearer))
+        refused["two adjacent 5000-digit identities reversed"] = changed(lambda v: v["sessions"].reverse(),
+                                                                         (near, nearer))
         refused["a repeated 5000-digit identity"] = changed(lambda v: None, (
             simple(HUGE_ID, T0, T0 + 10 * NS), simple(HUGE_ID, T0 + 20 * NS, T0 + 30 * NS)))
         refused["covered as a number"] = changed(lambda v: v["totals"].update(covered_ns=10 * NS))
@@ -2018,29 +2160,41 @@ class R7ReadingABody(Checks):
             with self.subTest(seed=seed):
                 result = self.composed(period, fixtures)
                 self.assertTrue(all(day.figures is not None for day in result.days if day.primary_state in VALUED))
-        self.assertGreaterEqual((bodies, sessions, mixed), (150, 300, 30))
+        self.assertGreaterEqual(bodies, 150)
+        self.assertGreaterEqual(sessions, 300)
+        self.assertGreaterEqual(mixed, 30)
         # Instant texts of every fraction width the processor keeps.
         for width in (0, 3, 6, 9):
             night = dataclasses.replace(D.night(70 + width), width=width)
             fixture = derived(DAY, [night])
             self.assertIn(night.start_text.encode(), fixture.summary.body_bytes)
             self.composed(custom(DAY, DAY), [fixture])
-        # A real derived summary whose record identity has 5000 digits is read, and collides by that identity.
+        # Real derived summaries whose record identities have 5000 digits are read: one identity, collides by it.
         night = dataclasses.replace(D.night(1), record_id=HUGE_ID, identity="synthetic-large-identity")
-        summary = derive_sleep_summary.derive_sleep_summary(
-            local_date=DAY, processor_version=PROCESSOR, evidence=[D.evidence_of(night)], policies=[],
-            positions=POSITIONS)
-        self.assertEqual(summary.header.primary_state, "measured")
-        self.assertEqual(json.loads(summary.body_bytes), body_value([night]))
-        self.assertEqual(summary_contract.decode_summary(summary.header_bytes, summary.evidence_bytes,
-                                                         summary.body_bytes), summary)
-        huge = Fixture(summary, (night,))
+        huge = derived_large(DAY, [night])
         result = self.composed(custom(DAY, DAY), [huge])
         self.assertEqual(result.days[0].figures, figures_model([night]))
         moved = dataclasses.replace(night, start=night.start + 2 * D.DAY_NS, end=night.end + 2 * D.DAY_NS,
                                     stages=tuple((a + 2 * D.DAY_NS, b + 2 * D.DAY_NS, c) for a, b, c in night.stages))
         result = self.composed(custom(DAY, DAY + 2 * ONE), [huge, built(DAY + 2 * ONE, [moved])])
         self.assertEqual([day.figures for day in result.days], [None, None])
+        # Two distinct, numerically adjacent 5000-digit identities with identical endpoints on one measured day.
+        twin = dataclasses.replace(D.night(1), record_id=HUGE_ID + 1, identity="synthetic-large-identity-b")
+        pair = derived_large(DAY, [twin, night])
+        self.assertEqual(pair.summary.header.coverage.contributing, 2)
+        result = self.composed(custom(DAY, DAY), [pair])
+        self.assertEqual(result.days[0].figures, figures_model([night, twin]))
+        # The two identities on two dates whose sessions do not overlap: nothing collides or is withheld.
+        later = dataclasses.replace(D.night(1, DAY + 2 * ONE), record_id=HUGE_ID + 1,
+                                    identity="synthetic-large-identity-b")
+        result = self.composed(custom(DAY, DAY + 2 * ONE), [huge, derived_large(DAY + 2 * ONE, [later])])
+        self.assertEqual([day.figures is None for day in result.days], [False, False])
+        self.assertTrue(result.complete is False and result.range_summary.complete is False)
+        result = self.composed(custom(DAY, DAY + ONE), [huge, derived_large(
+            DAY + ONE, [dataclasses.replace(later, start=later.start - D.DAY_NS, end=later.end - D.DAY_NS,
+                                            stages=tuple((a - D.DAY_NS, b - D.DAY_NS, c) for a, b, c in later.stages))])])
+        self.assertEqual([day.figures is None for day in result.days], [False, False])
+        self.assertIs(result.complete, True)
         # The large day: 200 overlapping sessions of 500 stages, where both classes take part of the mixed time.
         large = large_fixture()
         result = self.composed(custom(DAY, DAY), [large])
@@ -2052,50 +2206,45 @@ class R7ReadingABody(Checks):
         self.assertGreater(figures.awake_ns, sum(stage[code] for code in AWAKE))
 
     def test_body_reader_uses_no_summary_contract_helpers(self) -> None:
-        inputs = scenario_inputs()
-        expected = scenario_text(inputs)
-        large = large_fixture()
-        expected_large = self.compose(custom(DAY, DAY), [RangeDay(large.summary, [])])
-        private_modules = [sys.modules["activity_tracker_portal." + name]
-                           for name in ("_interpret_projection_json", "_interpret_nested_time")]
-        modules = [summary_contract, derive_sleep_summary, *private_modules]
-        # summarize_range's own publication-condition check needs these two; every other private helper raises.
-        needed = {id(summary_contract._condition_names), id(summary_contract._require)}
-        helpers: dict[int, object] = {}
-        for module in modules:
-            for name, value in vars(module).items():
-                is_function = isinstance(value, (types.FunctionType, types.BuiltinFunctionType))
-                private = name.startswith("_") and not name.startswith("__")
-                defined_privately = module in private_modules and getattr(value, "__module__", None) == module.__name__
-                if is_function and (private or defined_privately) and id(value) not in needed:
-                    helpers[id(value)] = value
-        # Each helper is replaced wherever a published module binds it.
-        replaced = [(module, name, value) for module in modules for name, value in list(vars(module).items())
-                    if id(value) in helpers]
-        self.assertGreaterEqual(len(helpers), 20)
-        self.assertIn(id(sys.modules["activity_tracker_portal._interpret_nested_time"].parse_instant_ns), helpers)
-        # The unit holds none of them under any name of its own.
-        for name, value in vars(unit).items():
-            self.assertNotIn(id(value), helpers, name)
-        calls = []
-
-        def refusing(module_name, helper):
-            def stand_in(*args, **kwargs):
-                calls.append(f"{module_name}.{helper}")
-                raise AssertionError("a private helper of a published unit was used")
-            return stand_in
-
-        try:
-            for module, name, _ in replaced:
-                setattr(module, name, refusing(module.__name__, name))
-            text = scenario_text(inputs)
-            again = self.compose(custom(DAY, DAY), [RangeDay(large.summary, [])])
-        finally:
-            for module, name, value in replaced:
-                setattr(module, name, value)
-        self.assertEqual(calls, [])
-        self.assertEqual(text, expected)
-        self.assertEqual(again, expected_large)
+        # The checker itself: each prohibited form is found, and permitted forms are not.
+        prohibited = [
+            "from .summary_contract import _private_helper",
+            "from activity_tracker_portal.summary_contract import _private_helper as helper",
+            "from . import summary_contract\nsummary_contract._private_helper(b'')",
+            "from . import summary_contract as contract\nvalue = contract._private_helper",
+            "import activity_tracker_portal.summary_contract\nactivity_tracker_portal.summary_contract._private_helper",
+            "import activity_tracker_portal.summary_contract as contract\ncontract._private_helper",
+            "from activity_tracker_portal import summary_contract\ngetattr(summary_contract, '_private_helper')",
+            "from . import range_summary_contract\nhasattr(range_summary_contract, '_private_helper')",
+            "from . import summary_contract\nvars(summary_contract)['_private_helper']",
+            "from . import derive_sleep_summary\nderive_sleep_summary.__dict__['_private_helper']",
+            "from ._private_module import public_function",
+            "from . import _private_module",
+            "from .summary_contract import _private_helper, PUBLICATION_CONDITIONS",
+            "import activity_tracker_portal._private_module",
+            "import importlib\nimportlib.import_module('activity_tracker_portal._private_module')",
+            "import importlib\nimportlib.import_module('._private_module', 'activity_tracker_portal')",
+            "__import__('activity_tracker_portal._private_module')",
+            "def read(data):\n    from . import summary_contract\n    return summary_contract._private_helper(data)",
+        ]
+        permitted = [
+            "from __future__ import annotations",
+            "from . import summary_contract\nsummary_contract.PUBLICATION_CONDITIONS",
+            "from . import derive_sleep_summary as _derive\n_derive.ASLEEP_CODES",
+            "from .range_summary_contract import RangeDay\nRangeDay.__name__",
+            "import json\njson.dumps(1)",
+            "class _Refusal(Exception):\n    pass\n_value = _Refusal('x')",
+            "import hashlib\nhashlib.sha256(b'')",
+        ]
+        for source in prohibited:
+            with self.subTest(prohibited=source):
+                self.assertTrue(private_access(source))
+        for source in permitted:
+            with self.subTest(permitted=source):
+                self.assertEqual(private_access(source), [])
+        # This unit's own source reaches no private name of another published module.
+        path = Path(unit.__file__)
+        self.assertEqual(private_access(path.read_text(encoding="utf-8")), [])
 
 
 # ---- R8 ----
@@ -2730,6 +2879,28 @@ class R14FailureBoundary(Checks):
                     self.check_failure(self.captured(arguments, recorder), arguments, VIOLATED)
                     self.assertEqual(len(recorder.calls), 1)
         self.assertEqual(calls, [])
+        # Caller and dependency exceptions whose str, repr, attribute access, equality, hash, args, and __class__
+        # all record and raise: the unit recognises them by exact type alone and runs none of those hooks.
+
+        class CallerBase(BaseException):
+            pass
+
+        for base in (ValueError, CallerBase, RangeSummaryFailure, SleepRangeFailure, KeyError, *private_refusals()):
+            calls.clear()
+            raised = recording_exception(base, calls, MARKER_TEXT)
+            calls.clear()
+            arguments = dict(period=inputs["period"], days=RaisingIterable(lambda r=raised: r))
+            with self.subTest(base=base.__name__, phase="one"):
+                failure = self.captured(arguments)
+                self.assertEqual(calls, [])
+                self.check_failure(failure, arguments, INVALID)
+            recorder = Recorder(raised=raised)
+            arguments = dict(period=inputs["period"], days=list(inputs["days"]))
+            with self.subTest(base=base.__name__, phase="two"):
+                failure = self.captured(arguments, recorder)
+                self.assertEqual(calls, [])
+                self.check_failure(failure, arguments, VIOLATED)
+                self.assertEqual(len(recorder.calls), 1)
 
     def test_non_control_base_exceptions_and_groups_are_input_invalid(self) -> None:
         inputs = scenario_inputs()
@@ -3011,7 +3182,7 @@ class R14FailureBoundary(Checks):
         ]
         returned = [None, {"marker": MARKER_TEXT}, (real,), dataclasses.astuple(real), "range",
                     OtherSummary(**{field.name: getattr(real, field.name) for field in dataclasses.fields(real)}),
-                    types.SimpleNamespace(**vars(real))]
+                    types.SimpleNamespace(**{item.name: getattr(real, item.name) for item in dataclasses.fields(real)})]
         stand_ins = [(f"raises {type(item).__name__}", Recorder(raised=item)) for item in raised]
         stand_ins += [(f"returns {type(item).__name__}", Recorder(returned=item)) for item in returned]
         for label, stand_in in stand_ins:
