@@ -3,12 +3,13 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Sequence
+from contextlib import ExitStack
 from pathlib import Path
 
 from codecheck import __version__
 from codecheck.config import ConfigError, find_config, load_pipelines
-from codecheck.git_state import GitStateError, report_path_is_safe
-from codecheck.report import write_json_report, write_junit_report
+from codecheck.git_state import GitStateError, snapshot_repository
+from codecheck.report import prepare_report, write_json_report, write_junit_report
 from codecheck.runner import run_pipeline
 
 
@@ -44,23 +45,50 @@ def main(arguments: Sequence[str] | None = None) -> int:
             raise ConfigError(f"Unknown pipeline {options.pipeline!r}; choose one of: {choices}")
 
         root = config_path.parent
-        json_path = _report_path(options.json_report, root) if options.json_report else None
-        junit_path = _report_path(options.junit_report, root) if options.junit_report else None
-        for report_path in (json_path, junit_path):
-            if report_path is not None and not report_path_is_safe(root, report_path):
-                raise ConfigError(
-                    f"Report path {report_path} must be untracked and Git-ignored inside the repository"
+        with ExitStack() as destinations:
+            json_path = (
+                destinations.enter_context(
+                    prepare_report(root, _report_path(options.json_report, root))
                 )
-
-        result = run_pipeline(
-            pipelines[options.pipeline],
-            root,
-            keep_going=options.keep_going,
-        )
-        if json_path:
-            write_json_report(result, json_path)
-        if junit_path:
-            write_junit_report(result, junit_path)
+                if options.json_report
+                else None
+            )
+            junit_path = (
+                destinations.enter_context(
+                    prepare_report(root, _report_path(options.junit_report, root))
+                )
+                if options.junit_report
+                else None
+            )
+            if json_path and junit_path:
+                json_file, junit_file = json_path.path, junit_path.path
+                if json_file == junit_file or (
+                    json_file.exists() and junit_file.exists() and json_file.samefile(junit_file)
+                ):
+                    raise GitStateError(
+                        "JSON and JUnit report destinations must be different files"
+                    )
+            result = run_pipeline(
+                pipelines[options.pipeline],
+                root,
+                keep_going=options.keep_going,
+            )
+            before_reports = snapshot_repository(root) if json_path or junit_path else None
+            try:
+                if json_path:
+                    write_json_report(result, json_path)
+                if junit_path:
+                    write_junit_report(result, junit_path)
+            finally:
+                if before_reports is not None:
+                    after_reports = snapshot_repository(root)
+                    changes = after_reports.changes_from(before_reports)
+                    stale_pipeline_snapshot = (
+                        result.read_only and after_reports.digest() != result.source_digest_after
+                    )
+                    if changes or stale_pipeline_snapshot:
+                        detail = ", ".join(changes) or "state differs from final pipeline snapshot"
+                        raise GitStateError("Report write modified repository: " + detail)
         return 0 if result.success else 1
     except (ConfigError, GitStateError, OSError) as error:
         print(f"codecheck: {error}", file=sys.stderr)
