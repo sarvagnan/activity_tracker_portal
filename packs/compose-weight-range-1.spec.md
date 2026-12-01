@@ -365,39 +365,106 @@ The daily summaries are built before the guarded phase.
   - the three R1 tests;
   - both R3 tests;
   - `test_values_are_frozen`, `test_result_fields_are_exact`, `test_no_aggregate_or_judgement_names`, and `test_reprs_carry_no_dates_or_health_values`.
-- The other 49 fail. Every failure comes from the stub's `NotImplementedError`:
-  - either the error itself;
-  - or the suite's refusal check, which finds a `NotImplementedError` where it expects a `WeightRangeFailure`;
-  - `test_process_control_propagates` fails because the stub never reads the hostile iterable, so nothing propagates.
+- The other 49 fail, with 1,397 failing entries, counting subtests: 1,324 failures and 73 errors. Every one comes from the stub's `NotImplementedError`:
+  - the 73 errors are the `NotImplementedError` itself;
+  - 1,275 failures come from the suite's refusal check, which catches any exception and then finds a `NotImplementedError` where it expects a `WeightRangeFailure`;
+  - 48 failures are `test_process_control_propagates`, which catches a `NotImplementedError` where it expects the very `KeyboardInterrupt`, `SystemExit`, or `GeneratorExit` it raised, because the stub reads neither the hostile iterable nor a dependency;
+  - 1 failure is the check in `test_days_may_be_any_other_iterable_read_once` that a generator was read to its end, which the stub never reads.
 
-  The counts of failing entries, counting subtests, are recorded with the executable pack.
-- `tests/unit`, `tests/governance`, and the bound runners of `summary-contract@1`, `range-summary-contract@1`, and `derive-weight-series@1` still pass.
+  The two subprocess tests run their scenarios in the test process first, so they fail there with the stub's error.
+- `tests/unit` (177 tests), `tests/governance` (144), and the runners of `summary-contract@1` (60), `range-summary-contract@1` (58), and `derive-weight-series@1` (66) still pass.
 
-**Passability.** Before freeze, a throwaway reference implementation kept outside the repository must pass every test, and a set of incorrect implementations must each fail at least one. They include at least:
-- **Withheld and missing days:**
-  - a withheld day plotted with its last resolved weighing;
-  - a withheld day or a day without a value given no entry;
-  - partial or qualified days given no point.
-- **Range latest:** chosen by instant, or withheld after a withheld last day.
-- **Derivation versions:** another version accepted, refused as input-invalid, or checked only on valued days.
-- **Bodies:**
-  - a damaged body skipped;
-  - a digest not checked, or checked after decoding;
-  - a body on a day without a value accepted;
-  - a `measured` withheld day accepted.
-- **Values:** a mass rounded or returned as `int`; a count recomputed rather than taken from `summarize_range`.
-- **Inputs:**
-  - `days=""`, `days={}`, or a bare `RangeDay` accepted;
-  - a `ZoneInfo` or naive watermark time accepted;
-  - a subclass accepted.
+**How the suite checks results.**
+- **Derived days.** Every ordinary day is a real weight-series summary. Synthetic Weight projections are turned into Canonical Revisions by `interpret_source_projection.interpret` with `interpret_weight.PROCESSOR`, and the day is derived by `derive_weight_series.derive_weight_series`. Twelve day recipes reach every primary state:
+  - a measured day, a Duplicate Group, a withheld latest point (a tie at the last instant after a resolved weighing), and an earlier tie;
+  - a quarantined record beside a resolved one, and local times written at +05:30 and at −05:00 on the next UTC date;
+  - missing, failed, quarantined, policy-pending, Unmodeled, and Source Conflict days.
+
+  Before any test uses a derived day, the suite checks its state and evidence conditions against its own one-day model, which also gives the day's latest point from its weighings.
+- **Built days.** `summary_contract.build_summary`, with bodies the suite encodes with its own RFC 8785 writer, gives the cases the derive unit cannot reach easily:
+  - other derivation versions and other measures;
+  - instants in 0001, in 9999, and before 1970, with nine fraction digits;
+  - masses of 5e-324, the largest binary64, and 0.1;
+  - record identities above 2^63;
+  - measured days with a withheld latest point;
+  - dates that share an instant, or whose instants run backwards.
+
+  Damaged bodies, digests, and headers are `dataclasses.replace` copies of real summaries.
+- **Model.** Entries and `latest` come from each fixture's own facts, never from the decoder. The expected `range_summary` is the published `summarize_range` on the same days, which R5 says it is.
+- **Generated ranges.** There are 18 seeded ranges over all eight period kinds, from 1 to 366 dates, including a rolling year and calendar year 2028, each with 29 February. Each date is absent or one of the twelve recipes, at densities of 0.75 and 0.3. Each day's publication conditions are a `list`, `tuple`, `set`, or `frozenset`, some with repeats. The suite derives about 1,100 distinct days in all.
+
+**Refinements the tests pin beyond the approved text.** These are the drafter's choices, for the approver to confirm or escalate. No test needed a change to approved semantics.
+- **Phase 1 comes first** (*settles*): a phase-1 fault never reaches `summarize_range`, whose stand-in records no call. That holds also when the input breaks a range, derivation, or body rule as well.
+- **Range faults are `summarize_range`'s** (*settles*): for every range fault, `summarize_range` is called exactly once. The unit does not check order, membership, measure, contract version, or publication-condition names itself, before or after the call.
+- **The `summarize_range` call** (*settles*):
+  - keyword arguments only;
+  - `measure` and `record_type` are the very constant objects, and `period` equals the caller's;
+  - each day passed is an exact `RangeDay` holding the caller's own `HealthSummary` object, with its publication conditions as a `tuple` of the same names. Repeats may be kept or dropped.
+- **Pass-through** (*settles*): a stand-in `RangeSummary` with its own coverage, counts, valued and absent dates, processor versions, and `complete` flag is returned unchanged, even where it disagrees with the entries. Nothing is recounted or cross-checked.
+- **Every derivation version before any body** (*settles*): when any given day is unsupported, the decoder is never called, whatever the dates of the unsupported day and of a body fault.
+- **A dependency's unexpected failure comes in its own step** (*settles*): `summarize_range` raising a `ValueError` over a range that also holds an unsupported day is `weight-range-invariant-violated`.
+- **Decoder calls** (*settles*):
+  - once for each valued day, with the summary as the only positional argument, in any order;
+  - never for a day without a value, or for a valued day whose digest check fails;
+  - no further call after the first refusal.
+
+  Each entry's `point` is the very `latest` object the decoder returned. A decoder stand-in that returns another valid latest point decides the entry, so the unit parses no body itself.
+- **Digests** (*settles*): `hashlib.sha256(body_bytes).hexdigest()` is compared as exact text, so an upper-case or truncated digest is refused. An empty body on a day without a value is a body and is refused.
+- **This module's own refusal** (*settles*): "raised by this module's own code" excludes one a dependency raises. `WeightRangeFailure`, or any private exception class the module defines, raised by either dependency under any name, is `weight-range-invariant-violated`. So is the other dependency's exact failure, such as a `RangeSummaryFailure` from the decoder, and a `SummaryContractFailure`.
+- **`days` refusals** (*settles*):
+  - a subclass of `str`, `bytes`, or `bytearray` counts as one;
+  - any `Mapping` includes `dict` and its subclasses, `OrderedDict`, `Counter`, `MappingProxyType`, and a registered `collections.abc.Mapping`;
+  - a `RangeDay` subclass counts as a bare `RangeDay`, even when it is iterable.
+
+  Each is refused before it is iterated or any of its hooks runs. A value that is not iterable is `weight-range-input-invalid`. The suite puts no `__getattribute__` hook on `days` itself, because `isinstance` reads `__class__` through it (Residuals).
+- **`publication_conditions`** (*settles*): exactly a `list`, `tuple`, `set`, or `frozenset`. Subclasses of them, generators, iterators, a `dict` or its views, a `deque`, a `UserList`, a `range`, `str`, and `bytes` are refused without being iterated. So the approved list's hostile iterable for one day's `publication_conditions` is refused unread: it can raise nothing, and process control can come only from `days` and the two dependency calls. Each name must be an exact `str`. Names outside the vocabulary are `summarize_range`'s to refuse, and it is called once.
+- **UTC by identity** (*settles*): `timezone(timedelta(0))` is the very object `timezone.utc` in CPython and is accepted. These are refused:
+  - `timezone(timedelta(0), "UTC")`, `ZoneInfo("UTC")`, and `ZoneInfo("Etc/UTC")`;
+  - other offsets, a naive time, and a caller `tzinfo` at offset zero.
+
+  A summary decoded by `summary_contract.decode_summary` is accepted.
+- **Hostile subclasses:** 39 placements, which are every field R4 lists, each byte field, and the `tzinfo` of each watermark time. Each placement gets seven hooks, eleven for a `tzinfo` (`utcoffset`, `dst`, `tzname`, and `fromutc` as well). Each hook raises a `ValueError` and, separately, a non-control `BaseException`. Hooks record calls only while the operation runs, never while the suite inspects the failure.
+- **Process control** propagates as the very object raised.
+- **Representations** (*settles*):
+  - each starts with its class name and shows `COMPOSITION_VERSION`;
+  - the only integers shown are counts: for `WeightRange`, the date count, the entry count, and the number of entries with a point; for `WeightDay`, 0, 1, or one of its condition counts;
+  - no state, condition, type name of a nested value, `date(`, or byte literal appears, in `repr`, `str`, `format`, or inside a container's `repr`.
+- **Interface imports:** `test_constants_match_published_units` parses the module and requires its package imports to be exactly `range_summary_contract`, `derive_weight_series`, and `summary_contract`.
+- **Failures:** the suite checks 18 refusals among marker inputs: each phase-1 kind, range, period, derivation, each body fault, and the two stand-ins' exact failures, `ValueError`s, and wrong results. The markers are in record identities, instants, masses, dates in 2031, a delivery position's installation and sequence, a derivation version, and condition text. Each refusal is checked in the five call contexts with the derive units' walker, unchanged, and with `TracebackException(capture_locals=True)`. The forbidden objects are every input object, each dependency exception a stand-in raised, and each caller payload.
+- **The purity test** preloads `summary_contract`, `range_summary_contract`, `derive_weight_series`, `duplicate_observation_contract`, `interpret_weight`, `interpret_source_projection`, and `tzdata`. It runs 12 scenarios twice: 4 valid ranges and 8 refusals, one of each kind. Both runs must give exactly 8 refusals and equal text.
+- **Timing:** no test has a time limit. The subprocesses' 600 s timeout only guards against a hang.
+
+**Passability.** A throwaway reference implementation, kept outside the repository, passes all 58 tests: the runner takes about 3 s on the drafting machine. Of 75 incorrect implementations, 73 fail at least one test. Two pass:
+- one keeps the input in an `itertools.chain` in the raising frame. The walker cannot open it (Residuals);
+- one keeps a lambda that closes over the inputs, which `del` then empties. It holds nothing, so it is not a leak.
+
+One gap was found and closed while drafting: an implementation without the bare-`RangeDay` refusal passed, because an iterable `RangeDay` subclass was still refused later by its item type. The suite now records any iteration of it.
+
+The 73 are:
+- **Settled decisions:**
+  - Decision 1: a day without a value, or a withheld day, given no entry; evidence conditions dropped; publication conditions in the caller's order or repeated;
+  - Decision 2: a withheld day plotted with its last resolved weighing;
+  - Decision 3: `latest` chosen by the greatest instant, or withheld when the last valued day is withheld;
+  - Decision 4: `partial` days, or days with a publication condition, given no point;
+  - Decision 5: another derivation version accepted, refused as `weight-range-input-invalid`, or checked only on valued days;
+  - Decision 6: a damaged body skipped; the digest not checked, or checked after decoding; a body or a digest on a day without a value accepted; a valued day without a body skipped; a `measured` withheld day accepted.
+- **Shared conventions:**
+  - failure order: body checks before the derivation check, the derivation check before `summarize_range`, `summarize_range` called before the phase-1 checks, or the caller's order checked by the unit;
+  - `RangeSummary` passed through: valued dates recounted;
+  - the decoder called on days without a value, a point rebuilt instead of the decoder's, a mass rounded or returned as `int`;
+  - `days`: text, a mapping, or a bare `RangeDay` accepted, `str` checked by exact type, `days` read twice or sorted;
+  - UTC: a naive or `ZoneInfo` time accepted, or UTC compared by equality;
+  - exact types: a `RangeDay`, `HealthSummary`, or text-field subclass accepted, a `bool` sequence accepted, publication conditions taken from any iterable, or their names compared before their types.
 - **Failures:**
-  - a caller's forged refusal trusted;
-  - a dependency's failure passed through or chained;
-  - a dependency's `ValueError` or wrong result type reported as input-invalid;
-  - its exact `RangeSummaryFailure` reported as invariant-violated;
-  - process control swallowed;
-  - input kept in the raising frame.
-- **Representations:** a `repr` that shows a date, a record identity, or a state.
+  - a caller's forged public or private refusal trusted;
+  - a dependency refusal passed through, raised inside the handler, or the caller's context not cleared;
+  - a dependency's `ValueError` raised as `weight-range-input-invalid`, or its exact failure as `weight-range-invariant-violated`;
+  - a subclass of either dependency failure taken as its refusal, or the decoder's refusal inspected by name;
+  - a wrong result type from either dependency, raised as `weight-range-input-invalid` or not checked;
+  - process control swallowed at the boundary, in phase 1, or around a dependency call;
+  - the input kept in the raising frame's locals, or inside a lambda default, a generator, a `functools.partial`, a tuple iterator, or a `map`.
+- **Representations:** a date, a state, or record identities shown.
+- **Purity:** a clock read on a refusal path behind a boundary that swallows every exception, and an `os.environb` read.
 
 The implementer then reviews the pack read-only for tests a correct implementation could not pass, and those findings are resolved before freeze. The approver confirms at Gate B that:
 - the pack carries this draft;
@@ -418,6 +485,7 @@ Not mechanically provable here; the approver confirms these in implementation re
 - summaries are trusted as `build_summary` or `decode_summary` returned them (`range-summary-contract@1` Decision 8). R7's body checks catch the body cases above, but a hand-built `HealthSummary` whose header disagrees with its own header bytes or manifest is not caught;
 - `RangeSummary` and the decoder's `WeightPoint` keep their own representations. Printed directly, they show dates and record identities. R13 covers only this unit's classes;
 - no failure's traceback keeps input inside an object the walker cannot open, such as an itertools iterator.
+- a `days` object whose `__getattribute__` runs caller code. an `isinstance` check on `days` reads `__class__` through it, so the suite places hostile hooks only inside `days` and on `days`' iteration hooks, never on its attribute lookup.
 
 Upgrades:
 - From the first `derive-weight-series@2` summary a caller passes, every Weight range refuses with `weight-range-derivation-unsupported`. That lasts until a `compose-weight-range@2` that reads it is published. `activate-processor-generation` and `refresh-summary-state` should not activate a new Weight derivation before then.

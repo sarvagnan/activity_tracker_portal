@@ -297,38 +297,96 @@ The inputs cell is unchanged. The contract test requires the row's dependencies 
 ## Freeze prerequisites
 
 After Gate A, the executable pack adds:
-- the suite `tests/acceptance/test_compose_steps_range_1.py`: 49 tests, one per proposed name in R1–R14, grouped by requirement;
+- the suite `tests/acceptance/test_compose_steps_range_1.py`: 49 tests, one per proposed name in R1–R14, grouped by requirement, in this spec's order;
 - the runner `tests/acceptance/run_compose_steps_range_1.sh`, which runs only this suite;
-- no fixture files;
+- no fixture files. The suite builds every input itself, and reads the `UTC` zone of the packaged `tzdata` for one refused watermark time;
 - the Interface stub `src/activity_tracker_portal/compose_steps_range.py`:
   - the real constants, with `MEASURE`, `RECORD_TYPE`, and the supported derivation version read from `derive_daily_steps`;
-  - the real frozen dataclasses `StepsRange` and `StepsDay`, with the Interface's fields in its order and the R12 representations;
-  - the real `StepsRangeFailure`;
-  - `compose_steps_range`, raising `NotImplementedError("compose-steps-range@1")`.
+  - the real frozen dataclasses `StepsRange` and `StepsDay`, with the Interface's fields in its order and the R12 representations: `StepsDay()`, and `StepsRange(composition_version=..., measure=..., record_type=..., date_count=..., given_days=..., valued_days=..., absent_dates=...)` with the four counts;
+  - the real `StepsRangeFailure`, which keeps its name as `failure`, as `SummaryContractFailure` does;
+  - the private refusal `_Refusal`, a plain `Exception` subclass;
+  - `compose_steps_range(*, period, days)`, raising `NotImplementedError("compose-steps-range@1")`.
 
 **RED, against the stub.**
 - 8 tests pass, because they read only the contract, the effects declaration, the scope map, and the constants, or build `StepsRange` and `StepsDay` directly: the three R1 tests, the two R3 tests, `test_values_are_frozen`, `test_steps_range_fields_are_exact`, and `test_reprs_carry_no_dates_or_health_values`.
-- The other 41 fail. Every failure is the stub's `NotImplementedError`. That includes the refusal tests, which expect a `StepsRangeFailure`, and `test_process_control_propagates`, which expects a `KeyboardInterrupt` that the stub never reaches. The executable pack records the exact number of failing entries, counting subtests.
+- The other 41 fail, with 937 failing entries, counting subtests. Every one is an error whose cause is the stub's `NotImplementedError("compose-steps-range@1")`; none is an assertion failure. That includes the refusal tests, which expect a `StepsRangeFailure`, `test_process_control_propagates`, which catches only the control exception it expects, and the cross-process tests, which run the scenario in the test process first.
 - `tests/unit`, `tests/governance`, and the bound runners of `range-summary-contract@1`, `derive-daily-steps@1`, and `summary-contract@1` still pass.
 
-**Boundary tests the suite carries from the derive units.** These are what R4, R13, and R14 pin, ported from `tests/unit/test_derive_failure_boundaries.py`:
-- `publication_conditions` given as a generator, a `str`, `None`, or a subclass of `list`, `tuple`, `set`, or `frozenset`, each refused without iterating it;
-- `days` given as `""`, `b""`, `bytearray()`, `{}`, a non-empty mapping, `None`, and a bare `RangeDay`, each refused without iterating it;
-- iterables for `days` that raise on `iter` or `next`, with a `dict`, a marker string, or a failure-name `str` subclass carrying a marker as payload, both normally and inside a caller's `except ValueError` block;
-- a raised `StepsRangeFailure` and the private refusal, each with every name in `FAILURES`;
-- subclasses of `StepsRangeFailure` and of the private refusal whose `args`, `failure`, or `__str__` raises;
-- a direct `BaseException` subclass, a `BaseExceptionGroup` and an `ExceptionGroup` with a marker, and a `BaseExceptionGroup` that holds a `KeyboardInterrupt`, each raised by caller code in phase 1 (`steps-range-input-invalid`) and by a `summarize_range` stand-in in phase 2 (`steps-range-invariant-violated`);
-- `KeyboardInterrupt`, `SystemExit`, and `GeneratorExit`, and a subclass of each, from `iter` and from `next`, normally and inside a handler;
-- subclasses of `str`, `int`, `bytes`, `date`, `datetime`, and `tuple` whose `__eq__`, `__hash__`, `__len__`, `__bool__`, or `__lt__` records its call and raises, placed in the period, a publication condition, and each header field; and subclasses of `RangePeriod`, `RangeDay`, `HealthSummary`, `SummaryHeader`, `Coverage`, `DataWatermark`, and `DeliveryPosition` whose `__getattribute__` records its call and raises. Each is `steps-range-input-invalid`, and no hook is called;
-- a watermark `datetime` whose `tzinfo` is a caller's `tzinfo` subclass, a `ZoneInfo`, another `timezone` such as `timezone(timedelta(0))`, or `None`, each refused, without calling a caller's `tzinfo`;
-- calls made inside a generator's `throw` and a context manager's `__exit__`;
-- `summarize_range` replaced, through its module, by stand-ins that raise an exact `RangeSummaryFailure` with either of its names, another name, or a marker, from inside a handler for a marker exception (each `steps-range-input-invalid`, never inspected, R5), and by stand-ins that raise a subclass of it with a valid name or a `ValueError`, or return something that is not a `RangeSummary` (each `steps-range-invariant-violated`);
-- the precedence of R13, with each pair of faults in one call: a phase-1 fault with an out-of-order day, an out-of-order day with an unsupported version, and an unsupported version with a malformed body;
-- body faults that a JSON parser or `int()` would raise on, such as invalid UTF-8, a truncated object, a duplicate key, and a 5,000-digit number, each `steps-range-input-invalid`, not invariant-violated.
+**How the suite checks results.** Every composed result is compared field by field with a model written in the suite, including value types. The model works from each fixture's own facts: its date, the state, evidence conditions, coverage, processor and derivation versions, and step total it asked for, and the publication conditions the test attaches. It computes the `RangeSummary` of `range-summary-contract@1` R10–R13, one entry per given day, and the total, and never reads the unit's output. Seeded generated ranges of 7 to 90 dates mix every primary state, condition, publication condition, three processor versions, absent dates, decoded days, derived days, and daily totals up to 2^53 − 1.
 
-Each failure is checked as `derive-daily-steps@1`'s suite does: the name is the module's constant, `args` and `vars` are exact, `__cause__` and `__context__` are `None`, and the boundary frame and every later frame hold no input. "Holds" means what the walker of `duplicate-observation-contract@1` can reach, which the suite reuses unchanged; `TracebackException(capture_locals=True)` output from those frames carries no marker.
+**Fixtures.**
+- Derived days come from the published `derive_daily_steps.derive_daily_steps`, from Steps revisions that the published `interpret` writes with `interpret_steps.PROCESSOR`. Ten kinds cover measured, partial with a failed record, a crossing interval, or an overlap, missing, unresolved by two unselected origins, quarantined, Policy-Pending, failed, and a Source Conflict. Each checks that the derivation gave it the planned state, conditions, coverage, and body `{"steps":n}`.
+- Other days come from `summary_contract.build_summary`, with bodies the suite encodes. Each checks its state and conditions against the published unit. Some days pass through `decode_summary`.
+- Bodies `build_summary` refuses, other digests, and header changes are put in place with `dataclasses.replace`. A body change also updates `body_sha256`, unless the test is about the digest, so each case has exactly one fault.
 
-**The purity test** reuses `derive-daily-steps@1`'s: a subprocess with an audit hook, direct wrappers for `os.stat`, `os.lstat`, `os.fstat`, and `os.access`, file-system activity and environment reads allowed only while the import system loads a module, clock guards that record each read, `os.environ` and `os.environb` guarded, and any log record or stderr output flagged. It preloads the three dependencies, builds every summary before the guarded calls, and runs the scenario twice, including refusals for every failure name. No test asserts a wall-clock duration; subprocesses have only a generous timeout so a hung run ends.
+**Refinements the tests pin beyond the approved text.** These are the drafter's choices, for the approver to confirm or escalate. No test needed a change to approved semantics.
+- **The private refusal** (*settles*): it is `_Refusal`, as in the derive units. R13's forged and poisoned cases raise it by that name.
+- **Phase 1 is finished before `summarize_range`** (*settles*): for every phase-1 fault, `summarize_range` is never called. That makes R13's first precedence step observable, although both steps give `steps-range-input-invalid`.
+- **What `summarize_range` receives** (*settles*): one call, through the module, with exactly the keywords `measure`, `record_type`, `period`, and `days`. `period` is the caller's object. `days` is a tuple of new `RangeDay`s, each holding the very summary given. A list or tuple of conditions is copied as it is, without removing repeats or sorting; a set or frozenset is copied in its iteration order.
+- **`RangeSummary` unchanged** (*settles*): `range_summary` is the very object `summarize_range` returned, also when a stand-in returns an equal copy.
+- **Upstream misbehaviour** (*settles*): R13's "another exception from `summarize_range`" includes a `StepsRangeFailure` or `_Refusal` it raises, with any name, and a `SummaryContractFailure`, `KeyError`, `TypeError`, or `ValueError`. Each is `steps-range-invariant-violated`, as are the results `None`, a `dict`, a tuple, a namespace, and a `RangeSummary` subclass. An exactly typed `RangeSummaryFailure` is `steps-range-input-invalid`, also with another name, a marker, a failure name of this unit, or its `args` and `failure` replaced.
+- **Process control** (*settles*): `KeyboardInterrupt`, `SystemExit`, and `GeneratorExit`, and a subclass of each, propagate as the very object raised, from the caller's `iter` and `next` and from `summarize_range`, normally and inside a handler. A `BaseExceptionGroup` holding `KeyboardInterrupt` or `SystemExit` is not process control.
+- **`days`** (*settles*):
+  - accepted: a list, tuple, iterator, generator, `dict` values view, deque, a set or frozenset of one day, and a caller iterable, which is opened exactly once. Empty ones give an all-absent range with no total;
+  - refused without iterating: `""`, a `str`, `b""`, `bytes`, empty and non-empty `bytearray`, `{}`, a non-empty `dict`, an `OrderedDict`, a `MappingProxyType`, a `collections.abc.Mapping` that is not a `dict`, subclasses of `dict`, `str`, and `bytes` whose `__iter__` records its call, `None`, a bare `RangeDay`, `5`, `5.0`, and `object()`;
+  - a `StopIteration` from the caller's `__next__` ends the iteration, by the iterator protocol. From `__iter__` it is `steps-range-input-invalid`.
+- **Exact types** (*settles*): 140 single faults, each `steps-range-input-invalid` before `summarize_range` is called. Beyond R4's text, they include:
+  - publication conditions given as an iterator, a `dict`, a keys view, or a deque;
+  - `bool`, `float`, text, and `int` subclasses for every `int` field;
+  - `bytearray`, `memoryview`, text, and `bytes` subclasses for the byte fields;
+  - lists, frozensets, and `tuple` subclasses for the tuple fields, and `bytes` or `str` subclass elements;
+  - duck-typed and subclassed records.
+- **Watermark times** (*settles*): refused are a naive time, a `date`, text, a `datetime` subclass, `timezone(timedelta(0), "UTC")`, another offset, `ZoneInfo("UTC")`, and a caller's `tzinfo`. `timezone(timedelta(0))` is accepted, because CPython returns `timezone.utc` itself for it. This corrects an example in the draft of this section, which listed it as refused. The identity rule of R4 is unchanged.
+- **Caller hooks** (*settles*): subclasses of `str`, `int`, `bytes`, `date`, `datetime`, and `tuple` are placed in 34 fields: the period's three, a publication condition and the condition collection, every header field, the coverage counts, the watermark, and a position. Each has one of `__eq__`, `__hash__`, `__len__`, `__bool__`, and `__lt__` raising a `ValueError` or a direct `BaseException` subclass, which gives 340 cases. The seven record classes are each subclassed with a raising `__getattribute__` and built without `__init__`. In every case no hook runs, and `summarize_range` is not called.
+- **Reading a body** (*settles*): exactly `{"steps":`, 1 to 16 ASCII digits with no leading zero, and `}` pass, up to `DAILY_STEPS_MAX`.
+  - 67 other spellings are refused: spaces, a BOM, UTF-16, trailing newline or NUL, leading zeros, signs, `-0`, fractions, exponents, text, `true`, `null`, arrays, nested objects, duplicate and extra keys, an escaped key, `{}`, non-objects, invalid UTF-8, truncation, `0x5`, `5_000`, `NaN`, `Infinity`, fullwidth, Arabic-Indic, and superscript digits, comments, a trailing comma, and numbers of 5,000 and 100,000 digits;
+  - these bodies pass `build_summary` and `decode_summary` but are refused here: `{"steps":1.5}`, `{"steps":1e+21}`, `{"steps":"5"}`, `{"steps":true}`, `{"steps":-5}`, `{"count":5}`, `{"steps":5,"x":1}`, `{"steps":[5]}`, `{}`, `{"steps":null}`, `{"steps":0}`, and `{"steps":9007199254740992}`;
+  - a fault a JSON parser or `int()` would raise on is `steps-range-input-invalid`, never `steps-range-invariant-violated`.
+- **Bounds:** 1, 2, 9, 10, 99, 100,000, 10^15, 10^15 + 1, 2^53 − 2, and 2^53 − 1 are read. 0, 2^53, 2^53 + 1, 10^16 − 1, 10^16, a 20-digit number, and a 4,301-digit number are refused.
+- **Digest** (*settles*): compared as exact lower-case hex text. Upper case, a trailing space, a short or empty digest, `None`, a SHA-1 digest, and another body's digest are refused, as are a missing or empty body under a valued state.
+- **A day without a value** (*settles*): for each of the five states without a value, refused are a body with its digest, a body alone, a digest alone, an empty body, the digest of an empty body, and an empty digest.
+- **Entries:** `local_date`, `primary_state`, and `evidence_conditions` equal the header's (*settles*: equal, not necessarily the same objects). Publication conditions are given with repeats, in reverse order, and as sets, and come back once each, in `PUBLICATION_CONDITIONS` order.
+- **The largest total:** a calendar-year 2028 range of 366 days of 2^53 − 1 gives 3,296,634,927,235,202,706 as an `int`. A range of 2^53 − 1 followed by 365 ones gives 2^53 + 364, where binary64 addition in date order stays at 2^53.
+- **Representations** (*settles*):
+  - `StepsDay`'s `repr` and `str` are its class name and punctuation only;
+  - `StepsRange`'s starts with `StepsRange`, shows the composition version, `daily-steps`, and `steps`, and with those removed its only digit runs are the four counts, in R12's order. It shows no state, condition, `datetime`, `RangeSummary`, or `RangePeriod`. The suite does not pin its field labels;
+  - a `StepsRangeFailure`'s `str` is its name, and its `repr` is its class and name.
+- **Failures** (*settles*):
+  - R14 checks 22 failures among marker days, covering all three names. Each is checked normally, while the caller handles a `ValueError`, a `JSONDecodeError`, or a `RangeSummaryFailure`, inside a generator's `throw` and a context manager's `__exit__`, and while handling an `ExceptionGroup` raised `from` another exception;
+  - every R13 and R7 hygiene case is checked the same way;
+  - each failure is a new object on every call, never the object a stand-in raised;
+  - markers sit in dates, step totals, record identities, an installation identity, a processor and a derivation version, condition text, and a long body.
+
+  "Holds" means what the walker of `duplicate-observation-contract@1` can reach, which the suite reuses unchanged. The suite does not count shared vocabulary as input: version, measure, state, condition, period-kind, and failure names, and empty or one-character singletons.
+- **The purity test** is `derive-daily-steps@1`'s, unchanged in its guards:
+  - a subprocess with an audit hook;
+  - direct wrappers for `os.stat`, `os.lstat`, `os.fstat`, and `os.access`, with a reentrancy flag;
+  - file-system activity and environment reads allowed only while `_find_and_load` or `_load` in `<frozen importlib._bootstrap>` is on the stack;
+  - only a loader `.pyc` may be written;
+  - clock guards that record each read before raising;
+  - `os.environ` and `os.environb` both guarded;
+  - any log record or stderr output flagged.
+
+  It preloads the three dependencies, `interpret_steps`, `interpret_source_projection`, and `unittest.mock`, and builds every summary before the guarded calls. It runs the 12-call scenario twice and checks both runs: five results, refusals with all three names, and two `summarize_range` stand-ins. The scenario's publication conditions are sets, so the cross-process test also varies their order.
+- **Timing:** no test asserts a duration. Subprocesses have a 600 s timeout only so a hung run ends.
+
+**Passability.** A throwaway reference implementation, kept outside the repository, passes all 49 tests; the runner takes about 3 s. Of 62 incorrect implementations, 61 fail at least one test. They cover:
+- the phase mapping, trusting forged names, and a copied `RangeSummary`;
+- unknown derivations refused only on valued days, and a derivation-family check;
+- lenient, trailing-newline, Unicode-digit, and uncapped body readers;
+- a zero total for no value, conditioned days left out, entries only for valued days, and wrong entry fields or order;
+- skipped digest and no-value-body checks, and a case-insensitive digest;
+- mappings or `bytearray` read as ranges, and loose watermark time zones;
+- all three precedence swaps;
+- trusted `RangeSummaryFailure` subclasses, `RangeSummary` subclass results, and private refusals from `summarize_range`;
+- four representation leaks;
+- float, capped, zero, and 2^53 totals;
+- reading `days` twice, sorted conditions, collection subclasses, and `summarize_range` bound at import;
+- kept context, kept locals, and kept cause;
+- a refusal-path clock read, an `os.environb` read, a `getenv` read, and logging;
+- `isinstance` checks, `bool` as `int`, wrapped process control, caught `Exception` only, propagated groups, and an unchecked period.
+
+The one that passes keeps the input in an `itertools.chain` in the raising frame, which the walker cannot open: a residual, below.
 
 The implementer reviews the pack read-only for tests a correct implementation could not pass, and those findings are resolved before freeze. The approver then confirms at Gate B that the pack carries this draft, that RED is genuine, that the effects declaration is empty as the contract says, and that the residuals below are complete.
 
