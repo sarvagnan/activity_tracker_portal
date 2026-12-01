@@ -14,7 +14,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from functools import wraps
 from inspect import signature
-from typing import Any
+from types import FunctionType
+from typing import Any, cast
 
 from . import summary_contract as _summary_contract
 from .summary_contract import (
@@ -29,18 +30,40 @@ from .summary_contract import (
 CONTRACT_VERSION = "range-summary-contract@1"
 PRESET_LENGTHS: tuple[int, ...] = (7, 30, 90)
 PERIOD_KINDS: tuple[str, ...] = (
-    "last-7-dates", "last-30-dates", "last-90-dates", "last-year", "calendar-year", "calendar-month", "iso-week",
+    "last-7-dates",
+    "last-30-dates",
+    "last-90-dates",
+    "last-year",
+    "calendar-year",
+    "calendar-month",
+    "iso-week",
     "custom",
 )
 MAX_PERIOD_DATES = 366
 FAILURES: tuple[str, ...] = ("range-period-invalid", "range-input-invalid")
 
 __all__ = [
-    "CONTRACT_VERSION", "EVIDENCE_CONDITIONS", "FAILURES", "MAX_PERIOD_DATES", "MEASURES", "PERIOD_KINDS",
-    "PRESET_LENGTHS", "PRIMARY_STATES", "PUBLICATION_CONDITIONS",
-    "RangeDay", "RangePeriod", "RangeSummary", "RangeSummaryFailure",
-    "calendar_month_period", "calendar_year_period", "custom_period", "iso_week_period", "last_year_period",
-    "period_dates", "preset_period", "summarize_range",
+    "CONTRACT_VERSION",
+    "EVIDENCE_CONDITIONS",
+    "FAILURES",
+    "MAX_PERIOD_DATES",
+    "MEASURES",
+    "PERIOD_KINDS",
+    "PRESET_LENGTHS",
+    "PRIMARY_STATES",
+    "PUBLICATION_CONDITIONS",
+    "RangeDay",
+    "RangePeriod",
+    "RangeSummary",
+    "RangeSummaryFailure",
+    "calendar_month_period",
+    "calendar_year_period",
+    "custom_period",
+    "iso_week_period",
+    "last_year_period",
+    "period_dates",
+    "preset_period",
+    "summarize_range",
 ]
 
 
@@ -96,7 +119,9 @@ class _InvalidPeriod(Exception):
 def _failure_boundary(operation: Callable[..., Any]) -> Callable[..., Any]:
     """Expose a named failure without the worker traceback or caller inputs."""
     default_failure = (
-        "range-input-invalid" if operation.__name__ == "summarize_range" else "range-period-invalid"
+        "range-input-invalid"
+        if cast(FunctionType, operation).__name__ == "summarize_range"
+        else "range-period-invalid"
     )
     parameters = signature(operation)
 
@@ -215,7 +240,9 @@ def _checked_period_dates(period: RangePeriod) -> tuple[date, ...]:
         _require_period(first == date(last.year, last.month, 1))
     elif period.kind == "iso-week":
         _require_period(first.weekday() == 0 and count <= 7)
-    return tuple(date.fromordinal(ordinal) for ordinal in range(first.toordinal(), last.toordinal() + 1))
+    return tuple(
+        date.fromordinal(ordinal) for ordinal in range(first.toordinal(), last.toordinal() + 1)
+    )
 
 
 @_failure_boundary
@@ -224,15 +251,28 @@ def period_dates(period: RangePeriod) -> tuple[date, ...]:
     return _checked_period_dates(period)
 
 
-_COVERAGE_FIELDS = ("contributing", "unresolved", "in_conflict", "policy_pending", "failed", "quarantined")
+_COVERAGE_FIELDS = (
+    "contributing",
+    "unresolved",
+    "in_conflict",
+    "policy_pending",
+    "failed",
+    "quarantined",
+)
 
 
 @_failure_boundary
-def summarize_range(*, measure: str, record_type: str, period: RangePeriod, days: Iterable[RangeDay]) -> RangeSummary:
+def summarize_range(
+    *, measure: str, record_type: str, period: RangePeriod, days: Iterable[RangeDay]
+) -> RangeSummary:
     """Check the daily summaries given for the period and build the range result (R9-R13)."""
     dates = _checked_period_dates(period)
-    _require_input(isinstance(measure, str) and isinstance(record_type, str) and
-                   measure in MEASURES and record_type in MEASURES[measure])
+    _require_input(
+        isinstance(measure, str)
+        and isinstance(record_type, str)
+        and measure in MEASURES
+        and record_type in MEASURES[measure]
+    )
     _require_input(not isinstance(days, (str, bytes)))
     states = dict.fromkeys(PRIMARY_STATES, 0)
     evidence = dict.fromkeys(EVIDENCE_CONDITIONS, 0)
@@ -249,8 +289,11 @@ def summarize_range(*, measure: str, record_type: str, period: RangePeriod, days
     for day in days:
         _require_input(isinstance(day, RangeDay) and isinstance(day.summary, HealthSummary))
         header = day.summary.header
-        _require_input(header.contract_version == _summary_contract.CONTRACT_VERSION and
-                       header.measure == measure and header.record_type == record_type)
+        _require_input(
+            header.contract_version == _summary_contract.CONTRACT_VERSION
+            and header.measure == measure
+            and header.record_type == record_type
+        )
         local_date = header.local_date
         _require_input(_is_date(local_date) and period.first_date <= local_date <= period.last_date)
         _require_input(previous_date is None or previous_date < local_date)
@@ -284,5 +327,7 @@ def summarize_range(*, measure: str, record_type: str, period: RangePeriod, days
         coverage=Coverage(*coverage),
         processor_versions=tuple(sorted(processor_versions)),
         derivation_versions=tuple(sorted(derivation_versions)),
-        complete=not absent_dates and states["measured"] == len(dates) and not any(publication.values()),
+        complete=not absent_dates
+        and states["measured"] == len(dates)
+        and not any(publication.values()),
     )

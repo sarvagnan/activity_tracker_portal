@@ -44,7 +44,9 @@ def accept_ingest_batch(store: OperationalStore, data: bytes, now: datetime) -> 
 
     try:
         if message is None or message["kind"] != "ingest-batch":
-            evaluation = ingest_protocol.evaluate_delivery(ingest_protocol.new_delivery_state([]), data)
+            evaluation = ingest_protocol.evaluate_delivery(
+                ingest_protocol.new_delivery_state([]), data
+            )
             response = DeliveryResponse("block", evaluation.response, evaluation.failure)
         else:
             sha = ingest_protocol.message_sha256(data)
@@ -58,8 +60,11 @@ def accept_ingest_batch(store: OperationalStore, data: bytes, now: datetime) -> 
         if response.outcome == "block":
             block = ingest_protocol.decode_message(response.body)
             store.record_delivery_block(
-                block.get("sender_installation"), block.get("sequence"),
-                block["message_sha256"], block["failure"], now,
+                block.get("sender_installation"),
+                block.get("sequence"),
+                block["message_sha256"],
+                block["failure"],
+                now,
             )
         return response
     except StoreRetryable as retryable:
@@ -69,28 +74,47 @@ def accept_ingest_batch(store: OperationalStore, data: bytes, now: datetime) -> 
 
 
 def _retryable(failure: str) -> DeliveryResponse:
-    reason = "storage-reserve-exhausted" if failure == "storage-reserve-exhausted" else "temporarily-unavailable"
-    body = ingest_protocol.encode_message({"wire_version": 1, "kind": "retryable-failure", "reason": reason})
+    reason = (
+        "storage-reserve-exhausted"
+        if failure == "storage-reserve-exhausted"
+        else "temporarily-unavailable"
+    )
+    body = ingest_protocol.encode_message(
+        {"wire_version": 1, "kind": "retryable-failure", "reason": reason}
+    )
     return DeliveryResponse("retryable", body, failure)
 
 
 def _block(message: ingest_protocol.Message, sha: str, failure: str) -> DeliveryResponse:
-    body = ingest_protocol.encode_message({
-        "wire_version": 1, "kind": "delivery-block", "failure": failure,
-        "sender_installation": message["sender_installation"], "sequence": message["sequence"],
-        "message_sha256": sha,
-    })
+    body = ingest_protocol.encode_message(
+        {
+            "wire_version": 1,
+            "kind": "delivery-block",
+            "failure": failure,
+            "sender_installation": message["sender_installation"],
+            "sequence": message["sequence"],
+            "message_sha256": sha,
+        }
+    )
     return DeliveryResponse("block", body, failure)
 
 
 def _batch_failure(
-    view: StoreView, message: ingest_protocol.Message, data: bytes, highest: int,
+    view: StoreView,
+    message: ingest_protocol.Message,
+    data: bytes,
+    highest: int,
 ) -> str | None:
     """Apply protocol checks in order, using facts from one store snapshot."""
     if message["sequence"] < highest:
         return "sequence-out-of-order"
     generation = next(
-        (item for item in view.honored_generations() if item.generation == message["capability_generation"]), None,
+        (
+            item
+            for item in view.honored_generations()
+            if item.generation == message["capability_generation"]
+        ),
+        None,
     )
     if generation is None:
         return "unsupported-wire-protocol"
@@ -98,8 +122,12 @@ def _batch_failure(
     if message["wire_version"] not in advertisement["wire_versions"]:
         return "unsupported-wire-protocol"
     versions = next(
-        (schema["versions"] for schema in advertisement["projection_schemas"]
-         if schema["record_type"] == message["record_type"]), [],
+        (
+            schema["versions"]
+            for schema in advertisement["projection_schemas"]
+            if schema["record_type"] == message["record_type"]
+        ),
+        [],
     )
     if message["projection_schema_version"] not in versions:
         return "unsupported-source-projection-schema"
@@ -112,7 +140,8 @@ def _batch_failure(
     page, fragment = message["source_page_index"], message["fragment_index"]
     if cycle is None:
         continues = (
-            page == 1 and fragment == 1
+            page == 1
+            and fragment == 1
             and message["previous_chain"] == ingest_protocol.chain_start(message["cycle_id"])
         )
     else:
@@ -123,10 +152,13 @@ def _batch_failure(
             and cycle.record_type == message["record_type"]
             and cycle.last_previous_chain is not None
             and cycle.last_message_sha256 is not None
-            and message["previous_chain"] == ingest_protocol.chain_next(
-                cycle.last_previous_chain, cycle.last_message_sha256,
+            and message["previous_chain"]
+            == ingest_protocol.chain_next(
+                cycle.last_previous_chain,
+                cycle.last_message_sha256,
             )
-            and (page, fragment) in (
+            and (page, fragment)
+            in (
                 (cycle.last_source_page_index, cycle.last_fragment_index + 1),
                 (cycle.last_source_page_index + 1, 1),
             )
@@ -135,7 +167,11 @@ def _batch_failure(
 
 
 def _accept_decoded_batch(
-    store: OperationalStore, message: ingest_protocol.Message, data: bytes, sha: str, now: datetime,
+    store: OperationalStore,
+    message: ingest_protocol.Message,
+    data: bytes,
+    sha: str,
+    now: datetime,
 ) -> DeliveryResponse:
     installation, sequence = message["sender_installation"], message["sequence"]
     with store.read() as view:
@@ -155,21 +191,35 @@ def _accept_decoded_batch(
         if failure is not None:
             return _block(message, sha, failure)
 
-    receipt = ingest_protocol.encode_message({
-        "wire_version": 1, "kind": "delivery-receipt", "sender_installation": installation,
-        "sequence": sequence, "message_sha256": sha,
-    })
+    receipt = ingest_protocol.encode_message(
+        {
+            "wire_version": 1,
+            "kind": "delivery-receipt",
+            "sender_installation": installation,
+            "sequence": sequence,
+            "message_sha256": sha,
+        }
+    )
     header = MessageHeader(
-        installation_id=installation, sequence=sequence, message_sha256=sha,
-        staged_generation=message["capability_generation"], receipt_time=now, envelope=data, receipt=receipt,
+        installation_id=installation,
+        sequence=sequence,
+        message_sha256=sha,
+        staged_generation=message["capability_generation"],
+        receipt_time=now,
+        envelope=data,
+        receipt=receipt,
     )
     batch = IngestBatchRecord(
-        record_type=message["record_type"], projection_schema_version=message["projection_schema_version"],
-        cycle_kind=message["cycle_kind"], cycle_id=message["cycle_id"],
-        source_page_index=message["source_page_index"], fragment_index=message["fragment_index"],
+        record_type=message["record_type"],
+        projection_schema_version=message["projection_schema_version"],
+        cycle_kind=message["cycle_kind"],
+        cycle_id=message["cycle_id"],
+        source_page_index=message["source_page_index"],
+        fragment_index=message["fragment_index"],
         previous_chain=message["previous_chain"],
         items=tuple(
-            BatchItem(projection=base64.b64decode(item["data"])) if item["kind"] == "projection"
+            BatchItem(projection=base64.b64decode(item["data"]))
+            if item["kind"] == "projection"
             else BatchItem(retracted_identity=item["source_identity"])
             for item in message["items"]
         ),
@@ -177,11 +227,16 @@ def _accept_decoded_batch(
     # PortalWriter serializes the read/archive pair. The store rechecks its
     # invariants and checks the volatile storage reserve inside this transaction.
     stored_receipt = store.archive_ingest_batch(header, batch)
-    return DeliveryResponse("receipt", stored_receipt, None, highest if sequence > highest + 1 else None)
+    return DeliveryResponse(
+        "receipt", stored_receipt, None, highest if sequence > highest + 1 else None
+    )
 
 
 def _answer_store_refusal(
-    store: OperationalStore, message: ingest_protocol.Message, sha: str, refusal: StoreRefusal,
+    store: OperationalStore,
+    message: ingest_protocol.Message,
+    sha: str,
+    refusal: StoreRefusal,
 ) -> DeliveryResponse:
     """Translate the store's defensive rechecks into delivery outcomes."""
     if refusal.failure == "installation-unknown":
@@ -194,7 +249,9 @@ def _answer_store_refusal(
             if installation_refusal.failure == "installation-unknown":
                 return _retryable("installation-unknown")
             raise
-        return _retryable("installation-pending" if status.state == "pending" else "installation-ended")
+        return _retryable(
+            "installation-pending" if status.state == "pending" else "installation-ended"
+        )
     block_failures = {
         "message-digest-mismatch": "malformed-message",
         "sequence-content-conflict": "sequence-content-mismatch",

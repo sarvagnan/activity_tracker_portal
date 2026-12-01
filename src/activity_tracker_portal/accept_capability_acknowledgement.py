@@ -14,7 +14,9 @@ from activity_tracker_portal.operational_store import (
 )
 
 
-def accept_capability_acknowledgement(store: OperationalStore, data: bytes, now: datetime) -> DeliveryResponse:
+def accept_capability_acknowledgement(
+    store: OperationalStore, data: bytes, now: datetime
+) -> DeliveryResponse:
     """Answer one valid capability acknowledgement, or raise for a caller error."""
     if not isinstance(now, datetime) or now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
@@ -37,8 +39,11 @@ def accept_capability_acknowledgement(store: OperationalStore, data: bytes, now:
         if response.outcome == "block":
             block = ingest_protocol.decode_message(response.body)
             store.record_delivery_block(
-                block["sender_installation"], block["sequence"],
-                block["message_sha256"], block["failure"], now,
+                block["sender_installation"],
+                block["sequence"],
+                block["message_sha256"],
+                block["failure"],
+                now,
             )
         return response
     except StoreRetryable as retryable:
@@ -47,22 +52,37 @@ def accept_capability_acknowledgement(store: OperationalStore, data: bytes, now:
 
 
 def _retryable(failure: str) -> DeliveryResponse:
-    reason = "storage-reserve-exhausted" if failure == "storage-reserve-exhausted" else "temporarily-unavailable"
-    body = ingest_protocol.encode_message({"wire_version": 1, "kind": "retryable-failure", "reason": reason})
+    reason = (
+        "storage-reserve-exhausted"
+        if failure == "storage-reserve-exhausted"
+        else "temporarily-unavailable"
+    )
+    body = ingest_protocol.encode_message(
+        {"wire_version": 1, "kind": "retryable-failure", "reason": reason}
+    )
     return DeliveryResponse("retryable", body, failure)
 
 
 def _block(message: ingest_protocol.Message, sha: str, failure: str) -> DeliveryResponse:
-    body = ingest_protocol.encode_message({
-        "wire_version": 1, "kind": "delivery-block", "failure": failure,
-        "sender_installation": message["sender_installation"], "sequence": message["sequence"],
-        "message_sha256": sha,
-    })
+    body = ingest_protocol.encode_message(
+        {
+            "wire_version": 1,
+            "kind": "delivery-block",
+            "failure": failure,
+            "sender_installation": message["sender_installation"],
+            "sequence": message["sequence"],
+            "message_sha256": sha,
+        }
+    )
     return DeliveryResponse("block", body, failure)
 
 
 def _accept_decoded_acknowledgement(
-    store: OperationalStore, message: ingest_protocol.Message, data: bytes, sha: str, now: datetime,
+    store: OperationalStore,
+    message: ingest_protocol.Message,
+    data: bytes,
+    sha: str,
+    now: datetime,
 ) -> DeliveryResponse:
     installation, sequence = message["sender_installation"], message["sequence"]
     with store.read() as view:
@@ -82,7 +102,12 @@ def _accept_decoded_acknowledgement(
             return _block(message, sha, "sequence-out-of-order")
 
         generation = next(
-            (item for item in view.honored_generations() if item.generation == message["capability_generation"]), None,
+            (
+                item
+                for item in view.honored_generations()
+                if item.generation == message["capability_generation"]
+            ),
+            None,
         )
         if generation is None:
             return _block(message, sha, "unsupported-wire-protocol")
@@ -90,22 +115,37 @@ def _accept_decoded_acknowledgement(
         if message["wire_version"] not in advertisement["wire_versions"]:
             return _block(message, sha, "unsupported-wire-protocol")
 
-    receipt = ingest_protocol.encode_message({
-        "wire_version": 1, "kind": "delivery-receipt", "sender_installation": installation,
-        "sequence": sequence, "message_sha256": sha,
-    })
+    receipt = ingest_protocol.encode_message(
+        {
+            "wire_version": 1,
+            "kind": "delivery-receipt",
+            "sender_installation": installation,
+            "sequence": sequence,
+            "message_sha256": sha,
+        }
+    )
     header = MessageHeader(
-        installation_id=installation, sequence=sequence, message_sha256=sha,
-        staged_generation=message["capability_generation"], receipt_time=now, envelope=data, receipt=receipt,
+        installation_id=installation,
+        sequence=sequence,
+        message_sha256=sha,
+        staged_generation=message["capability_generation"],
+        receipt_time=now,
+        envelope=data,
+        receipt=receipt,
     )
     # PortalWriter serializes the read/archive pair. The store rechecks its
     # invariants and checks the volatile reserve last inside the transaction.
     stored_receipt = store.archive_capability_acknowledgement(header)
-    return DeliveryResponse("receipt", stored_receipt, None, highest if sequence > highest + 1 else None)
+    return DeliveryResponse(
+        "receipt", stored_receipt, None, highest if sequence > highest + 1 else None
+    )
 
 
 def _answer_store_refusal(
-    store: OperationalStore, message: ingest_protocol.Message, sha: str, refusal: StoreRefusal,
+    store: OperationalStore,
+    message: ingest_protocol.Message,
+    sha: str,
+    refusal: StoreRefusal,
 ) -> DeliveryResponse:
     """Translate defensive store refusals as accept-ingest-batch Decision 9 does."""
     if refusal.failure == "installation-unknown":
@@ -118,7 +158,9 @@ def _answer_store_refusal(
             if installation_refusal.failure == "installation-unknown":
                 return _retryable("installation-unknown")
             raise
-        return _retryable("installation-pending" if status.state == "pending" else "installation-ended")
+        return _retryable(
+            "installation-pending" if status.state == "pending" else "installation-ended"
+        )
     block_failures = {
         "message-digest-mismatch": "malformed-message",
         "sequence-content-conflict": "sequence-content-mismatch",

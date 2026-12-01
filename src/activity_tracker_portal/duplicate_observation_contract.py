@@ -21,9 +21,18 @@ GROUP_CONFIDENCE = "exact"
 FAILURES: tuple[str, ...] = ("duplicate-observation-input-invalid",)
 
 __all__ = [
-    "CONTRACT_VERSION", "FAILURES", "GROUP_CONFIDENCE", "GROUP_RULE",
-    "Contribution", "DuplicateObservationFailure", "Observation", "ObservationRef", "Resolution", "TieClass",
-    "UnresolvedTie", "resolve",
+    "CONTRACT_VERSION",
+    "FAILURES",
+    "GROUP_CONFIDENCE",
+    "GROUP_RULE",
+    "Contribution",
+    "DuplicateObservationFailure",
+    "Observation",
+    "ObservationRef",
+    "Resolution",
+    "TieClass",
+    "UnresolvedTie",
+    "resolve",
 ]
 
 
@@ -37,6 +46,7 @@ class DuplicateObservationFailure(Exception):
 
 # Representations show record identities, positions, and counts only: never an
 # instant, a value, or an origin (R12).
+
 
 @dataclass(frozen=True)
 class Observation:
@@ -123,11 +133,15 @@ def _validated_observations(observations: Iterable[Observation]) -> list[Observa
         if type(item) is not Observation:
             raise ValueError
         if not (
-            type(item.record_id) is int and item.record_id > 0
-            and type(item.index) is int and item.index >= 0
+            type(item.record_id) is int
+            and item.record_id > 0
+            and type(item.index) is int
+            and item.index >= 0
             and type(item.instant_ns) is int
-            and type(item.source_system_kind) is str and item.source_system_kind
-            and type(item.origin) is str and item.origin
+            and type(item.source_system_kind) is str
+            and item.source_system_kind
+            and type(item.origin) is str
+            and item.origin
             and type(item.value) in (int, float)
         ):
             raise ValueError
@@ -152,7 +166,9 @@ def _resolve(observations: Iterable[Observation]) -> Resolution:
     items = _validated_observations(observations)
     # One tagged sort supplies every required order: record facts first, then
     # instants and value classes, with members before their ordered origins.
-    entries: list[tuple] = [(0, record_id) for record_id in dict.fromkeys(item.record_id for item in items)]
+    entries: list[tuple] = [
+        (0, record_id) for record_id in dict.fromkeys(item.record_id for item in items)
+    ]
     for item in items:
         entries.append((1, item.instant_ns, item.value, 0, item.record_id, item.index))
         entries.append((1, item.instant_ns, item.value, 1, item.source_system_kind, item.origin))
@@ -195,8 +211,11 @@ def _resolve(observations: Iterable[Observation]) -> Resolution:
                 for item_class in classes:
                     tied_records.update(member.record_id for member in item_class.members)
     return Resolution(
-        CONTRACT_VERSION, GROUP_RULE, GROUP_CONFIDENCE,
-        tuple(contributions), tuple(ties),
+        CONTRACT_VERSION,
+        GROUP_RULE,
+        GROUP_CONFIDENCE,
+        tuple(contributions),
+        tuple(ties),
         tuple(record_id for record_id in ordered_records if record_id in grouped_records),
         tuple(record_id for record_id in ordered_records if record_id in tied_records),
     )

@@ -4,7 +4,6 @@ import json
 import unittest
 from pathlib import Path
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -31,12 +30,20 @@ class CoordinateSenderSyncTwoContractTest(unittest.TestCase):
         for key in ("kind", "named_failures", "observable_effects", "dependencies"):
             self.assertEqual(second[key], first[key], key)
         for key in ("inputs", "outputs"):
-            self.assertEqual([item["name"] for item in second[key]], [item["name"] for item in first[key]], key)
-            self.assertEqual([item.get("mode") for item in second[key]], [item.get("mode") for item in first[key]], key)
+            self.assertEqual(
+                [item["name"] for item in second[key]], [item["name"] for item in first[key]], key
+            )
+            self.assertEqual(
+                [item.get("mode") for item in second[key]],
+                [item.get("mode") for item in first[key]],
+                key,
+            )
         trigger = next(item for item in second["inputs"] if item["name"] == "trigger")
         self.assertIn("absolute deadline", trigger["description"])
         self.assertEqual(len(second["authority"]["owns"]), len(first["authority"]["owns"]))
-        self.assertEqual(len(second["authority"]["does_not_own"]), len(first["authority"]["does_not_own"]))
+        self.assertEqual(
+            len(second["authority"]["does_not_own"]), len(first["authority"]["does_not_own"])
+        )
 
 
 if __name__ == "__main__":

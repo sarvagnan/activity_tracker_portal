@@ -19,10 +19,16 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 from ._interpret_nested_time import parse_instant_ns
-from .interpret_source_projection import BodySchema, NumericField, Quarantine, TemporalHeader
+from .interpret_source_projection import (
+    BodySchema,
+    Endpoint,
+    NumericField,
+    Quarantine,
+    TemporalHeader,
+)
 
 
 @dataclass(frozen=True)
@@ -31,28 +37,35 @@ class _SleepSessionProcessor:
     processor_version: str = field(default="interpret-sleep-session@1", init=False)
     supported_schema_versions: frozenset[int] = field(default=frozenset({1}), init=False)
     body_schema: BodySchema = field(
-        default=BodySchema("sleep-session", 1, (NumericField("/stages/*/stage", "code", None),)), init=False,
+        default=BodySchema("sleep-session", 1, (NumericField("/stages/*/stage", "code", None),)),
+        init=False,
     )
     quarantine_reasons: frozenset[str] = field(
-        default=frozenset({
-            "sleep-session-empty",
-            "sleep-stage-outside-session",
-            "sleep-stage-reversed",
-            "sleep-stage-empty",
-        }),
+        default=frozenset(
+            {
+                "sleep-session-empty",
+                "sleep-stage-outside-session",
+                "sleep-stage-reversed",
+                "sleep-stage-empty",
+            }
+        ),
         init=False,
     )
 
-    def interpret_body(self, record: Mapping[str, Any], temporal: TemporalHeader) -> Mapping[str, Any] | Quarantine:
+    def interpret_body(
+        self, record: Mapping[str, Any], temporal: TemporalHeader
+    ) -> Mapping[str, Any] | Quarantine:
         start_ns = temporal.start.instant.epoch_ns
-        end_ns = temporal.end.instant.epoch_ns
+        end_ns = cast(Endpoint, temporal.end).instant.epoch_ns
         if start_ns == end_ns:
             return Quarantine("sleep-session-empty", "/record/end_time")
         stages: list[dict[str, Any]] = []
         for index, stage in enumerate(record["stages"]):
             stage_start = parse_instant_ns(stage["start_time"])
             if not start_ns <= stage_start <= end_ns:
-                return Quarantine("sleep-stage-outside-session", f"/record/stages/{index}/start_time")
+                return Quarantine(
+                    "sleep-stage-outside-session", f"/record/stages/{index}/start_time"
+                )
             stage_end = parse_instant_ns(stage["end_time"])
             # End faults follow the specified order after an accepted start.
             if stage_end < stage_start:
@@ -61,11 +74,13 @@ class _SleepSessionProcessor:
                 return Quarantine("sleep-stage-empty", f"/record/stages/{index}/end_time")
             if stage_end > end_ns:
                 return Quarantine("sleep-stage-outside-session", f"/record/stages/{index}/end_time")
-            stages.append({
-                "start_time": stage["start_time"],
-                "end_time": stage["end_time"],
-                "stage": int(stage["stage"]),
-            })
+            stages.append(
+                {
+                    "start_time": stage["start_time"],
+                    "end_time": stage["end_time"],
+                    "stage": int(stage["stage"]),
+                }
+            )
         body: dict[str, Any] = {"stages": stages}
         for name in ("title", "notes"):
             if name in record:

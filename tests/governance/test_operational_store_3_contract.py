@@ -4,7 +4,6 @@ import json
 import unittest
 from pathlib import Path
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REQUIRED_KEYS = {
     "contract_schema",
@@ -46,7 +45,9 @@ class OperationalStoreThreeContractTest(unittest.TestCase):
         self.assertEqual(contract["version"], "3")
         self.assertEqual(contract["kind"], "shared")
         self.assertTrue(contract["purpose"])
-        self.assertLessEqual({item["mode"] for item in contract["inputs"]}, {"pure", "effectful", "volatile"})
+        self.assertLessEqual(
+            {item["mode"] for item in contract["inputs"]}, {"pure", "effectful", "volatile"}
+        )
         names = [failure["name"] for failure in contract["named_failures"]]
         self.assertEqual(len(names), len(set(names)))
         for failure in contract["named_failures"]:
@@ -67,22 +68,32 @@ class OperationalStoreThreeContractTest(unittest.TestCase):
 
         for key in ("observable_effects", "dependencies"):
             self.assertEqual(three[key], two[key], key)
-        self.assertEqual([(item["name"], item["mode"]) for item in three["inputs"]],
-                         [(item["name"], item["mode"]) for item in two["inputs"]])
-        self.assertEqual(three["named_failures"][: len(two["named_failures"])], two["named_failures"])
-        added = three["named_failures"][len(two["named_failures"]):]
+        self.assertEqual(
+            [(item["name"], item["mode"]) for item in three["inputs"]],
+            [(item["name"], item["mode"]) for item in two["inputs"]],
+        )
+        self.assertEqual(
+            three["named_failures"][: len(two["named_failures"])], two["named_failures"]
+        )
+        added = three["named_failures"][len(two["named_failures"]) :]
         self.assertEqual([failure["name"] for failure in added], NEW_FAILURES)
         self.assertEqual({failure["outcome"] for failure in added}, {"invariant-refusal"})
         outputs = [item["name"] for item in three["outputs"]]
         self.assertEqual(outputs[: len(two["outputs"])], [item["name"] for item in two["outputs"]])
-        self.assertEqual(outputs[len(two["outputs"]):], ["index_result", "selection_record"])
+        self.assertEqual(outputs[len(two["outputs"]) :], ["index_result", "selection_record"])
         owns_two, owns_three = two["authority"]["owns"], three["authority"]["owns"]
-        self.assertEqual(owns_three[1: len(owns_two)], owns_two[1:])
+        self.assertEqual(owns_three[1 : len(owns_two)], owns_two[1:])
         self.assertIn("later additive migrations", owns_three[0])
-        self.assertTrue(any("Source Record identity" in entry for entry in owns_three[len(owns_two):]))
-        effects = json.loads((PROJECT_ROOT / "packs/operational-store-3.effects.json").read_text(encoding="utf-8"))
-        self.assertEqual([effect["name"] for effect in effects["effects"]],
-                         [effect["name"] for effect in three["observable_effects"]])
+        self.assertTrue(
+            any("Source Record identity" in entry for entry in owns_three[len(owns_two) :])
+        )
+        effects = json.loads(
+            (PROJECT_ROOT / "packs/operational-store-3.effects.json").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            [effect["name"] for effect in effects["effects"]],
+            [effect["name"] for effect in three["observable_effects"]],
+        )
 
 
 if __name__ == "__main__":

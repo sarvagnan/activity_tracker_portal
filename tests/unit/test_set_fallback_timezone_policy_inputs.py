@@ -1,11 +1,12 @@
 """Unbound regressions for caller-owned values at the timezone setter boundary."""
 
-from contextlib import contextmanager
-from dataclasses import fields, is_dataclass
-from datetime import datetime, timedelta, timezone
-from pathlib import Path
 import tempfile
 import unittest
+from contextlib import contextmanager
+from dataclasses import fields, is_dataclass
+from datetime import UTC, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, cast
 
 from activity_tracker_portal.operational_store import FallbackTimezonePolicyRecord, open_store
 from activity_tracker_portal.set_fallback_timezone_policy import (
@@ -17,7 +18,7 @@ from activity_tracker_portal.set_fallback_timezone_policy import (
 )
 
 MARKER = "synthetic-caller-private-marker"
-UTC = timezone.utc
+UTC = UTC
 AT = datetime(2026, 11, 25, tzinfo=UTC)
 JUNE = datetime(2026, 6, 1, tzinfo=UTC)
 SEPTEMBER = datetime(2026, 9, 1, tzinfo=UTC)
@@ -34,6 +35,9 @@ class TaggedTuple(tuple):
 
 class ChangingTuple(tuple):
     """The original validator accepted two traversals, then copied tagged IDs."""
+
+    iterations: int
+    marker: str
 
     def __new__(cls, values):
         result = super().__new__(cls, values)
@@ -96,14 +100,20 @@ class SetFallbackTimezonePolicyInputsTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.store = open_store(Path(directory.name) / "store.sqlite3", reserve_bytes=0,
-                                free_bytes=lambda _: 10**12)
+        self.store = open_store(
+            Path(directory.name) / "store.sqlite3", reserve_bytes=0, free_bytes=lambda _: 10**12
+        )
         self.addCleanup(self.store.close)
 
     def seed(self):
         self.store.record_fallback_timezone_policy("UTC", None, (), {}, 3, AT)
         return self.store.record_fallback_timezone_policy(
-            "Europe/London", SEPTEMBER, (), {}, 3, AT,
+            "Europe/London",
+            SEPTEMBER,
+            (),
+            {},
+            3,
+            AT,
         ).policy.policy_id
 
     def plan(self, zone="Asia/Tokyo", start=JUNE, replacing=(), at=AT):
@@ -113,8 +123,10 @@ class SetFallbackTimezonePolicyInputsTests(unittest.TestCase):
     def assert_plain(self, value):
         self.assertNotIn(MARKER, repr(value))
         if is_dataclass(value):
-            self.assertIn(type(value), (FallbackTimezonePlan, FallbackTimezoneResult,
-                                       FallbackTimezonePolicyRecord))
+            self.assertIn(
+                type(value),
+                (FallbackTimezonePlan, FallbackTimezoneResult, FallbackTimezonePolicyRecord),
+            )
             self.assertEqual(set(vars(value)), {field.name for field in fields(value)})
             for field in fields(value):
                 self.assert_plain(getattr(value, field.name))
@@ -148,18 +160,23 @@ class SetFallbackTimezonePolicyInputsTests(unittest.TestCase):
         later = self.seed()
         plan = self.plan(replacing=tagged(TaggedTuple((later,))))
         self.assert_plain(plan)
-        confirmed = FallbackTimezonePlan(plan.zone, plan.effective_from,
-                                         tagged(TaggedTuple(plan.replacing)),
-                                         tagged(TaggedTuple(plan.supersedes)))
+        confirmed = FallbackTimezonePlan(
+            plan.zone,
+            plan.effective_from,
+            tagged(TaggedTuple(plan.replacing)),
+            tagged(TaggedTuple(plan.supersedes)),
+        )
         store = RecordingStore(self.store)
-        result = set_fallback_timezone_policy(store, confirmed,
-                                             processor_versions={}, max_attempts=3, at=AT)
+        result = set_fallback_timezone_policy(
+            cast(Any, store), confirmed, processor_versions={}, max_attempts=3, at=AT
+        )
         self.assert_plain(result)
         self.assertEqual(result.policy.supersedes, (later,))
         for value in store.calls[0][:3] + store.calls[0][5:]:
             self.assert_plain(value)
-        repeated = set_fallback_timezone_policy(store, confirmed,
-                                               processor_versions={}, max_attempts=3, at=AT)
+        repeated = set_fallback_timezone_policy(
+            cast(Any, store), confirmed, processor_versions={}, max_attempts=3, at=AT
+        )
         self.assertTrue(repeated.repeated)
         self.assertEqual(len(store.calls), 1)
         self.assert_plain(repeated)
@@ -167,8 +184,15 @@ class SetFallbackTimezonePolicyInputsTests(unittest.TestCase):
     def test_contains_override_cannot_forge_a_repeat(self):
         first = self.store.record_fallback_timezone_policy("UTC", None, (), {}, 3, AT).policy
         plan = FallbackTimezonePlan("UTC", None, (999,), tagged(ClaimsEveryMember(())))
-        self.assert_refusal("replacement-invalid", set_fallback_timezone_policy, self.store,
-                            plan, processor_versions={}, max_attempts=3, at=AT)
+        self.assert_refusal(
+            "replacement-invalid",
+            set_fallback_timezone_policy,
+            self.store,
+            plan,
+            processor_versions={},
+            max_attempts=3,
+            at=AT,
+        )
         with self.store.read() as view:
             self.assertEqual(view.fallback_timezone_timeline(), (first,))
 
@@ -177,11 +201,25 @@ class SetFallbackTimezonePolicyInputsTests(unittest.TestCase):
         for supersedes in ((0,), (2**63,), (999, 999)):
             with self.subTest(supersedes=supersedes):
                 plan = FallbackTimezonePlan("Asia/Tokyo", JUNE, (later,), supersedes)
-                self.assert_refusal("replacement-invalid", set_fallback_timezone_policy,
-                                    self.store, plan, processor_versions={}, max_attempts=3, at=AT)
+                self.assert_refusal(
+                    "replacement-invalid",
+                    set_fallback_timezone_policy,
+                    self.store,
+                    plan,
+                    processor_versions={},
+                    max_attempts=3,
+                    at=AT,
+                )
         plan = FallbackTimezonePlan("Asia/Tokyo", JUNE, (later,), (later, later))
-        self.assert_refusal("plan-stale", set_fallback_timezone_policy, self.store, plan,
-                            processor_versions={}, max_attempts=3, at=AT)
+        self.assert_refusal(
+            "plan-stale",
+            set_fallback_timezone_policy,
+            self.store,
+            plan,
+            processor_versions={},
+            max_attempts=3,
+            at=AT,
+        )
 
     def test_string_and_datetime_components_use_base_values(self):
         later = self.seed()
@@ -194,8 +232,9 @@ class SetFallbackTimezonePolicyInputsTests(unittest.TestCase):
         self.assert_plain(plan)
         store = RecordingStore(self.store)
         confirmed = FallbackTimezonePlan(zone, start, plan.replacing, plan.supersedes)
-        result = set_fallback_timezone_policy(store, confirmed,
-                                             processor_versions={}, max_attempts=3, at=at)
+        result = set_fallback_timezone_policy(
+            cast(Any, store), confirmed, processor_versions={}, max_attempts=3, at=at
+        )
         self.assert_plain(result)
         self.assertEqual(store.calls[0][5], AT)
         for value in store.calls[0][:3] + store.calls[0][5:]:
@@ -206,15 +245,30 @@ class SetFallbackTimezonePolicyInputsTests(unittest.TestCase):
         identity = tagged(TaggedInt(later))
         self.assert_refusal("replacement-invalid", self.plan, replacing=(identity,))
         plan = FallbackTimezonePlan("Asia/Tokyo", JUNE, (), (identity,))
-        self.assert_refusal("plan-stale", set_fallback_timezone_policy, self.store, plan,
-                            processor_versions={}, max_attempts=3, at=AT)
+        self.assert_refusal(
+            "plan-stale",
+            set_fallback_timezone_policy,
+            self.store,
+            plan,
+            processor_versions={},
+            max_attempts=3,
+            at=AT,
+        )
 
     def test_invalid_supersedes_elements_are_never_compared_to_replacing(self):
         later = self.seed()
-        plan = FallbackTimezonePlan("Asia/Tokyo", JUNE, (later,),
-                                    tagged(TaggedTuple((tagged(TaggedInt(later)),))))
-        self.assert_refusal("plan-stale", set_fallback_timezone_policy, self.store, plan,
-                            processor_versions={}, max_attempts=3, at=AT)
+        plan = FallbackTimezonePlan(
+            "Asia/Tokyo", JUNE, (later,), tagged(TaggedTuple((tagged(TaggedInt(later)),)))
+        )
+        self.assert_refusal(
+            "plan-stale",
+            set_fallback_timezone_policy,
+            self.store,
+            plan,
+            processor_versions={},
+            max_attempts=3,
+            at=AT,
+        )
 
 
 if __name__ == "__main__":

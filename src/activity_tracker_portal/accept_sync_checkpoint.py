@@ -11,8 +11,8 @@ from activity_tracker_portal.accept_ingest_batch import DeliveryResponse
 from activity_tracker_portal.operational_store import (
     ArchivedCheckpoint,
     MessageHeader,
-    RecordTypeOutcome,
     OperationalStore,
+    RecordTypeOutcome,
     StoreRefusal,
     StoreRetryable,
     SyncCheckpointRecord,
@@ -66,7 +66,11 @@ def accept_sync_checkpoint(store: OperationalStore, data: bytes, now: datetime) 
         if response.outcome == "block":
             assert response.failure is not None
             store.record_delivery_block(
-                message["sender_installation"], message["sequence"], sha, response.failure, now,
+                message["sender_installation"],
+                message["sequence"],
+                sha,
+                response.failure,
+                now,
             )
         return response
     except StoreRetryable as retryable:
@@ -75,22 +79,37 @@ def accept_sync_checkpoint(store: OperationalStore, data: bytes, now: datetime) 
 
 
 def _retryable(failure: str) -> DeliveryResponse:
-    reason = "storage-reserve-exhausted" if failure == "storage-reserve-exhausted" else "temporarily-unavailable"
-    body = ingest_protocol.encode_message({"wire_version": 1, "kind": "retryable-failure", "reason": reason})
+    reason = (
+        "storage-reserve-exhausted"
+        if failure == "storage-reserve-exhausted"
+        else "temporarily-unavailable"
+    )
+    body = ingest_protocol.encode_message(
+        {"wire_version": 1, "kind": "retryable-failure", "reason": reason}
+    )
     return DeliveryResponse("retryable", body, failure)
 
 
 def _block(message: ingest_protocol.Message, sha: str, failure: str) -> DeliveryResponse:
-    body = ingest_protocol.encode_message({
-        "wire_version": 1, "kind": "delivery-block", "failure": failure,
-        "sender_installation": message["sender_installation"], "sequence": message["sequence"],
-        "message_sha256": sha,
-    })
+    body = ingest_protocol.encode_message(
+        {
+            "wire_version": 1,
+            "kind": "delivery-block",
+            "failure": failure,
+            "sender_installation": message["sender_installation"],
+            "sequence": message["sequence"],
+            "message_sha256": sha,
+        }
+    )
     return DeliveryResponse("block", body, failure)
 
 
 def _accept_decoded_checkpoint(
-    store: OperationalStore, message: ingest_protocol.Message, data: bytes, sha: str, now: datetime,
+    store: OperationalStore,
+    message: ingest_protocol.Message,
+    data: bytes,
+    sha: str,
+    now: datetime,
 ) -> DeliveryResponse:
     installation, sequence = message["sender_installation"], message["sequence"]
     with store.read() as view:
@@ -110,7 +129,12 @@ def _accept_decoded_checkpoint(
             return _block(message, sha, "sequence-out-of-order")
 
         generation = next(
-            (item for item in view.honored_generations() if item.generation == message["capability_generation"]), None,
+            (
+                item
+                for item in view.honored_generations()
+                if item.generation == message["capability_generation"]
+            ),
+            None,
         )
         if generation is None:
             return _block(message, sha, "unsupported-wire-protocol")
@@ -118,20 +142,35 @@ def _accept_decoded_checkpoint(
         if message["wire_version"] not in advertisement["wire_versions"]:
             return _block(message, sha, "unsupported-wire-protocol")
 
-    receipt = ingest_protocol.encode_message({
-        "wire_version": 1, "kind": "delivery-receipt", "sender_installation": installation,
-        "sequence": sequence, "message_sha256": sha,
-    })
+    receipt = ingest_protocol.encode_message(
+        {
+            "wire_version": 1,
+            "kind": "delivery-receipt",
+            "sender_installation": installation,
+            "sequence": sequence,
+            "message_sha256": sha,
+        }
+    )
     header = MessageHeader(
-        installation_id=installation, sequence=sequence, message_sha256=sha,
-        staged_generation=message["capability_generation"], receipt_time=now, envelope=data, receipt=receipt,
+        installation_id=installation,
+        sequence=sequence,
+        message_sha256=sha,
+        staged_generation=message["capability_generation"],
+        receipt_time=now,
+        envelope=data,
+        receipt=receipt,
     )
     checkpoint = SyncCheckpointRecord(
-        run_sequence=message["run_sequence"], trigger=message["trigger"],
-        started_at=message["started_at"], ended_at=message["ended_at"], elapsed_ms=message.get("elapsed_ms"),
+        run_sequence=message["run_sequence"],
+        trigger=message["trigger"],
+        started_at=message["started_at"],
+        ended_at=message["ended_at"],
+        elapsed_ms=message.get("elapsed_ms"),
         background_scheduling=message["background_scheduling"],
         record_types=tuple(
-            RecordTypeOutcome(item["record_type"], item["outcome"], item.get("reason"), item["source_data_staged"])
+            RecordTypeOutcome(
+                item["record_type"], item["outcome"], item.get("reason"), item["source_data_staged"]
+            )
             for item in message["record_types"]
         ),
         outbox_messages_before_checkpoint=message["outbox_messages_before_checkpoint"],
@@ -140,11 +179,16 @@ def _accept_decoded_checkpoint(
     # PortalWriter serializes the read/archive pair. The store rechecks its
     # invariants and checks the volatile reserve last inside the transaction.
     stored_receipt = store.archive_sync_checkpoint(header, checkpoint)
-    return DeliveryResponse("receipt", stored_receipt, None, highest if sequence > highest + 1 else None)
+    return DeliveryResponse(
+        "receipt", stored_receipt, None, highest if sequence > highest + 1 else None
+    )
 
 
 def _answer_store_refusal(
-    store: OperationalStore, message: ingest_protocol.Message, sha: str, refusal: StoreRefusal,
+    store: OperationalStore,
+    message: ingest_protocol.Message,
+    sha: str,
+    refusal: StoreRefusal,
 ) -> DeliveryResponse:
     """Translate defensive store refusals as accept-ingest-batch Decision 9 does."""
     if refusal.failure == "installation-unknown":
@@ -157,7 +201,9 @@ def _answer_store_refusal(
             if installation_refusal.failure == "installation-unknown":
                 return _retryable("installation-unknown")
             raise
-        return _retryable("installation-pending" if status.state == "pending" else "installation-ended")
+        return _retryable(
+            "installation-pending" if status.state == "pending" else "installation-ended"
+        )
     block_failures = {
         "sequence-content-conflict": "sequence-content-mismatch",
         "sequence-out-of-order": "sequence-out-of-order",
@@ -178,14 +224,30 @@ def polling_state(store: OperationalStore, installation_id: str, now: datetime) 
         checkpoints = view.sync_checkpoints(installation_id, limit=1)
     latest = checkpoints[0] if checkpoints else None
     if latest is None:
-        overdue = status.activated_at is not None and now - status.activated_at > timedelta(hours=24)
+        overdue = status.activated_at is not None and now - status.activated_at > timedelta(
+            hours=24
+        )
         return PollingState(
-            installation_id, "never-reported", None, status.last_delivery_at is not None, overdue, None, frozenset(),
+            installation_id,
+            "never-reported",
+            None,
+            status.last_delivery_at is not None,
+            overdue,
+            None,
+            frozenset(),
         )
 
     age = now - latest.receipt_time
-    freshness: Freshness = "current" if age <= timedelta(hours=6) else "delayed" if age <= timedelta(hours=24) else "stale"
-    scheduling = SchedulingReport(latest.record.background_scheduling, latest.receipt_time, freshness == "stale")
+    freshness: Freshness = (
+        "current"
+        if age <= timedelta(hours=6)
+        else "delayed"
+        if age <= timedelta(hours=24)
+        else "stale"
+    )
+    scheduling = SchedulingReport(
+        latest.record.background_scheduling, latest.receipt_time, freshness == "stale"
+    )
     conditions = clock_conditions(latest, status.enrolled_at)
     if scheduling.status in ("restricted", "unregistered"):
         conditions |= {"background-scheduling-" + scheduling.status}
@@ -224,9 +286,11 @@ def _sender_microseconds(value: str) -> int:
     # day. Integer microseconds keep the five-minute boundary exact at any year.
     year, month, day = int(value[:4]), int(value[5:7]), int(value[8:10])
     previous_year = year - 1
-    ordinal = 365 * previous_year + previous_year // 4 - previous_year // 100 + previous_year // 400 + day
+    ordinal = (
+        365 * previous_year + previous_year // 4 - previous_year // 100 + previous_year // 400 + day
+    )
     leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
     months = (31, 28 + int(leap), 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
-    ordinal += sum(months[:month - 1])
+    ordinal += sum(months[: month - 1])
     seconds = ((ordinal * 24 + int(value[11:13])) * 60 + int(value[14:16])) * 60 + int(value[17:19])
     return seconds * 1_000_000 + int(value[20:23]) * 1000

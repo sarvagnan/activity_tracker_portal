@@ -11,40 +11,42 @@ nothing. A fully experienced header has the identity ``none``.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, fields
-from datetime import date, datetime, timedelta, timezone
-from hashlib import sha256
-from importlib.resources import files as resource_files
 import json
 import math
 import re
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, fields
+from datetime import UTC, date, datetime, timedelta
+from hashlib import sha256
+from importlib.resources import files as resource_files
+from typing import Any, Literal, Protocol, cast, runtime_checkable
 from zoneinfo import ZoneInfo
 
 import tzdata
 
 from ._interpret_projection_json import canonical_bytes, parse_object
 from ._interpret_projection_schema import projection_schema, schema_issue, schema_pointer
-from typing import Any, Literal, Protocol, runtime_checkable
 
 COMMON_VERSION = "interpret-source-projection@1"
 
-UNITS: frozenset[str] = frozenset({
-    "g",
-    "cal",
-    "m",
-    "L",
-    "m/s",
-    "W",
-    "mmHg",
-    "degC",
-    "mmol/L",
-    "percent",
-    "count",
-    "1/min",
-    "ns",
-    "mL/(kg*min)",
-})
+UNITS: frozenset[str] = frozenset(
+    {
+        "g",
+        "cal",
+        "m",
+        "L",
+        "m/s",
+        "W",
+        "mmHg",
+        "degC",
+        "mmol/L",
+        "percent",
+        "count",
+        "1/min",
+        "ns",
+        "mL/(kg*min)",
+    }
+)
 
 
 class InterpretFailure(Exception):
@@ -56,6 +58,7 @@ class InterpretFailure(Exception):
 
 
 # ---- Input ----
+
 
 @dataclass(frozen=True)
 class ProcessingInput:
@@ -84,6 +87,7 @@ class FallbackTimezonePolicy:
 
 
 # ---- Time ----
+
 
 @dataclass(frozen=True)
 class Instant:
@@ -117,6 +121,7 @@ class TemporalHeader:
 
 # ---- Processor plug-in ----
 
+
 @dataclass(frozen=True)
 class NumericField:
     """A declared number in a body: a JSON pointer with `*` for any list index, its kind, and its canonical unit."""
@@ -136,6 +141,7 @@ class BodySchema:
 
 
 # ---- Outcomes ----
+
 
 @dataclass(frozen=True)
 class Quarantine:
@@ -221,21 +227,27 @@ class Envelope:
 class Processor(Protocol):
     """A concrete processor: it contributes only the record-type-specific body."""
 
-    record_type: str
-    processor_version: str
-    supported_schema_versions: Collection[int]
-    body_schema: BodySchema
-    quarantine_reasons: Collection[str]
+    @property
+    def record_type(self) -> str: ...
+    @property
+    def processor_version(self) -> str: ...
+    @property
+    def supported_schema_versions(self) -> Collection[int]: ...
+    @property
+    def body_schema(self) -> BodySchema: ...
+    @property
+    def quarantine_reasons(self) -> Collection[str]: ...
 
-    def interpret_body(self, record: Mapping[str, Any], temporal: TemporalHeader) -> Mapping[str, Any] | Quarantine:
-        ...
+    def interpret_body(
+        self, record: Mapping[str, Any], temporal: TemporalHeader
+    ) -> Mapping[str, Any] | Quarantine: ...
 
 
 # ---- Common validation and exact time arithmetic ----
 
 _NS = 1_000_000_000
 _EPOCH_ORDINAL = date(1970, 1, 1).toordinal()
-_UTC = timezone.utc
+_UTC = UTC
 _SAFE_INTEGER = 2**53 - 1
 _INSTANT = re.compile(
     r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})"
@@ -243,11 +255,18 @@ _INSTANT = re.compile(
 )
 _REASON = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
 _PROCESSOR_VERSION = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*@[1-9][0-9]*")
-_COMMON_REASONS = frozenset({
-    "projection-not-json", "projection-envelope-invalid", "projection-schema-invalid",
-    "instant-out-of-range", "interval-reversed", "record-type-not-modeled",
-    "schema-version-not-modeled", "fallback-timezone-policy-missing",
-})
+_COMMON_REASONS = frozenset(
+    {
+        "projection-not-json",
+        "projection-envelope-invalid",
+        "projection-schema-invalid",
+        "instant-out-of-range",
+        "interval-reversed",
+        "record-type-not-modeled",
+        "schema-version-not-modeled",
+        "fallback-timezone-policy-missing",
+    }
+)
 
 
 class _InstantOutOfRange(ValueError):
@@ -258,7 +277,7 @@ def _datetime_ns(value: datetime) -> int:
     """Compare aware datetimes as instants without floats or UTC-range overflow."""
     if not isinstance(value, datetime) or value.utcoffset() is None:
         raise ValueError()
-    delta = value.replace(tzinfo=None) - datetime(1970, 1, 1) - value.utcoffset()
+    delta = value.replace(tzinfo=None) - datetime(1970, 1, 1) - cast(timedelta, value.utcoffset())
     return (delta.days * 86400 + delta.seconds) * _NS + delta.microseconds * 1000
 
 
@@ -270,25 +289,34 @@ def _parse_instant(text: str) -> tuple[Instant, datetime]:
     # Validate year zero as Gregorian too, before reporting the representation limit.
     leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
     days = (31, 29 if leap else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
-    if not (1 <= month <= 12 and 1 <= day <= days[month - 1]
-            and hour < 24 and minute < 60 and second < 60):
+    if not (
+        1 <= month <= 12
+        and 1 <= day <= days[month - 1]
+        and hour < 24
+        and minute < 60
+        and second < 60
+    ):
         raise ValueError()
     if year == 0:
         raise _InstantOutOfRange()
     fraction = int((match[7] or "").ljust(9, "0"))
     value = datetime(year, month, day, hour, minute, second, fraction // 1000, _UTC)
-    seconds = ((value.toordinal() - _EPOCH_ORDINAL) * 86400
-               + hour * 3600 + minute * 60 + second)
+    seconds = (value.toordinal() - _EPOCH_ORDINAL) * 86400 + hour * 3600 + minute * 60 + second
     return Instant(text, seconds * _NS + fraction), value
 
 
-def _decode_object(obj: Mapping[str, Any], record_type: str, schema_version: int) -> Envelope | Quarantine:
+def _decode_object(
+    obj: Mapping[str, Any], record_type: str, schema_version: int
+) -> Envelope | Quarantine:
     def invalid(pointer: str) -> Quarantine:
         return Quarantine("projection-envelope-invalid", pointer)
 
     if not isinstance(obj.get("record_type"), str) or obj["record_type"] != record_type:
         return invalid("/record_type")
-    if type(obj.get("projection_schema_version")) is not int or obj["projection_schema_version"] != schema_version:
+    if (
+        type(obj.get("projection_schema_version")) is not int
+        or obj["projection_schema_version"] != schema_version
+    ):
         return invalid("/projection_schema_version")
     metadata = obj.get("metadata")
     if not isinstance(metadata, dict):
@@ -319,8 +347,10 @@ class _Policy:
 def _load_zone(name: str) -> ZoneInfo:
     # Never call ZoneInfo(name): that consults TZPATH and the host database first.
     # Validate components before joining a package resource, including on Windows.
-    if not isinstance(name, str) or "\\" in name or any(
-        part in ("", ".", "..") for part in name.split("/")
+    if (
+        not isinstance(name, str)
+        or "\\" in name
+        or any(part in ("", ".", "..") for part in name.split("/"))
     ):
         raise ValueError()
     with resource_files("tzdata.zoneinfo").joinpath(*name.split("/")).open("rb") as stream:
@@ -328,13 +358,17 @@ def _load_zone(name: str) -> ZoneInfo:
 
 
 def _validated_input(
-    input: ProcessingInput, processor: Processor | None, policies: Sequence[FallbackTimezonePolicy],
+    input: ProcessingInput,
+    processor: Processor | None,
+    policies: Sequence[FallbackTimezonePolicy],
 ) -> tuple[_Policy, ...] | None:
     """Contain malformed caller objects without retaining their exception context."""
     try:
         _datetime_ns(input.last_modified_time)
-        if any(type(value) is not int or value <= 0
-               for value in (input.record_id, input.selection_id, input.evidence_id)):
+        if any(
+            type(value) is not int or value <= 0
+            for value in (input.record_id, input.selection_id, input.evidence_id)
+        ):
             return None
         if not isinstance(input.projection, bytes):
             return None
@@ -344,7 +378,11 @@ def _validated_input(
         seen = set()
         previous = None
         for index, policy in enumerate(policies):
-            if not isinstance(policy.policy_id, str) or not policy.policy_id or policy.policy_id in seen:
+            if (
+                not isinstance(policy.policy_id, str)
+                or not policy.policy_id
+                or policy.policy_id in seen
+            ):
                 return None
             # Policy identities are caller input and later enter UTF-8 headers.
             if any(0xD800 <= ord(character) <= 0xDFFF for character in policy.policy_id):
@@ -384,18 +422,22 @@ class _Attributed:
     out_of_range: bool = False
 
 
-def _attribute(instant: Instant, source_offset: str | None, policies: tuple[_Policy, ...]) -> _Attributed:
+def _attribute(
+    instant: Instant, source_offset: str | None, policies: tuple[_Policy, ...]
+) -> _Attributed:
     # datetime is used only for timezone conversion; exact comparisons use epoch_ns.
     _, value = _parse_instant(instant.text)
     if source_offset is not None:
-        seconds = (int(source_offset[1:3]) * 3600 + int(source_offset[4:6]) * 60)
+        seconds = int(source_offset[1:3]) * 3600 + int(source_offset[4:6]) * 60
         if source_offset[0] == "-":
             seconds = -seconds
         try:
             local_date = (value + timedelta(seconds=seconds)).date()
         except OverflowError:
             return _Attributed(None, out_of_range=True)
-        return _Attributed(Endpoint(instant, source_offset, source_offset, local_date, "experienced", None))
+        return _Attributed(
+            Endpoint(instant, source_offset, source_offset, local_date, "experienced", None)
+        )
     applicable = None
     for policy in policies:
         if policy.effective_ns is not None and policy.effective_ns > instant.epoch_ns:
@@ -408,14 +450,23 @@ def _attribute(instant: Instant, source_offset: str | None, policies: tuple[_Pol
     except OverflowError:
         # Keep the applied policy even when its local date cannot be represented.
         return _Attributed(None, applicable.policy_id, True)
-    delta = local.utcoffset()
+    delta = cast(timedelta, local.utcoffset())
     seconds = delta.days * 86400 + delta.seconds
-    return _Attributed(Endpoint(
-        instant, None, _offset_text(seconds), local.date(), "inferred", applicable.policy_id,
-    ), applicable.policy_id)
+    return _Attributed(
+        Endpoint(
+            instant,
+            None,
+            _offset_text(seconds),
+            local.date(),
+            "inferred",
+            applicable.policy_id,
+        ),
+        applicable.policy_id,
+    )
 
 
 # ---- Processor boundary ----
+
 
 def _numeric_pointer(pointer: str) -> tuple[str, ...]:
     """Decode an RFC 6901 pointer; '*' is reserved for list indices."""
@@ -434,16 +485,25 @@ def _body_bytes(body: Mapping[str, Any], schema: BodySchema) -> bytes:
     for field in schema.numeric_fields:
         if field.kind not in ("integer", "float", "code"):
             raise ValueError()
-        if (field.kind == "code" and field.unit is not None
-                or field.kind != "code" and field.unit not in UNITS):
+        if (
+            field.kind == "code"
+            and field.unit is not None
+            or field.kind != "code"
+            and field.unit not in UNITS
+        ):
             raise ValueError()
         declarations.append((_numeric_pointer(field.pointer), field.kind))
 
     def walk(value: Any, path: tuple[str | int, ...]) -> None:
-        matches = [kind for parts, kind in declarations if len(parts) == len(path) and all(
-            (part == "*" and type(key) is int) or (part != "*" and part == str(key))
-            for part, key in zip(parts, path)
-        )]
+        matches = [
+            kind
+            for parts, kind in declarations
+            if len(parts) == len(path)
+            and all(
+                (part == "*" and type(key) is int) or (part != "*" and part == str(key))
+                for part, key in zip(parts, path, strict=False)
+            )
+        ]
         numeric = type(value) in (int, float)
         if matches:
             if len(matches) != 1:
@@ -472,23 +532,33 @@ def _body_bytes(body: Mapping[str, Any], schema: BodySchema) -> bytes:
 
 
 def _processor_result(
-    processor: Processor, record: Mapping[str, Any], temporal: TemporalHeader,
-    source_schema: Mapping[str, Any], version: str, identity: str,
+    processor: Processor,
+    record: Mapping[str, Any],
+    temporal: TemporalHeader,
+    source_schema: Mapping[str, Any],
+    version: str,
+    identity: str,
 ) -> tuple[bytes, BodySchema] | Quarantine | None:
     try:
         result = processor.interpret_body(record, temporal)
         if isinstance(result, Quarantine):
-            if (not isinstance(result.reason, str) or _REASON.fullmatch(result.reason) is None
-                    or result.reason in _COMMON_REASONS
-                    or result.reason not in processor.quarantine_reasons
-                    or not schema_pointer(source_schema, result.pointer)):
+            if (
+                not isinstance(result.reason, str)
+                or _REASON.fullmatch(result.reason) is None
+                or result.reason in _COMMON_REASONS
+                or result.reason not in processor.quarantine_reasons
+                or not schema_pointer(cast(dict[str, Any], source_schema), result.pointer)
+            ):
                 return None
             return Quarantine(result.reason, result.pointer, version, identity)
         schema = processor.body_schema
-        if (not isinstance(version, str) or _PROCESSOR_VERSION.fullmatch(version) is None
-                or schema.record_type != processor.record_type
-                or type(schema.body_version) is not int
-                or not 1 <= schema.body_version <= _SAFE_INTEGER):
+        if (
+            not isinstance(version, str)
+            or _PROCESSOR_VERSION.fullmatch(version) is None
+            or schema.record_type != processor.record_type
+            or type(schema.body_version) is not int
+            or not 1 <= schema.body_version <= _SAFE_INTEGER
+        ):
             return None
         return _body_bytes(result, schema), schema
     except Exception:
@@ -498,6 +568,7 @@ def _processor_result(
 
 
 # ---- Revision bytes ----
+
 
 def _endpoint_json(endpoint: Endpoint) -> dict[str, Any]:
     result = {
@@ -536,7 +607,8 @@ def _header_bytes(header: RevisionHeader) -> bytes | None:
     }
     temporal = header.time
     result["time"] = {
-        "shape": temporal.shape, "explicit_time": temporal.explicit_time,
+        "shape": temporal.shape,
+        "explicit_time": temporal.explicit_time,
         "start": _endpoint_json(temporal.start),
     }
     if temporal.end is not None:
@@ -551,11 +623,14 @@ def _header_bytes(header: RevisionHeader) -> bytes | None:
 
 # ---- Operations ----
 
-def decode_envelope(projection: bytes, record_type: str, projection_schema_version: int) -> Envelope | Quarantine:
+
+def decode_envelope(
+    projection: bytes, record_type: str, projection_schema_version: int
+) -> Envelope | Quarantine:
     """Decode an indexable envelope, leaving body-schema validation to interpret."""
     try:
         obj = parse_object(projection)
-    except (ValueError, UnicodeError, RecursionError):
+    except ValueError, UnicodeError, RecursionError:
         return Quarantine("projection-not-json", "")
     return _decode_object(obj, record_type, projection_schema_version)
 
@@ -574,7 +649,8 @@ def interpret(
     envelope = decode_envelope(input.projection, input.record_type, input.projection_schema_version)
     if isinstance(envelope, Quarantine) or (
         envelope.source_system_kind != input.source_system_kind
-        or envelope.origin != input.origin or envelope.source_identity != input.source_identity
+        or envelope.origin != input.origin
+        or envelope.source_identity != input.source_identity
         or _datetime_ns(envelope.last_modified_time) != _datetime_ns(input.last_modified_time)
     ):
         raise InterpretFailure("projection-identity-mismatch")
@@ -603,19 +679,29 @@ def interpret(
     if interval and instants[1].epoch_ns < instants[0].epoch_ns:
         return Quarantine("interval-reversed", "/record/end_time", version)
     offset_fields = ("start_zone_offset", "end_zone_offset") if interval else ("zone_offset",)
-    attributed = [_attribute(instant, record.get(name), timeline)
-                  for instant, name in zip(instants, offset_fields)]
-    identity = _policy_identity({entry.policy_id for entry in attributed if entry.policy_id is not None})
-    for name, entry in zip(time_fields, attributed):
+    attributed = [
+        _attribute(instant, record.get(name), timeline)
+        for instant, name in zip(instants, offset_fields, strict=False)
+    ]
+    identity = _policy_identity(
+        {entry.policy_id for entry in attributed if entry.policy_id is not None}
+    )
+    for name, entry in zip(time_fields, attributed, strict=False):
         if entry.out_of_range:
             return Quarantine("instant-out-of-range", "/record/" + name, version, identity)
     if any(entry.endpoint is None for entry in attributed):
-        return PolicyPending("fallback-timezone", "fallback-timezone-policy-missing", version, identity)
+        return PolicyPending(
+            "fallback-timezone", "fallback-timezone-policy-missing", version, identity
+        )
     temporal = TemporalHeader(
-        "interval" if interval else "instant", attributed[0].endpoint,
-        attributed[1].endpoint if interval else None, record.get("has_explicit_time", True),
+        "interval" if interval else "instant",
+        cast(Endpoint, attributed[0].endpoint),
+        attributed[1].endpoint if interval else None,
+        record.get("has_explicit_time", True),
     )
-    result = _processor_result(processor, record, temporal, schema, version, identity)
+    result = _processor_result(
+        processor, record, temporal, cast(dict[str, Any], schema), version, identity
+    )
     if result is None:
         raise InterpretFailure("processor-invariant-violated")
     if isinstance(result, Quarantine):
@@ -624,19 +710,37 @@ def interpret(
     body_digest = sha256(body_bytes).hexdigest()
     metadata = projection["metadata"]
     header = RevisionHeader(
-        source_system_kind=input.source_system_kind, origin=input.origin,
-        record_type=input.record_type, source_identity=input.source_identity,
-        record_id=input.record_id, selection_id=input.selection_id, evidence_id=input.evidence_id,
-        projection_sha256=input.projection_sha256, projection_schema_version=input.projection_schema_version,
+        source_system_kind=input.source_system_kind,
+        origin=input.origin,
+        record_type=input.record_type,
+        source_identity=input.source_identity,
+        record_id=input.record_id,
+        selection_id=input.selection_id,
+        evidence_id=input.evidence_id,
+        projection_sha256=input.projection_sha256,
+        projection_schema_version=input.projection_schema_version,
         projection_implementation_version=projection["projection_implementation_version"],
-        sdk_version=projection["sdk_version"], provider_version=projection["provider_version"],
-        last_modified_time=envelope.last_modified_instant, recording_method=metadata["recording_method"],
-        device=metadata.get("device"), time=temporal, header_version=COMMON_VERSION,
-        processor_version=version, body_schema=body_schema, policy_identity=identity, body_sha256=body_digest,
+        sdk_version=projection["sdk_version"],
+        provider_version=projection["provider_version"],
+        last_modified_time=envelope.last_modified_instant,
+        recording_method=metadata["recording_method"],
+        device=metadata.get("device"),
+        time=temporal,
+        header_version=COMMON_VERSION,
+        processor_version=version,
+        body_schema=body_schema,
+        policy_identity=identity,
+        body_sha256=body_digest,
     )
     header_bytes = _header_bytes(header)
     if header_bytes is None:
         raise InterpretFailure("processor-invariant-violated")
     return CanonicalRevision(
-        header, header_bytes, body_bytes, body_digest, sha256(header_bytes).hexdigest(), version, identity,
+        header,
+        header_bytes,
+        body_bytes,
+        body_digest,
+        sha256(header_bytes).hexdigest(),
+        version,
+        identity,
     )

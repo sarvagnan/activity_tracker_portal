@@ -5,9 +5,9 @@ binary64 values use Python's shortest round-trip digits with ECMAScript's decima
 and exponent layout. Object keys sort by UTF-16 code units, not code points.
 """
 
-from collections.abc import Mapping
 import json
 import math
+from collections.abc import Mapping
 from typing import Any
 
 
@@ -49,8 +49,10 @@ def _check_strings(value: Any) -> None:
 def parse_object(data: bytes) -> dict[str, Any]:
     """One UTF-8 object with scalar strings, unique keys and finite numbers."""
     value = json.loads(
-        data.decode("utf-8"), object_pairs_hook=_unique_object,
-        parse_float=_finite_float, parse_constant=_reject_constant,
+        data.decode("utf-8"),
+        object_pairs_hook=_unique_object,
+        parse_float=_finite_float,
+        parse_constant=_reject_constant,
     )
     if not isinstance(value, dict):
         raise ValueError()
@@ -75,8 +77,11 @@ def _number(value: int | float) -> str:
     if -6 < point <= 0:
         result = "0." + "0" * -point + digits
     elif 0 < point <= 21:
-        result = (digits + "0" * (point - len(digits)) if point >= len(digits)
-                  else digits[:point] + "." + digits[point:])
+        result = (
+            digits + "0" * (point - len(digits))
+            if point >= len(digits)
+            else digits[:point] + "." + digits[point:]
+        )
     else:
         power = point - 1
         result = digits[0] + ("." + digits[1:] if len(digits) > 1 else "")

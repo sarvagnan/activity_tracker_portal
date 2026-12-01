@@ -21,8 +21,12 @@ def parse_instant_ns(text: str) -> int:
     previous_year = year - 1
     # Floor division extends the leap-year count correctly through year 0000.
     ordinal = (
-        365 * previous_year + previous_year // 4 - previous_year // 100
-        + previous_year // 400 + _MONTH_STARTS[month - 1] + day
+        365 * previous_year
+        + previous_year // 4
+        - previous_year // 100
+        + previous_year // 400
+        + _MONTH_STARTS[month - 1]
+        + day
     )
     if month > 2 and year % 4 == 0 and (year % 100 != 0 or year % 400 == 0):
         ordinal += 1

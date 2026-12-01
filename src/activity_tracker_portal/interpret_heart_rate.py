@@ -19,10 +19,16 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 
 from ._interpret_nested_time import local_date, offset_seconds, parse_instant_ns
-from .interpret_source_projection import BodySchema, NumericField, Quarantine, TemporalHeader
+from .interpret_source_projection import (
+    BodySchema,
+    Endpoint,
+    NumericField,
+    Quarantine,
+    TemporalHeader,
+)
 
 BPM_MIN = 1
 BPM_MAX = 300
@@ -34,27 +40,36 @@ class _HeartRateProcessor:
     processor_version: str = field(default="interpret-heart-rate@1", init=False)
     supported_schema_versions: frozenset[int] = field(default=frozenset({1}), init=False)
     body_schema: BodySchema = field(
-        default=BodySchema("heart-rate", 1, (NumericField("/samples/*/beats_per_minute", "integer", "1/min"),)),
+        default=BodySchema(
+            "heart-rate", 1, (NumericField("/samples/*/beats_per_minute", "integer", "1/min"),)
+        ),
         init=False,
     )
     quarantine_reasons: frozenset[str] = field(
-        default=frozenset({"heart-rate-sample-outside-interval", "heart-rate-bpm-out-of-range"}), init=False,
+        default=frozenset({"heart-rate-sample-outside-interval", "heart-rate-bpm-out-of-range"}),
+        init=False,
     )
 
-    def interpret_body(self, record: Mapping[str, Any], temporal: TemporalHeader) -> Mapping[str, Any] | Quarantine:
+    def interpret_body(
+        self, record: Mapping[str, Any], temporal: TemporalHeader
+    ) -> Mapping[str, Any] | Quarantine:
         start_ns = temporal.start.instant.epoch_ns
-        end_ns = temporal.end.instant.epoch_ns
+        end_ns = cast(Endpoint, temporal.end).instant.epoch_ns
         start_offset = offset_seconds(temporal.start.applied_offset)
-        end_offset = offset_seconds(temporal.end.applied_offset)
+        end_offset = offset_seconds(cast(Endpoint, temporal.end).applied_offset)
         samples: list[dict[str, Any]] = []
         for index, sample in enumerate(record["samples"]):
             time_text = sample["time"]
             instant_ns = parse_instant_ns(time_text)
             if not start_ns <= instant_ns <= end_ns:
-                return Quarantine("heart-rate-sample-outside-interval", f"/record/samples/{index}/time")
+                return Quarantine(
+                    "heart-rate-sample-outside-interval", f"/record/samples/{index}/time"
+                )
             bpm = sample["beats_per_minute"]
             if not BPM_MIN <= bpm <= BPM_MAX:
-                return Quarantine("heart-rate-bpm-out-of-range", f"/record/samples/{index}/beats_per_minute")
+                return Quarantine(
+                    "heart-rate-bpm-out-of-range", f"/record/samples/{index}/beats_per_minute"
+                )
             entry = {"time": time_text, "beats_per_minute": int(bpm)}
             start_date = local_date(instant_ns, start_offset)
             end_date = local_date(instant_ns, end_offset)

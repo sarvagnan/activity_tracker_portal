@@ -13,17 +13,15 @@ canonical encoding remain owned by the published summary contract.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field, fields
-from datetime import date, datetime, timezone
-
-from functools import wraps
 import hashlib
-from inspect import signature
 import json
 import re
-from typing import Any
-
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field, fields
+from datetime import UTC, date, datetime, timezone
+from functools import wraps
+from inspect import signature
+from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 from . import interpret_steps, summary_contract
@@ -42,9 +40,19 @@ FAILURES: tuple[str, ...] = (
 )
 
 __all__ = [
-    "DERIVATION_VERSION", "FAILURES", "MEASURE", "PROCESSOR_VERSION", "RECORD_TYPE", "WINDOW_DAYS",
-    "DailyStepsFailure", "SelectionPolicy", "StepsEvidence", "StepsOutcome", "StepsRevision",
-    "derive_daily_steps", "evidence_window",
+    "DERIVATION_VERSION",
+    "FAILURES",
+    "MEASURE",
+    "PROCESSOR_VERSION",
+    "RECORD_TYPE",
+    "WINDOW_DAYS",
+    "DailyStepsFailure",
+    "SelectionPolicy",
+    "StepsEvidence",
+    "StepsOutcome",
+    "StepsRevision",
+    "derive_daily_steps",
+    "evidence_window",
 ]
 
 
@@ -62,6 +70,7 @@ class _Refusal(Exception):
 
 # Representations show identities, kinds, versions, and flags only: never bytes,
 # a count, an instant, an offset, a date, a source-system kind, or an origin (R15).
+
 
 @dataclass(frozen=True)
 class StepsRevision:
@@ -113,20 +122,35 @@ class SelectionPolicy:
 
 # Only exact fact classes and built-in leaves may cross into calculation. In
 # particular, a dataclass instance does not make its untyped fields trustworthy.
-_FACT_FIELDS = tuple((cls, tuple(item.name for item in fields(cls))) for cls in (
-    StepsRevision, StepsOutcome, StepsEvidence, SelectionPolicy, summary_contract.DeliveryPosition,
-))
+_FACT_FIELDS = tuple(
+    (cls, tuple(item.name for item in fields(cls)))
+    for cls in (
+        StepsRevision,
+        StepsOutcome,
+        StepsEvidence,
+        SelectionPolicy,
+        summary_contract.DeliveryPosition,
+    )
+)
 
 
 def _input_facts(value):
     kind = type(value)
-    if (value is None or kind is str or kind is int or kind is bool
-            or kind is bytes or kind is float or kind is date):
+    if (
+        value is None
+        or kind is str
+        or kind is int
+        or kind is bool
+        or kind is bytes
+        or kind is float
+        or kind is date
+    ):
         return
     if kind is datetime:
         # Exact standard timezone implementations cannot dispatch to caller code.
-        _require(type(value.tzinfo) is timezone or type(value.tzinfo) is ZoneInfo
-                 or value.tzinfo is None)
+        _require(
+            type(value.tzinfo) is timezone or type(value.tzinfo) is ZoneInfo or value.tzinfo is None
+        )
         return
     if kind is tuple:
         for item in value:
@@ -149,9 +173,10 @@ def _prepare_positions(positions):
         times = []
         for value in (position.receipt_time, position.processed_at):
             _require(type(value) is datetime and value.utcoffset() is not None)
-            times.append(value.astimezone(timezone.utc))
-        result.append(summary_contract.DeliveryPosition(
-            position.installation_id, position.sequence, *times))
+            times.append(value.astimezone(UTC))
+        result.append(
+            summary_contract.DeliveryPosition(position.installation_id, position.sequence, *times)
+        )
     return tuple(result)
 
 
@@ -183,7 +208,7 @@ def _failure_boundary(operation):
             _prepare_inputs(inputs.arguments)
             trusted = True
             return operation(*inputs.args, **inputs.kwargs)
-        except (KeyboardInterrupt, SystemExit, GeneratorExit):
+        except KeyboardInterrupt, SystemExit, GeneratorExit:
             raise
         except BaseException as exc:
             failure = FAILURES[0]
@@ -199,6 +224,7 @@ def _failure_boundary(operation):
             # active handler/throw/__exit__ exception. Clear it before re-raise.
             exc.__context__ = None
             raise
+
     return checked
 
 
@@ -232,7 +258,9 @@ def _decimal_text(value: int) -> str:
 
 _NS = 1_000_000_000
 _DAY_NS = 86400 * _NS
-_INSTANT = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,9}))?Z")
+_INSTANT = re.compile(
+    r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{1,9}))?Z"
+)
 _OFFSET = re.compile(r"([+-])([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?")
 
 
@@ -242,19 +270,21 @@ def _endpoint(endpoint: Any) -> tuple[int, int, bool]:
     instant = endpoint["instant"]
     match = _INSTANT.fullmatch(instant) if isinstance(instant, str) else None
     _require(match is not None)
+    match = cast(re.Match[str], match)
     year, month, day, hour, minute, second = map(int, match.groups()[:6])
     value = datetime(year, month, day, hour, minute, second)
     fraction = int((match[7] or "").ljust(9, "0"))
     # An ordinal-based origin avoids float timestamps and range-edge UTC
     # conversions. Only differences/order matter, so no epoch subtraction.
-    instant_ns = ((value.toordinal() * 86400 + hour * 3600 + minute * 60 + second)
-                  * _NS + fraction)
+    instant_ns = (value.toordinal() * 86400 + hour * 3600 + minute * 60 + second) * _NS + fraction
     offset = endpoint["applied_offset"]
     match = _OFFSET.fullmatch(offset) if isinstance(offset, str) else None
     _require(match is not None)
+    match = cast(re.Match[str], match)
     hours, minutes, seconds = int(match[2]), int(match[3]), int(match[4] or "0")
-    _require(hours <= 18 and minutes < 60 and seconds < 60
-             and (hours < 18 or minutes == seconds == 0))
+    _require(
+        hours <= 18 and minutes < 60 and seconds < 60 and (hours < 18 or minutes == seconds == 0)
+    )
     shift = (hours * 3600 + minutes * 60 + seconds) * (-1 if match[1] == "-" else 1)
     ordinal, within_day = divmod(instant_ns + shift * _NS, _DAY_NS)
     local = endpoint["local_date"]
@@ -275,20 +305,29 @@ def _revision(item: StepsEvidence) -> tuple[int, int, int, int, int]:
     header = json.loads(revision.header_bytes)
     body = json.loads(revision.body_bytes)
     _require(isinstance(header, dict) and isinstance(body, dict))
-    _require(header["record_type"] == RECORD_TYPE
-             and header["processor_version"] == revision.processor_version
-             and header["policy_identity"] == revision.policy_identity
-             and header["record_id"] == _decimal_text(item.record_id)
-             and header["selection_id"] == _decimal_text(revision.selection_id)
-             and header["source_system_kind"] == item.source_system_kind
-             and header["origin"] == item.origin
-             and header["body_sha256"] == hashlib.sha256(revision.body_bytes).hexdigest())
+    _require(
+        header["record_type"] == RECORD_TYPE
+        and header["processor_version"] == revision.processor_version
+        and header["policy_identity"] == revision.policy_identity
+        and header["record_id"] == _decimal_text(item.record_id)
+        and header["selection_id"] == _decimal_text(revision.selection_id)
+        and header["source_system_kind"] == item.source_system_kind
+        and header["origin"] == item.origin
+        and header["body_sha256"] == hashlib.sha256(revision.body_bytes).hexdigest()
+    )
     schema = header["body_schema"]
-    _require(isinstance(schema, dict) and set(schema) == {"record_type", "body_version"}
-             and schema["record_type"] == RECORD_TYPE
-             and type(schema["body_version"]) is int and schema["body_version"] == 1)
-    _require(set(body) == {"count"} and type(body["count"]) is int
-             and interpret_steps.COUNT_MIN <= body["count"] <= interpret_steps.COUNT_MAX)
+    _require(
+        isinstance(schema, dict)
+        and set(schema) == {"record_type", "body_version"}
+        and schema["record_type"] == RECORD_TYPE
+        and type(schema["body_version"]) is int
+        and schema["body_version"] == 1
+    )
+    _require(
+        set(body) == {"count"}
+        and type(body["count"]) is int
+        and interpret_steps.COUNT_MIN <= body["count"] <= interpret_steps.COUNT_MAX
+    )
     time = header["time"]
     _require(isinstance(time, dict) and time["shape"] == "interval")
     start, start_day, _ = _endpoint(time["start"])
@@ -298,7 +337,9 @@ def _revision(item: StepsEvidence) -> tuple[int, int, int, int, int]:
     return start, end, min(start_day, end_day), max(start_day, end_day), body["count"]
 
 
-def _evidence(evidence: Iterable[StepsEvidence]) -> list[tuple[StepsEvidence, tuple[int, int, int, int, int]]]:
+def _evidence(
+    evidence: Iterable[StepsEvidence],
+) -> list[tuple[StepsEvidence, tuple[int, int, int, int, int]]]:
     result = []
     seen = set()
     for item in _items(evidence):
@@ -309,8 +350,12 @@ def _evidence(evidence: Iterable[StepsEvidence]) -> list[tuple[StepsEvidence, tu
         _text(item.origin)
         _require(item.record_id not in seen)
         seen.add(item.record_id)
-        _require(item.selection_kind in ("projection", "conflict") and type(item.job_failed) is bool)
-        _require(item.selection_kind != "conflict" or (item.outcome is None and not item.job_failed))
+        _require(
+            item.selection_kind in ("projection", "conflict") and type(item.job_failed) is bool
+        )
+        _require(
+            item.selection_kind != "conflict" or (item.outcome is None and not item.job_failed)
+        )
         interval = _revision(item)
         outcome = item.outcome
         if outcome is not None:
@@ -322,9 +367,11 @@ def _evidence(evidence: Iterable[StepsEvidence]) -> list[tuple[StepsEvidence, tu
             _require(outcome.kind in ("revision", "quarantine", "policy-pending", "unmodeled"))
             if outcome.kind == "revision":
                 revision = item.last_revision
-                _require(outcome.outcome_id == revision.outcome_id
-                         and item.selection_id == revision.selection_id
-                         and outcome.policy_identity == revision.policy_identity)
+                _require(
+                    outcome.outcome_id == revision.outcome_id
+                    and item.selection_id == revision.selection_id
+                    and outcome.policy_identity == revision.policy_identity
+                )
         result.append((item, interval))
     return result
 
@@ -340,8 +387,11 @@ def _policy(local_date: date, policies: Iterable[SelectionPolicy]) -> SelectionP
         _require(policy.measure == MEASURE and policy.record_type == RECORD_TYPE)
         _require(policy.first_date is None or type(policy.first_date) is date)
         _require(policy.last_date is None or type(policy.last_date) is date)
-        _require(policy.first_date is None or policy.last_date is None
-                 or policy.first_date <= policy.last_date)
+        _require(
+            policy.first_date is None
+            or policy.last_date is None
+            or policy.first_date <= policy.last_date
+        )
         _require(isinstance(policy.origins, tuple) and bool(policy.origins))
         origins = set()
         for origin in policy.origins:
@@ -350,8 +400,9 @@ def _policy(local_date: date, policies: Iterable[SelectionPolicy]) -> SelectionP
             _text(origin[1])
             _require(origin not in origins)
             origins.add(origin)
-        if ((policy.first_date is None or policy.first_date <= local_date)
-                and (policy.last_date is None or policy.last_date >= local_date)):
+        if (policy.first_date is None or policy.first_date <= local_date) and (
+            policy.last_date is None or policy.last_date >= local_date
+        ):
             _require(applicable is None)
             applicable = policy
     return applicable
@@ -359,12 +410,22 @@ def _policy(local_date: date, policies: Iterable[SelectionPolicy]) -> SelectionP
 
 def _entry(item: StepsEvidence, standing: str) -> summary_contract.EvidenceEntry:
     if standing == "in-conflict":
-        return summary_contract.EvidenceEntry(item.record_id, item.selection_id, None, standing, None, None)
+        return summary_contract.EvidenceEntry(
+            item.record_id, item.selection_id, None, standing, None, None
+        )
     if standing == "failed":
-        return summary_contract.EvidenceEntry(item.record_id, item.selection_id, None, standing, PROCESSOR_VERSION, None)
-    outcome = item.outcome
-    return summary_contract.EvidenceEntry(item.record_id, item.selection_id, outcome.outcome_id,
-                                          standing, outcome.processor_version, outcome.policy_identity)
+        return summary_contract.EvidenceEntry(
+            item.record_id, item.selection_id, None, standing, PROCESSOR_VERSION, None
+        )
+    outcome = cast(StepsOutcome, item.outcome)
+    return summary_contract.EvidenceEntry(
+        item.record_id,
+        item.selection_id,
+        outcome.outcome_id,
+        standing,
+        outcome.processor_version,
+        outcome.policy_identity,
+    )
 
 
 @_failure_boundary
@@ -385,22 +446,37 @@ def derive_daily_steps(
     # Ask the published owner to validate positions before any pending decision.
     try:
         summary_contract.build_summary(
-            measure=MEASURE, record_type=RECORD_TYPE, local_date=local_date,
-            derivation_version=DERIVATION_VERSION, processor_version=processor_version,
-            source_selection_policy=None, evidence=(), reported_conditions=(),
-            positions=positions, body=None)
+            measure=MEASURE,
+            record_type=RECORD_TYPE,
+            local_date=local_date,
+            derivation_version=DERIVATION_VERSION,
+            processor_version=processor_version,
+            source_selection_policy=None,
+            evidence=(),
+            reported_conditions=(),
+            positions=positions,
+            body=None,
+        )
     except summary_contract.SummaryContractFailure:
-        raise _Refusal(FAILURES[0])
+        raise _Refusal(FAILURES[0])  # noqa: B904 - Internal context is discarded by the public failure boundary.
     records = _evidence(evidence)
     policy = _policy(local_date, policies)
     admitted = set(policy.origins) if policy is not None else None
     day = local_date.toordinal()
-    attributed = [(item, interval) for item, interval in records
-                  if interval[2] <= day <= interval[3]
-                  and (admitted is None or (item.source_system_kind, item.origin) in admitted)]
-    origins = {(item.source_system_kind, item.origin) for item, _ in attributed
-               if item.selection_kind == "projection" and not item.job_failed
-               and item.outcome is not None and item.outcome.kind == "revision"}
+    attributed = [
+        (item, interval)
+        for item, interval in records
+        if interval[2] <= day <= interval[3]
+        and (admitted is None or (item.source_system_kind, item.origin) in admitted)
+    ]
+    origins = {
+        (item.source_system_kind, item.origin)
+        for item, _ in attributed
+        if item.selection_kind == "projection"
+        and not item.job_failed
+        and item.outcome is not None
+        and item.outcome.kind == "revision"
+    }
     selection_unresolved = policy is None and len(origins) > 1
     entries = []
     candidates = []
@@ -413,8 +489,11 @@ def derive_daily_steps(
         elif item.outcome is None:
             raise _Refusal(FAILURES[2])
         elif item.outcome.kind != "revision":
-            standing = {"quarantine": "quarantined", "policy-pending": "policy-pending",
-                        "unmodeled": "unresolved"}[item.outcome.kind]
+            standing = {
+                "quarantine": "quarantined",
+                "policy-pending": "policy-pending",
+                "unmodeled": "unresolved",
+            }[item.outcome.kind]
             entries.append(_entry(item, standing))
         else:
             crossing = interval[2] != interval[3]
@@ -448,15 +527,22 @@ def derive_daily_steps(
         component_start = component_end
     if total > 2**53 - 1:
         raise _Refusal(FAILURES[4])
-    body = b'{"steps":' + str(total).encode("ascii") + b'}' if total else None
+    body = b'{"steps":' + str(total).encode("ascii") + b"}" if total else None
     try:
         return summary_contract.build_summary(
-            measure=MEASURE, record_type=RECORD_TYPE, local_date=local_date,
-            derivation_version=DERIVATION_VERSION, processor_version=processor_version,
+            measure=MEASURE,
+            record_type=RECORD_TYPE,
+            local_date=local_date,
+            derivation_version=DERIVATION_VERSION,
+            processor_version=processor_version,
             source_selection_policy=policy.policy_id if policy is not None else None,
-            evidence=entries, reported_conditions=conditions, positions=positions, body=body)
+            evidence=entries,
+            reported_conditions=conditions,
+            positions=positions,
+            body=body,
+        )
     except summary_contract.SummaryContractFailure:
-        raise _Refusal(FAILURES[3])
+        raise _Refusal(FAILURES[3])  # noqa: B904 - Internal context is discarded by the public failure boundary.
 
 
 @_failure_boundary

@@ -8,34 +8,53 @@ derive unit supplies only its body (packs/summary-contract-1.spec.md).
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
-from functools import wraps
 import hashlib
-from inspect import signature
 import json
 import re
-from typing import Any
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
+from functools import wraps
+from inspect import signature
+from types import FunctionType
+from typing import Any, cast
 
 from ._interpret_projection_json import (
-    _check_strings, _finite_float, _number, _reject_constant, _unique_object,
+    _check_strings,
+    _finite_float,
+    _number,
+    _reject_constant,
+    _unique_object,
 )
 from .set_source_selection_policy import MEASURES
 
 CONTRACT_VERSION = "summary-contract@1"
 
 PRIMARY_STATES: tuple[str, ...] = (
-    "measured", "partial", "missing", "failed", "quarantined", "policy-pending", "unresolved",
+    "measured",
+    "partial",
+    "missing",
+    "failed",
+    "quarantined",
+    "policy-pending",
+    "unresolved",
 )
 # The order the rule uses when no value exists (Decision 4).
 NO_VALUE_PRECEDENCE: tuple[str, ...] = ("failed", "quarantined", "policy-pending", "unresolved")
 STANDINGS: tuple[str, ...] = (
-    "contributing", "unresolved", "in-conflict", "policy-pending", "failed", "quarantined",
+    "contributing",
+    "unresolved",
+    "in-conflict",
+    "policy-pending",
+    "failed",
+    "quarantined",
 )
 # Conditions a derive unit reports.
 REPORTED_CONDITIONS: tuple[str, ...] = (
-    "classification-conflict", "duplicate-grouped", "equal-time-conflict", "selection-unresolved",
+    "classification-conflict",
+    "duplicate-grouped",
+    "equal-time-conflict",
+    "selection-unresolved",
     "unallocatable-interval",
 )
 # Conditions this unit computes from the evidence.
@@ -43,19 +62,42 @@ COMPUTED_CONDITIONS: tuple[str, ...] = ("inferred-attribution", "source-conflict
 EVIDENCE_CONDITIONS: tuple[str, ...] = tuple(sorted(REPORTED_CONDITIONS + COMPUTED_CONDITIONS))
 # Attached by later units at read time; never stored in a summary (Decision 7).
 PUBLICATION_CONDITIONS: tuple[str, ...] = (
-    "conflicted", "newer-evidence-pending", "reconciliation-failed", "reconciliation-pending",
-    "refresh-failed", "superseded",
+    "conflicted",
+    "newer-evidence-pending",
+    "reconciliation-failed",
+    "reconciliation-pending",
+    "refresh-failed",
+    "superseded",
 )
 FAILURES: tuple[str, ...] = (
-    "summary-input-invalid", "summary-state-inconsistent", "summary-bytes-invalid",
+    "summary-input-invalid",
+    "summary-state-inconsistent",
+    "summary-bytes-invalid",
     "summary-version-unsupported",
 )
 
 __all__ = [
-    "CONTRACT_VERSION", "COMPUTED_CONDITIONS", "EVIDENCE_CONDITIONS", "FAILURES", "MEASURES",
-    "NO_VALUE_PRECEDENCE", "PRIMARY_STATES", "PUBLICATION_CONDITIONS", "REPORTED_CONDITIONS", "STANDINGS",
-    "Coverage", "DataWatermark", "DeliveryPosition", "EvidenceEntry", "HealthSummary", "SummaryContractFailure",
-    "SummaryHeader", "build_summary", "check_publication_conditions", "coverage_of", "decode_summary",
+    "CONTRACT_VERSION",
+    "COMPUTED_CONDITIONS",
+    "EVIDENCE_CONDITIONS",
+    "FAILURES",
+    "MEASURES",
+    "NO_VALUE_PRECEDENCE",
+    "PRIMARY_STATES",
+    "PUBLICATION_CONDITIONS",
+    "REPORTED_CONDITIONS",
+    "STANDINGS",
+    "Coverage",
+    "DataWatermark",
+    "DeliveryPosition",
+    "EvidenceEntry",
+    "HealthSummary",
+    "SummaryContractFailure",
+    "SummaryHeader",
+    "build_summary",
+    "check_publication_conditions",
+    "coverage_of",
+    "decode_summary",
     "primary_state",
 ]
 
@@ -147,7 +189,7 @@ def _failure_boundary(operation: Callable[..., Any]) -> Callable[..., Any]:
     chaining. Raising after the operation's handler alone would still attach an
     exception being handled by the caller (including input-bearing decoder errors).
     """
-    decoding = operation.__name__ == "decode_summary"
+    decoding = cast(FunctionType, operation).__name__ == "decode_summary"
     parameters = signature(operation)
 
     @wraps(operation)
@@ -196,14 +238,16 @@ def _decimal_value(value: str) -> int:
     _require(isinstance(value, str) and re.fullmatch(r"[1-9][0-9]*", value) is not None)
     result = 0
     for start in range(0, len(value), 9):
-        chunk = value[start:start + 9]
+        chunk = value[start : start + 9]
         result = result * 10 ** len(chunk) + int(chunk)
     return result
 
 
 def _version(value: str) -> None:
-    _require(isinstance(value, str) and
-             re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*@[1-9][0-9]*", value) is not None)
+    _require(
+        isinstance(value, str)
+        and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*@[1-9][0-9]*", value) is not None
+    )
 
 
 def _canonical(value: Any) -> str:
@@ -231,9 +275,11 @@ def _encode(value: Any) -> bytes:
 def _load_object(data: bytes, *, binary64: bool = False) -> dict[str, Any]:
     _require(type(data) is bytes)
     value = json.loads(
-        data.decode("utf-8"), object_pairs_hook=_unique_object,
+        data.decode("utf-8"),
+        object_pairs_hook=_unique_object,
         parse_int=_finite_float if binary64 else int,
-        parse_float=_finite_float, parse_constant=_reject_constant,
+        parse_float=_finite_float,
+        parse_constant=_reject_constant,
     )
     _require(isinstance(value, dict))
     _check_strings(value)
@@ -286,7 +332,9 @@ def check_publication_conditions(names: Iterable[str]) -> tuple[str, ...]:
     return _condition_names(names, PUBLICATION_CONDITIONS)
 
 
-def _validated_evidence(evidence: Iterable[EvidenceEntry], processor_version: str) -> tuple[EvidenceEntry, ...]:
+def _validated_evidence(
+    evidence: Iterable[EvidenceEntry], processor_version: str
+) -> tuple[EvidenceEntry, ...]:
     entries = tuple(evidence)
     seen = set()
     for entry in entries:
@@ -298,12 +346,15 @@ def _validated_evidence(evidence: Iterable[EvidenceEntry], processor_version: st
         if entry.standing in ("failed", "in-conflict"):
             _require(entry.outcome_id is None and entry.policy_identity is None)
         else:
-            _positive_int(entry.outcome_id)
+            _positive_int(cast(int, entry.outcome_id))
             _require(isinstance(entry.policy_identity, str) and bool(entry.policy_identity))
         if entry.standing == "in-conflict":
             _require(entry.processor_version is None)
         else:
-            _require(isinstance(entry.processor_version, str) and entry.processor_version == processor_version)
+            _require(
+                isinstance(entry.processor_version, str)
+                and entry.processor_version == processor_version
+            )
     return tuple(sorted(entries, key=lambda entry: entry.record_id))
 
 
@@ -322,7 +373,7 @@ def _utc(value: datetime) -> datetime:
     _require(isinstance(value, datetime) and value.utcoffset() is not None)
     # Conversion can overflow at the year boundaries; the public boundary maps
     # that to input-invalid. UTC also makes fold-aware comparisons unambiguous.
-    return value.astimezone(timezone.utc)
+    return value.astimezone(UTC)
 
 
 def _validated_positions(positions: Iterable[DeliveryPosition]) -> tuple[DeliveryPosition, ...]:
@@ -330,22 +381,29 @@ def _validated_positions(positions: Iterable[DeliveryPosition]) -> tuple[Deliver
     seen = set()
     for position in positions:
         _require(isinstance(position, DeliveryPosition))
-        _require(isinstance(position.installation_id, str) and bool(position.installation_id)
-                 and position.installation_id not in seen)
+        _require(
+            isinstance(position.installation_id, str)
+            and bool(position.installation_id)
+            and position.installation_id not in seen
+        )
         seen.add(position.installation_id)
         _positive_int(position.sequence)
         receipt = _utc(position.receipt_time)
         processed = _utc(position.processed_at)
         _require(processed >= receipt)
-        result.append(DeliveryPosition(position.installation_id, position.sequence, receipt, processed))
+        result.append(
+            DeliveryPosition(position.installation_id, position.sequence, receipt, processed)
+        )
     _require(bool(result))
     return tuple(sorted(result, key=lambda position: position.installation_id))
 
 
 def _time_text(value: datetime) -> str:
     # strftime's year padding is platform-dependent for years before 1000.
-    return (f"{value.year:04d}-{value.month:02d}-{value.day:02d}T"
-            f"{value.hour:02d}:{value.minute:02d}:{value.second:02d}.{value.microsecond:06d}Z")
+    return (
+        f"{value.year:04d}-{value.month:02d}-{value.day:02d}T"
+        f"{value.hour:02d}:{value.minute:02d}:{value.second:02d}.{value.microsecond:06d}Z"
+    )
 
 
 def _position_json(position: DeliveryPosition) -> dict[str, str]:
@@ -372,8 +430,11 @@ def build_summary(
     body: bytes | None,
 ) -> HealthSummary:
     """Check the facts and build the canonical Health Summary (R4-R11)."""
-    _require(isinstance(measure, str) and isinstance(record_type, str)
-             and record_type in MEASURES.get(measure, ()))
+    _require(
+        isinstance(measure, str)
+        and isinstance(record_type, str)
+        and record_type in MEASURES.get(measure, ())
+    )
     _require(type(local_date) is date)
     _version(derivation_version)
     _version(processor_version)
@@ -385,11 +446,17 @@ def build_summary(
     state = primary_state(coverage, body is not None)
     conditions = set(_condition_names(reported_conditions, REPORTED_CONDITIONS))
     for condition in conditions:
-        supported = coverage.contributing >= 2 if condition == "duplicate-grouped" else coverage.unresolved > 0
+        supported = (
+            coverage.contributing >= 2
+            if condition == "duplicate-grouped"
+            else coverage.unresolved > 0
+        )
         _require(supported, "summary-state-inconsistent")
     if coverage.in_conflict:
         conditions.add("source-conflict")
-    if any(entry.standing == "contributing" and entry.policy_identity != "none" for entry in entries):
+    if any(
+        entry.standing == "contributing" and entry.policy_identity != "none" for entry in entries
+    ):
         conditions.add("inferred-attribution")
     if body is not None:
         # All number tokens, including integer tokens, denote binary64 values.
@@ -397,46 +464,72 @@ def build_summary(
         _require(_encode(_load_object(body, binary64=True)) == body)
 
     ordered_positions = _validated_positions(positions)
-    evidence_bytes = _encode({
-        "contract_version": CONTRACT_VERSION,
-        "evidence": [_evidence_json(entry) for entry in entries],
-    })
+    evidence_bytes = _encode(
+        {
+            "contract_version": CONTRACT_VERSION,
+            "evidence": [_evidence_json(entry) for entry in entries],
+        }
+    )
     evidence_digest = _digest(evidence_bytes)
     body_digest = _digest(body) if body is not None else None
-    fallback_identities = tuple(sorted({
-        entry.policy_identity for entry in entries if entry.policy_identity not in (None, "none")
-    }))
+    fallback_identities = tuple(
+        sorted(
+            {
+                entry.policy_identity
+                for entry in entries
+                if entry.policy_identity not in (None, "none")
+            }
+        )
+    )
     ordered_conditions = tuple(sorted(conditions))
     header = SummaryHeader(
-        CONTRACT_VERSION, derivation_version, measure, record_type, local_date,
-        processor_version, source_selection_policy, fallback_identities, state,
-        ordered_conditions, coverage, DataWatermark(ordered_positions, evidence_digest), body_digest,
+        CONTRACT_VERSION,
+        derivation_version,
+        measure,
+        record_type,
+        local_date,
+        processor_version,
+        source_selection_policy,
+        fallback_identities,
+        state,
+        ordered_conditions,
+        coverage,
+        DataWatermark(ordered_positions, evidence_digest),
+        body_digest,
     )
-    header_bytes = _encode({
-        "contract_version": CONTRACT_VERSION,
-        "derivation_version": derivation_version,
-        "measure": measure,
-        "record_type": record_type,
-        "local_date": local_date.isoformat(),
-        "processor_version": processor_version,
-        "source_selection_policy": (
-            _decimal_text(source_selection_policy) if source_selection_policy is not None else None
-        ),
-        "fallback_timezone_identities": list(fallback_identities),
-        "primary_state": state,
-        "evidence_conditions": list(ordered_conditions),
-        "coverage": {standing: getattr(coverage, standing.replace("-", "_")) for standing in STANDINGS},
-        "watermark": {
-            "evidence_set_sha256": evidence_digest,
-            "positions": [_position_json(position) for position in ordered_positions],
-        },
-        "body_sha256": body_digest,
-    })
+    header_bytes = _encode(
+        {
+            "contract_version": CONTRACT_VERSION,
+            "derivation_version": derivation_version,
+            "measure": measure,
+            "record_type": record_type,
+            "local_date": local_date.isoformat(),
+            "processor_version": processor_version,
+            "source_selection_policy": (
+                _decimal_text(source_selection_policy)
+                if source_selection_policy is not None
+                else None
+            ),
+            "fallback_timezone_identities": list(fallback_identities),
+            "primary_state": state,
+            "evidence_conditions": list(ordered_conditions),
+            "coverage": {
+                standing: getattr(coverage, standing.replace("-", "_")) for standing in STANDINGS
+            },
+            "watermark": {
+                "evidence_set_sha256": evidence_digest,
+                "positions": [_position_json(position) for position in ordered_positions],
+            },
+            "body_sha256": body_digest,
+        }
+    )
     return HealthSummary(header, header_bytes, evidence_bytes, body, _digest(header_bytes))
 
 
 @_failure_boundary
-def decode_summary(header_bytes: bytes, evidence_bytes: bytes, body_bytes: bytes | None) -> HealthSummary:
+def decode_summary(
+    header_bytes: bytes, evidence_bytes: bytes, body_bytes: bytes | None
+) -> HealthSummary:
     """Check stored bytes and decode them back into the same Health Summary (R12)."""
     header = _load_object(header_bytes)
     # A future version may have an entirely different shape. Dispatch on its
@@ -447,30 +540,46 @@ def decode_summary(header_bytes: bytes, evidence_bytes: bytes, body_bytes: bytes
     _require(isinstance(manifest["evidence"], list))
     entries = tuple(
         EvidenceEntry(
-            _decimal_value(entry["record_id"]), _decimal_value(entry["selection_id"]),
+            _decimal_value(entry["record_id"]),
+            _decimal_value(entry["selection_id"]),
             _decimal_value(entry["outcome_id"]) if entry["outcome_id"] is not None else None,
-            entry["standing"], entry["processor_version"], entry["policy_identity"],
+            entry["standing"],
+            entry["processor_version"],
+            entry["policy_identity"],
         )
         for entry in manifest["evidence"]
     )
     _require(isinstance(header["watermark"]["positions"], list))
     positions = tuple(
         DeliveryPosition(
-            position["installation_id"], _decimal_value(position["sequence"]),
-            datetime.fromisoformat(position["receipt_time"]), datetime.fromisoformat(position["processed_at"]),
+            position["installation_id"],
+            _decimal_value(position["sequence"]),
+            datetime.fromisoformat(position["receipt_time"]),
+            datetime.fromisoformat(position["processed_at"]),
         )
         for position in header["watermark"]["positions"]
     )
     _require(isinstance(header["evidence_conditions"], list))
-    conditions = tuple(condition for condition in header["evidence_conditions"] if condition not in COMPUTED_CONDITIONS)
+    conditions = tuple(
+        condition
+        for condition in header["evidence_conditions"]
+        if condition not in COMPUTED_CONDITIONS
+    )
     result = build_summary(
-        measure=header["measure"], record_type=header["record_type"],
+        measure=header["measure"],
+        record_type=header["record_type"],
         local_date=date.fromisoformat(header["local_date"]),
-        derivation_version=header["derivation_version"], processor_version=header["processor_version"],
+        derivation_version=header["derivation_version"],
+        processor_version=header["processor_version"],
         source_selection_policy=(
-            _decimal_value(header["source_selection_policy"]) if header["source_selection_policy"] is not None else None
+            _decimal_value(header["source_selection_policy"])
+            if header["source_selection_policy"] is not None
+            else None
         ),
-        evidence=entries, reported_conditions=conditions, positions=positions, body=body_bytes,
+        evidence=entries,
+        reported_conditions=conditions,
+        positions=positions,
+        body=body_bytes,
     )
     # Rebuilding verifies exact keys, nulls, decimal and time forms, ordering,
     # computed conditions, coverage, state, and all content digests together.

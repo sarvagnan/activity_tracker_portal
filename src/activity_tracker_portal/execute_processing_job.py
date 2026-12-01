@@ -8,9 +8,9 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
-from typing import Literal
+from typing import TYPE_CHECKING, Literal, cast
 
 from .interpret_heart_rate import PROCESSOR as _HEART_RATE
 from .interpret_sleep_session import PROCESSOR as _SLEEP_SESSION
@@ -31,6 +31,7 @@ from .interpret_weight import PROCESSOR as _WEIGHT
 from .operational_store import (
     FailureKind,
     Lease,
+    OperationalStore,
     OutcomeEntry,
     ProcessingJob,
     RevisionEntry,
@@ -38,15 +39,20 @@ from .operational_store import (
     StoreView,
 )
 
+if TYPE_CHECKING:
+    from .ingress import PortalWriter
+
 # Each published processor version maps to its processor; the common version maps to
 # no processor, so interpret records Unmodeled (Decision 2).
-PROCESSORS: Mapping[str, Processor | None] = MappingProxyType({
-    "interpret-steps@1": _STEPS,
-    "interpret-heart-rate@1": _HEART_RATE,
-    "interpret-sleep-session@1": _SLEEP_SESSION,
-    "interpret-weight@1": _WEIGHT,
-    COMMON_VERSION: None,
-})
+PROCESSORS: Mapping[str, Processor | None] = MappingProxyType(
+    {
+        "interpret-steps@1": _STEPS,
+        "interpret-heart-rate@1": _HEART_RATE,
+        "interpret-sleep-session@1": _SLEEP_SESSION,
+        "interpret-weight@1": _WEIGHT,
+        COMMON_VERSION: None,
+    }
+)
 
 _MODELED = {
     "heart-rate": "interpret-heart-rate@1",
@@ -95,11 +101,15 @@ _UNMODELED = (
 )
 
 # Every projection/v1 record type maps to the processor version its jobs run under.
-PROCESSOR_VERSIONS: Mapping[str, str] = MappingProxyType(dict(sorted(
-    {**_MODELED, **{record_type: COMMON_VERSION for record_type in _UNMODELED}}.items()
-)))
+PROCESSOR_VERSIONS: Mapping[str, str] = MappingProxyType(
+    dict(
+        sorted({**_MODELED, **{record_type: COMMON_VERSION for record_type in _UNMODELED}}.items())
+    )
+)
 
-Disposition = Literal["outcome-recorded", "retry-scheduled", "job-failed", "already-recorded", "lease-lost"]
+Disposition = Literal[
+    "outcome-recorded", "retry-scheduled", "job-failed", "already-recorded", "lease-lost"
+]
 
 
 @dataclass(frozen=True)
@@ -127,7 +137,7 @@ class ExecutionResult:
 
 
 def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _lease_result(job: ProcessingJob | None, lease: Lease) -> ExecutionResult | None:
@@ -136,11 +146,14 @@ def _lease_result(job: ProcessingJob | None, lease: Lease) -> ExecutionResult | 
         raise StoreRefusal("processing-job-unknown")
     attempt = next((item for item in job.history if item.fence == lease.fence), None)
     if attempt is not None and attempt.result in (
-        "completed", "transient-failure", "deterministic-failure",
+        "completed",
+        "transient-failure",
+        "deterministic-failure",
     ):
         return ExecutionResult(lease.job_id, lease.fence, "already-recorded", None, None, None)
     if (
-        job.fence != lease.fence or job.state != "leased"
+        job.fence != lease.fence
+        or job.state != "leased"
         or (attempt is not None and attempt.result == "lease-expired")
     ):
         return ExecutionResult(lease.job_id, lease.fence, "lease-lost", None, None, None)
@@ -152,11 +165,14 @@ def _processing_input(view: StoreView, lease: Lease) -> ProcessingInput | None:
     record = view.source_record(lease.record_id)
     if record is None:
         return None
-    evidence = next((item for item in record.evidence if item.evidence_id == lease.evidence_id), None)
+    evidence = next(
+        (item for item in record.evidence if item.evidence_id == lease.evidence_id), None
+    )
     if evidence is None:
         return None
     message = view.archived_message(
-        installation_id=evidence.position.installation_id, sequence=evidence.position.sequence,
+        installation_id=evidence.position.installation_id,
+        sequence=evidence.position.sequence,
     )
     projection = view.projection_bytes(lease.evidence_id)
     if message is None or message.batch is None or projection is None:
@@ -169,14 +185,16 @@ def _processing_input(view: StoreView, lease: Lease) -> ProcessingInput | None:
         record_id=lease.record_id,
         selection_id=lease.selection_id,
         evidence_id=lease.evidence_id,
-        projection_sha256=evidence.projection_sha256,
-        last_modified_time=evidence.last_modified_time,
+        projection_sha256=cast(str, evidence.projection_sha256),
+        last_modified_time=cast(datetime, evidence.last_modified_time),
         projection_schema_version=message.batch.projection_schema_version,
         projection=projection,
     )
 
 
-def _outcome_entry(outcome: CanonicalRevision | Unmodeled | PolicyPending | Quarantine) -> OutcomeEntry:
+def _outcome_entry(
+    outcome: CanonicalRevision | Unmodeled | PolicyPending | Quarantine,
+) -> OutcomeEntry:
     """Preserve opaque bytes and use the typed temporal header for indexed columns."""
     if isinstance(outcome, CanonicalRevision):
         start, end = outcome.header.time.start, outcome.header.time.end
@@ -191,24 +209,48 @@ def _outcome_entry(outcome: CanonicalRevision | Unmodeled | PolicyPending | Quar
             start_attribution=start.attribution,
             end_attribution=None if end is None else end.attribution,
         )
-        return OutcomeEntry("revision", outcome.processor_version, outcome.policy_identity, None, None, None, revision)
+        return OutcomeEntry(
+            "revision",
+            outcome.processor_version,
+            outcome.policy_identity,
+            None,
+            None,
+            None,
+            revision,
+        )
     if isinstance(outcome, Unmodeled):
         return OutcomeEntry(
-            "unmodeled", outcome.processor_version, outcome.policy_identity, outcome.reason, None, None, None,
+            "unmodeled",
+            outcome.processor_version,
+            outcome.policy_identity,
+            outcome.reason,
+            None,
+            None,
+            None,
         )
     if isinstance(outcome, PolicyPending):
         return OutcomeEntry(
-            "policy-pending", outcome.processor_version, outcome.policy_identity,
-            outcome.reason, None, outcome.policy_kind, None,
+            "policy-pending",
+            outcome.processor_version,
+            outcome.policy_identity,
+            outcome.reason,
+            None,
+            outcome.policy_kind,
+            None,
         )
     return OutcomeEntry(
-        "quarantine", outcome.processor_version, outcome.policy_identity,
-        outcome.reason, outcome.pointer, None, None,
+        "quarantine",
+        outcome.processor_version,
+        outcome.policy_identity,
+        outcome.reason,
+        outcome.pointer,
+        None,
+        None,
     )
 
 
 def execute_processing_job(
-    store: object,
+    store: OperationalStore,
     lease: Lease,
     clock: Callable[[], datetime],
     *,
@@ -240,8 +282,10 @@ def execute_processing_job(
                 outcome = interpret(processing_input, processor, policies)
             except InterpretFailure as error:
                 if error.failure in (
-                    "processing-input-invalid", "projection-digest-mismatch",
-                    "projection-identity-mismatch", "processor-invariant-violated",
+                    "processing-input-invalid",
+                    "projection-digest-mismatch",
+                    "projection-identity-mismatch",
+                    "processor-invariant-violated",
                 ):
                     reason = error.failure
                 else:
@@ -258,13 +302,16 @@ def execute_processing_job(
     if now.tzinfo is None or now.utcoffset() is None:
         raise StoreRefusal("timestamp-invalid")
     # Backoff is an elapsed duration, including inside a local DST fold.
-    now = now.astimezone(timezone.utc)
-    retry_at = now + retry.delay(job.attempts) if kind == "transient" else None
+    now = now.astimezone(UTC)
+    retry_at = now + retry.delay(cast(ProcessingJob, job).attempts) if kind == "transient" else None
     lease_lost = False
     if entry is not None:
         try:
             recorded = store.complete_processing_job(
-                job_id=lease.job_id, fence=lease.fence, outcome=entry, at=now,
+                job_id=lease.job_id,
+                fence=lease.fence,
+                outcome=entry,
+                at=now,
             )
         except StoreRefusal as error:
             if error.failure == "lease-not-held":
@@ -275,7 +322,12 @@ def execute_processing_job(
                 raise
         else:
             return ExecutionResult(
-                lease.job_id, lease.fence, "outcome-recorded", recorded.kind, recorded.reason, None,
+                lease.job_id,
+                lease.fence,
+                "outcome-recorded",
+                recorded.kind,
+                recorded.reason,
+                None,
             )
 
     # An interpretation failure or refused outcome-conflict/outcome-invalid
@@ -283,8 +335,12 @@ def execute_processing_job(
     if not lease_lost:
         try:
             failed = store.fail_processing_job(
-                job_id=lease.job_id, fence=lease.fence, kind=kind,
-                reason=reason, retry_at=retry_at, at=now,
+                job_id=lease.job_id,
+                fence=lease.fence,
+                kind=kind,
+                reason=cast(str, reason),
+                retry_at=retry_at,
+                at=now,
             )
         except StoreRefusal as error:
             if error.failure != "lease-not-held":
@@ -292,9 +348,16 @@ def execute_processing_job(
         else:
             if failed.state == "queued":
                 return ExecutionResult(
-                    lease.job_id, lease.fence, "retry-scheduled", None, reason, failed.not_before,
+                    lease.job_id,
+                    lease.fence,
+                    "retry-scheduled",
+                    None,
+                    reason,
+                    failed.not_before,
                 )
-            return ExecutionResult(lease.job_id, lease.fence, "job-failed", None, failed.failure, None)
+            return ExecutionResult(
+                lease.job_id, lease.fence, "job-failed", None, failed.failure, None
+            )
 
     # A competing writer may have closed this very attempt or claimed a new one.
     # Resolve that race from a fresh history snapshot, without another write.
@@ -304,9 +367,12 @@ def execute_processing_job(
 
 
 def make_job_handler(
-    writer: object, *, clock: Callable[[], datetime] = _utc_now,
+    writer: PortalWriter,
+    *,
+    clock: Callable[[], datetime] = _utc_now,
 ) -> Callable[[Lease], ExecutionResult]:
     """A worker handler that runs execute_processing_job through writer.run with the defaults."""
+
     def handle(lease: Lease) -> ExecutionResult:
         return writer.run(lambda store: execute_processing_job(store, lease, clock))
 

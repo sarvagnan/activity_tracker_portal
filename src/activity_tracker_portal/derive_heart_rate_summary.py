@@ -12,12 +12,13 @@ builds (packs/derive-heart-rate-summary-1.spec.md).
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field, fields
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime, timezone
 from functools import wraps
 from inspect import signature
-import re
+from typing import cast
 from zoneinfo import ZoneInfo
 
 from . import duplicate_observation_contract, summary_contract
@@ -38,10 +39,20 @@ FAILURES: tuple[str, ...] = (
 )
 
 __all__ = [
-    "DERIVATION_VERSION", "FAILURES", "MEASURE", "OUTCOME_KINDS", "PROCESSOR_VERSIONS", "RECORD_TYPE",
-    "SELECTION_KINDS", "WINDOW_DAYS",
-    "HeartRateSummaryFailure", "Outcome", "RecordEvidence", "SelectionPolicy",
-    "derive_heart_rate_summary", "evidence_window",
+    "DERIVATION_VERSION",
+    "FAILURES",
+    "MEASURE",
+    "OUTCOME_KINDS",
+    "PROCESSOR_VERSIONS",
+    "RECORD_TYPE",
+    "SELECTION_KINDS",
+    "WINDOW_DAYS",
+    "HeartRateSummaryFailure",
+    "Outcome",
+    "RecordEvidence",
+    "SelectionPolicy",
+    "derive_heart_rate_summary",
+    "evidence_window",
 ]
 
 # The Interface's dependencies: the summary is built by summary_contract, samples
@@ -65,6 +76,7 @@ class _Refusal(Exception):
 # Representations show identities, kinds, flags, versions, policy identities,
 # and dates only: never body bytes, an origin, or a source-system kind (R14).
 # The values do not check their fields; the operations do (R4).
+
 
 @dataclass(frozen=True)
 class Outcome:
@@ -105,27 +117,43 @@ class SelectionPolicy:
 
 # All parsing and calculation happen below the public failure boundaries. On a
 # refusal those frames are discarded before a new, input-free exception exists.
-_INSTANT = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{3}|[0-9]{6}|[0-9]{9}))?Z")
+_INSTANT = re.compile(
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{3}|[0-9]{6}|[0-9]{9}))?Z"
+)
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _EPOCH_ORDINAL = date(1970, 1, 1).toordinal()
 
 
 # Only exact fact classes and built-in leaves may cross into calculation. In
 # particular, a dataclass instance does not make its untyped fields trustworthy.
-_FACT_FIELDS = tuple((cls, tuple(item.name for item in fields(cls))) for cls in (
-    Outcome, RecordEvidence, SelectionPolicy, summary_contract.DeliveryPosition,
-))
+_FACT_FIELDS = tuple(
+    (cls, tuple(item.name for item in fields(cls)))
+    for cls in (
+        Outcome,
+        RecordEvidence,
+        SelectionPolicy,
+        summary_contract.DeliveryPosition,
+    )
+)
 
 
 def _input_facts(value):
     kind = type(value)
-    if (value is None or kind is str or kind is int or kind is bool
-            or kind is bytes or kind is float or kind is date):
+    if (
+        value is None
+        or kind is str
+        or kind is int
+        or kind is bool
+        or kind is bytes
+        or kind is float
+        or kind is date
+    ):
         return
     if kind is datetime:
         # Exact standard timezone implementations cannot dispatch to caller code.
-        _require(type(value.tzinfo) is timezone or type(value.tzinfo) is ZoneInfo
-                 or value.tzinfo is None)
+        _require(
+            type(value.tzinfo) is timezone or type(value.tzinfo) is ZoneInfo or value.tzinfo is None
+        )
         return
     if kind is tuple:
         for item in value:
@@ -148,9 +176,10 @@ def _prepare_positions(positions):
         times = []
         for value in (position.receipt_time, position.processed_at):
             _require(type(value) is datetime and value.utcoffset() is not None)
-            times.append(value.astimezone(timezone.utc))
-        result.append(summary_contract.DeliveryPosition(
-            position.installation_id, position.sequence, *times))
+            times.append(value.astimezone(UTC))
+        result.append(
+            summary_contract.DeliveryPosition(position.installation_id, position.sequence, *times)
+        )
     return tuple(result)
 
 
@@ -182,7 +211,7 @@ def _failure_boundary(operation):
             _prepare_inputs(inputs.arguments)
             trusted = True
             return operation(*inputs.args, **inputs.kwargs)
-        except (KeyboardInterrupt, SystemExit, GeneratorExit):
+        except KeyboardInterrupt, SystemExit, GeneratorExit:
             raise
         except BaseException as exc:
             failure = FAILURES[0]
@@ -198,6 +227,7 @@ def _failure_boundary(operation):
             # active handler/throw/__exit__ exception. Clear it before re-raise.
             exc.__context__ = None
             raise
+
     return checked
 
 
@@ -223,13 +253,24 @@ def _outcome(value: Outcome, processor_version: str | None) -> None:
     if processor_version is not None:
         _require(value.processor_version == processor_version)
     if value.kind == "revision":
-        _require(type(value.first_date) is date and type(value.last_date) is date)
-        _require(value.first_date <= value.last_date and type(value.body_bytes) is bytes)
+        _require(
+            type(cast(date, value.first_date)) is date and type(cast(date, value.last_date)) is date
+        )
+        _require(
+            cast(date, value.first_date) <= cast(date, value.last_date)
+            and type(value.body_bytes) is bytes
+        )
     else:
-        _require(value.first_date is None and value.last_date is None and value.body_bytes is None)
+        _require(
+            cast(date, value.first_date) is None
+            and cast(date, value.last_date) is None
+            and value.body_bytes is None
+        )
 
 
-def _records(evidence: Iterable[RecordEvidence], processor_version: str | None) -> list[RecordEvidence]:
+def _records(
+    evidence: Iterable[RecordEvidence], processor_version: str | None
+) -> list[RecordEvidence]:
     records = list(evidence)
     identities = set()
     for record in records:
@@ -253,20 +294,28 @@ def _records(evidence: Iterable[RecordEvidence], processor_version: str | None) 
 def _window(local_date: date) -> tuple[date, date]:
     _require(type(local_date) is date)
     ordinal = local_date.toordinal()
-    return (date.fromordinal(max(1, ordinal - WINDOW_DAYS)),
-            date.fromordinal(min(date.max.toordinal(), ordinal + WINDOW_DAYS)))
+    return (
+        date.fromordinal(max(1, ordinal - WINDOW_DAYS)),
+        date.fromordinal(min(date.max.toordinal(), ordinal + WINDOW_DAYS)),
+    )
 
 
 def _usable(record: RecordEvidence) -> bool:
-    return (record.selection_kind == "projection" and not record.job_failed
-            and record.outcome is not None and record.outcome.kind == "revision")
+    return (
+        record.selection_kind == "projection"
+        and not record.job_failed
+        and record.outcome is not None
+        and record.outcome.kind == "revision"
+    )
 
 
 def _span(record: RecordEvidence) -> Outcome:
-    return record.outcome if _usable(record) else record.last_revision
+    return cast(Outcome, record.outcome) if _usable(record) else record.last_revision
 
 
-def _policies(policies: Iterable[SelectionPolicy], first: date, last: date) -> list[SelectionPolicy]:
+def _policies(
+    policies: Iterable[SelectionPolicy], first: date, last: date
+) -> list[SelectionPolicy]:
     result = list(policies)
     for policy in result:
         _require(isinstance(policy, SelectionPolicy))
@@ -284,64 +333,92 @@ def _policies(policies: Iterable[SelectionPolicy], first: date, last: date) -> l
         start, end = policy.first_date or date.min, policy.last_date or date.max
         _require(start <= end and start <= last and end >= first)
     result.sort(key=lambda policy: policy.first_date or date.min)
-    for previous, following in zip(result, result[1:]):
+    for previous, following in zip(result, result[1:], strict=False):
         _require((previous.last_date or date.max) < (following.first_date or date.min))
     return result
 
 
 def _policy_on(policies: list[SelectionPolicy], day: date) -> SelectionPolicy | None:
     # Disjoint policies all meet the five-day window, so there are at most five.
-    return next((policy for policy in policies
-                 if (policy.first_date or date.min) <= day <= (policy.last_date or date.max)), None)
+    return next(
+        (
+            policy
+            for policy in policies
+            if (policy.first_date or date.min) <= day <= (policy.last_date or date.max)
+        ),
+        None,
+    )
 
 
 def _samples(outcome: Outcome) -> list[tuple[int, int, date | None]]:
-    body = summary_contract._load_object(outcome.body_bytes)
+    body = summary_contract._load_object(cast(bytes, outcome.body_bytes))
     _require(set(body) == {"samples"} and type(body["samples"]) is list)
     result = []
     for sample in body["samples"]:
-        _require(type(sample) is dict and set(sample) in (
-            {"time", "beats_per_minute"}, {"time", "beats_per_minute", "local_date"}))
+        _require(
+            type(sample) is dict
+            and set(sample)
+            in ({"time", "beats_per_minute"}, {"time", "beats_per_minute", "local_date"})
+        )
         bpm = sample["beats_per_minute"]
         _require(type(bpm) is int and BPM_MIN <= bpm <= BPM_MAX)
         text = sample["time"]
         _require(type(text) is str)
         match = _INSTANT.fullmatch(text)
         _require(match is not None)
+        match = cast(re.Match[str], match)
         instant_date = date.fromisoformat(match[1])
         hour, minute, second = int(match[2]), int(match[3]), int(match[4])
         _require(hour < 24 and minute < 60 and second < 60)
-        instant = (((instant_date.toordinal() - _EPOCH_ORDINAL) * 86400
-                    + hour * 3600 + minute * 60 + second) * 1_000_000_000
-                   + int((match[5] or "").ljust(9, "0")))
+        instant = (
+            (instant_date.toordinal() - _EPOCH_ORDINAL) * 86400 + hour * 3600 + minute * 60 + second
+        ) * 1_000_000_000 + int((match[5] or "").ljust(9, "0"))
         day = None
         if "local_date" in sample:
             day_text = sample["local_date"]
             _require(type(day_text) is str and _DATE.fullmatch(day_text) is not None)
             day = date.fromisoformat(day_text)
-            _require(outcome.first_date <= day <= outcome.last_date)
+            _require(cast(date, outcome.first_date) <= day <= cast(date, outcome.last_date))
         result.append((instant, bpm, day))
     # Use the dependency's RFC 8785 encoder, including its number rule.
     _require(summary_contract._encode(body) == outcome.body_bytes)
     return result
 
 
-def _build(local_date: date, processor_version: str, policy_id: int | None,
-           entries: Iterable[summary_contract.EvidenceEntry], conditions: Iterable[str],
-           positions: tuple[summary_contract.DeliveryPosition, ...], body: bytes | None
-           ) -> summary_contract.HealthSummary:
+def _build(
+    local_date: date,
+    processor_version: str,
+    policy_id: int | None,
+    entries: Iterable[summary_contract.EvidenceEntry],
+    conditions: Iterable[str],
+    positions: tuple[summary_contract.DeliveryPosition, ...],
+    body: bytes | None,
+) -> summary_contract.HealthSummary:
     return summary_contract.build_summary(
-        measure=MEASURE, record_type=RECORD_TYPE, local_date=local_date,
-        derivation_version=DERIVATION_VERSION, processor_version=processor_version,
-        source_selection_policy=policy_id, evidence=entries, reported_conditions=conditions,
-        positions=positions, body=body)
+        measure=MEASURE,
+        record_type=RECORD_TYPE,
+        local_date=local_date,
+        derivation_version=DERIVATION_VERSION,
+        processor_version=processor_version,
+        source_selection_policy=policy_id,
+        evidence=entries,
+        reported_conditions=conditions,
+        positions=positions,
+        body=body,
+    )
 
 
-def _derive(local_date: date, processor_version: str, evidence: Iterable[RecordEvidence],
-            policies: Iterable[SelectionPolicy], positions: Iterable[summary_contract.DeliveryPosition]
-            ) -> summary_contract.HealthSummary:
+def _derive(
+    local_date: date,
+    processor_version: str,
+    evidence: Iterable[RecordEvidence],
+    policies: Iterable[SelectionPolicy],
+    positions: Iterable[summary_contract.DeliveryPosition],
+) -> summary_contract.HealthSummary:
     first, last = _window(local_date)
-    _require(isinstance(processor_version, str) and processor_version in PROCESSOR_VERSIONS, FAILURES[1])
+    _require(
+        isinstance(processor_version, str) and processor_version in PROCESSOR_VERSIONS, FAILURES[1]
+    )
     positions = tuple(positions)
     # Preflight only caller-supplied positions; later dependency refusals are defects.
     _build(local_date, processor_version, None, (), (), positions, None)
@@ -350,8 +427,12 @@ def _derive(local_date: date, processor_version: str, evidence: Iterable[RecordE
     by_id = {record.record_id: record for record in records}
     for record in records:
         span = _span(record)
-        _require(span.first_date <= last and span.last_date >= first)
-        if record.selection_kind == "projection" and record.outcome is None and not record.job_failed:
+        _require(cast(date, span.first_date) <= last and cast(date, span.last_date) >= first)
+        if (
+            record.selection_kind == "projection"
+            and record.outcome is None
+            and not record.job_failed
+        ):
             raise _Refusal(FAILURES[2])
 
     days = [date.fromordinal(ordinal) for ordinal in range(first.toordinal(), last.toordinal() + 1)]
@@ -359,18 +440,35 @@ def _derive(local_date: date, processor_version: str, evidence: Iterable[RecordE
     for record in records:
         if _usable(record):
             for day in days:
-                if record.outcome.first_date <= day <= record.outcome.last_date:
+                if (
+                    cast(date, cast(Outcome, record.outcome).first_date)
+                    <= day
+                    <= cast(date, cast(Outcome, record.outcome).last_date)
+                ):
                     available[day].add((record.source_system_kind, record.origin))
     applicable = {day: _policy_on(policies, day) for day in days}
-    unresolved = {day: (len(applicable[day].origins) > 1 if applicable[day] else len(available[day]) > 1)
-                  for day in days}
+    unresolved = {
+        day: (
+            len(cast(SelectionPolicy, applicable[day]).origins) > 1
+            if applicable[day]
+            else len(available[day]) > 1
+        )
+        for day in days
+    }
     admitted = {}
     for record in records:
         origin = (record.source_system_kind, record.origin)
         span = _span(record)
         admitted[record.record_id] = {
-            day for day in days if span.first_date <= day <= span.last_date
-            and not unresolved[day] and (applicable[day] is None or origin == applicable[day].origins[0])}
+            day
+            for day in days
+            if cast(date, span.first_date) <= day <= cast(date, span.last_date)
+            and not unresolved[day]
+            and (
+                applicable[day] is None
+                or origin == cast(SelectionPolicy, applicable[day]).origins[0]
+            )
+        }
 
     observations = []
     sample_dates = {}
@@ -378,7 +476,9 @@ def _derive(local_date: date, processor_version: str, evidence: Iterable[RecordE
     for record in records:
         if not _usable(record):
             continue
-        samples = _samples(record.outcome)  # Even wholly excluded revisions are checked.
+        samples = _samples(
+            cast(Outcome, record.outcome)
+        )  # Even wholly excluded revisions are checked.
         record_days = admitted[record.record_id]
         dates = []
         for index, (instant, bpm, day) in enumerate(samples):
@@ -391,26 +491,46 @@ def _derive(local_date: date, processor_version: str, evidence: Iterable[RecordE
                 include = day in record_days
             else:
                 policy = _policy_on(policies, day)
-                include = (len(policy.origins) == 1 and
-                           (record.source_system_kind, record.origin) == policy.origins[0]
-                           if policy else bool(record_days))
+                include = (
+                    len(policy.origins) == 1
+                    and (record.source_system_kind, record.origin) == policy.origins[0]
+                    if policy
+                    else bool(record_days)
+                )
             if include:
-                observations.append(duplicate_observation_contract.Observation(
-                    record.record_id, index, record.source_system_kind, record.origin, instant, bpm))
+                observations.append(
+                    duplicate_observation_contract.Observation(
+                        record.record_id,
+                        index,
+                        record.source_system_kind,
+                        record.origin,
+                        instant,
+                        bpm,
+                    )
+                )
         sample_dates[record.record_id] = dates
 
     try:
         resolution = duplicate_observation_contract.resolve(observations)
     except duplicate_observation_contract.DuplicateObservationFailure:
-        raise _Refusal(FAILURES[3])
+        raise _Refusal(FAILURES[3])  # noqa: B904 - Internal context is discarded by the public failure boundary.
 
     reasons: dict[int, set[str]] = {}
     placed_contributions = []
     # Consume the published resolution; never regroup observations here.
     for is_tie, resolutions in ((False, resolution.contributions), (True, resolution.ties)):
         for item in resolutions:
-            members = (tuple(member for value_class in item.classes for member in value_class.members)
-                       if is_tie else item.members)
+            members = (
+                tuple(
+                    member
+                    for value_class in cast(
+                        duplicate_observation_contract.UnresolvedTie, item
+                    ).classes
+                    for member in value_class.members
+                )
+                if is_tie
+                else cast(duplicate_observation_contract.Contribution, item).members
+            )
             dated = set()
             has_undated = False
             candidate = False
@@ -420,8 +540,10 @@ def _derive(local_date: date, processor_version: str, evidence: Iterable[RecordE
                 day = sample_dates[member.record_id][member.index]
                 if day is None:
                     has_undated = True
-                    span = by_id[member.record_id].outcome
-                    candidate |= span.first_date <= local_date <= span.last_date
+                    span = cast(Outcome, by_id[member.record_id].outcome)
+                    candidate |= (
+                        cast(date, span.first_date) <= local_date <= cast(date, span.last_date)
+                    )
                 else:
                     dated.add(day)
                     candidate |= day == local_date
@@ -430,7 +552,9 @@ def _derive(local_date: date, processor_version: str, evidence: Iterable[RecordE
                 if local_date not in dated:
                     continue
                 if not is_tie:
-                    placed_contributions.append(item)
+                    placed_contributions.append(
+                        cast(duplicate_observation_contract.Contribution, item)
+                    )
                     continue
                 conditions = {"equal-time-conflict"}
             elif candidate:
@@ -451,11 +575,14 @@ def _derive(local_date: date, processor_version: str, evidence: Iterable[RecordE
     selected_origins = set(policy.origins) if policy else None
     for record in records:
         span = _span(record)
-        if not span.first_date <= local_date <= span.last_date:
+        if not cast(date, span.first_date) <= local_date <= cast(date, span.last_date):
             continue
-        if selected_origins is not None and (record.source_system_kind, record.origin) not in selected_origins:
+        if (
+            selected_origins is not None
+            and (record.source_system_kind, record.origin) not in selected_origins
+        ):
             continue
-        outcome = record.outcome
+        outcome = cast(Outcome, record.outcome)
         outcome_id, version, identity = None, processor_version, None
         if record.selection_kind == "conflict":
             standing, version = "in-conflict", None
@@ -464,8 +591,11 @@ def _derive(local_date: date, processor_version: str, evidence: Iterable[RecordE
         else:
             outcome_id, identity = outcome.outcome_id, outcome.policy_identity
             if outcome.kind != "revision":
-                standing = {"quarantine": "quarantined", "policy-pending": "policy-pending",
-                            "unmodeled": "unresolved"}[outcome.kind]
+                standing = {
+                    "quarantine": "quarantined",
+                    "policy-pending": "policy-pending",
+                    "unmodeled": "unresolved",
+                }[outcome.kind]
             elif unresolved[local_date]:
                 standing = "unresolved"
                 conditions.add("selection-unresolved")
@@ -477,13 +607,18 @@ def _derive(local_date: date, processor_version: str, evidence: Iterable[RecordE
             else:
                 standing = "contributing"
                 contributing.add(record.record_id)
-        entries.append(summary_contract.EvidenceEntry(
-            record.record_id, record.selection_id, outcome_id, standing, version, identity))
+        entries.append(
+            summary_contract.EvidenceEntry(
+                record.record_id, record.selection_id, outcome_id, standing, version, identity
+            )
+        )
 
     count = total = groups = group_members = 0
     minimum, maximum = BPM_MAX, BPM_MIN
     for item in placed_contributions:
-        contributors = {member.record_id for member in item.members if member.record_id in contributing}
+        contributors = {
+            member.record_id for member in item.members if member.record_id in contributing
+        }
         if not contributors:
             continue
         count += 1
@@ -496,16 +631,28 @@ def _derive(local_date: date, processor_version: str, evidence: Iterable[RecordE
                 conditions.add("duplicate-grouped")
     body = None
     if count:
-        values = {"duplicate_group_members": group_members, "duplicate_groups": groups,
-                  "maximum_beats_per_minute": maximum, "minimum_beats_per_minute": minimum,
-                  "sample_count": count, "sum_beats_per_minute": total}
+        values = {
+            "duplicate_group_members": group_members,
+            "duplicate_groups": groups,
+            "maximum_beats_per_minute": maximum,
+            "minimum_beats_per_minute": minimum,
+            "sample_count": count,
+            "sum_beats_per_minute": total,
+        }
         _require(all(0 <= value < 2**53 for value in values.values()), FAILURES[3])
         body = summary_contract._encode(values)
     try:
-        return _build(local_date, processor_version, policy.policy_id if policy else None,
-                      entries, conditions, positions, body)
+        return _build(
+            local_date,
+            processor_version,
+            policy.policy_id if policy else None,
+            entries,
+            conditions,
+            positions,
+            body,
+        )
     except summary_contract.SummaryContractFailure:
-        raise _Refusal(FAILURES[3])
+        raise _Refusal(FAILURES[3])  # noqa: B904 - Internal context is discarded by the public failure boundary.
 
 
 @_failure_boundary

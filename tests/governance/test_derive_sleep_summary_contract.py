@@ -4,7 +4,7 @@ import json
 import re
 import unittest
 from pathlib import Path
-
+from typing import cast
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REQUIRED_KEYS = {
@@ -38,7 +38,13 @@ DEPENDENCIES = [
     {"scope": "summary-contract", "version": "1"},
     {"scope": "interpret-sleep-session", "version": "1"},
 ]
-INPUTS = ["local_date", "processor_version", "sleep_evidence", "source_selection_policies", "watermark_positions"]
+INPUTS = [
+    "local_date",
+    "processor_version",
+    "sleep_evidence",
+    "source_selection_policies",
+    "watermark_positions",
+]
 OUTPUTS = ["sleep_health_summary", "evidence_window", "sleep_summary_failure"]
 CALL_SHAPE = "derive_sleep_summary(*, local_date, processor_version, evidence, policies, positions)"
 WINDOW_HELPER = "`evidence_window(*, local_date, evidence) -> tuple[date, date]`"
@@ -67,7 +73,9 @@ class DeriveSleepSummaryContractTest(unittest.TestCase):
         self.assertEqual([item["name"] for item in contract["outputs"]], OUTPUTS)
         for failure in contract["named_failures"]:
             self.assertEqual(set(failure), {"name", "outcome"})
-        self.assertEqual([(item["name"], item["outcome"]) for item in contract["named_failures"]], NAMED_FAILURES)
+        self.assertEqual(
+            [(item["name"], item["outcome"]) for item in contract["named_failures"]], NAMED_FAILURES
+        )
         self.assertEqual(contract["observable_effects"], [])
         self.assertEqual(contract["dependencies"], DEPENDENCIES)
         self.assertEqual(set(contract["authority"]), {"owns", "does_not_own"})
@@ -76,7 +84,10 @@ class DeriveSleepSummaryContractTest(unittest.TestCase):
         oracle = contract["acceptance_oracle"]
         self.assertNotIn("freeze_state", oracle)
         self.assertEqual(oracle["specification"], SPEC_PATH)
-        self.assertEqual(oracle["executable_tests"], {"python": "tests/acceptance/test_derive_sleep_summary_1.py"})
+        self.assertEqual(
+            oracle["executable_tests"],
+            {"python": "tests/acceptance/test_derive_sleep_summary_1.py"},
+        )
         self.assertEqual(oracle["runner"], "tests/acceptance/run_derive_sleep_summary_1.sh")
         self.assertEqual(oracle["languages"], ["python"])
         self.assertTrue((PROJECT_ROOT / oracle["specification"]).is_file(), oracle["specification"])
@@ -105,9 +116,11 @@ class DeriveSleepSummaryContractTest(unittest.TestCase):
         names: list[str] = []
         for section in sections:
             section = section.split("\n## ", 1)[0]
-            line = next((ln for ln in section.splitlines() if ln.startswith("Proposed tests: ")), None)
+            line = next(
+                (ln for ln in section.splitlines() if ln.startswith("Proposed tests: ")), None
+            )
             self.assertIsNotNone(line, section.splitlines()[0])
-            names.extend(re.findall(r"`(test_[a-z0-9_]+)`", line))
+            names.extend(re.findall(r"`(test_[a-z0-9_]+)`", cast(str, line)))
         self.assertEqual(len(names), len(set(names)))
         self.assertIn(f"{len(names)} tests, one per proposed name", spec)
 
@@ -119,7 +132,9 @@ class DeriveSleepSummaryContractTest(unittest.TestCase):
         self.assertEqual(numbers, list(range(1, len(numbers) + 1)))
         items = re.split(r"^\d+\. \*\*", section, flags=re.MULTILINE)[1:]
         for item in items:
-            self.assertTrue("**Recommended:**" in item or "**Settled (" in item, item.splitlines()[0])
+            self.assertTrue(
+                "**Recommended:**" in item or "**Settled (" in item, item.splitlines()[0]
+            )
             self.assertIn("Alternative", item, item.splitlines()[0])
         for marker in re.findall(r"\*\*Settled \(([^)]*)\):\*\*", section):
             self.assertIn(marker, SETTLED_MARKERS)
@@ -133,9 +148,13 @@ class DeriveSleepSummaryContractTest(unittest.TestCase):
         self.assertIn(CALL_SHAPE, spec)
         self.assertIn(WINDOW_HELPER, spec)
         self.assertRegex(spec, r"`WINDOW_DAYS = \d+`")
-        for name in ("test_unsettled_record_is_evidence_pending", "test_unmodeled_outcome_is_unresolved",
-                     "test_refused_positions_are_input_invalid", "test_upstream_defect_is_invariant_violated",
-                     "test_origin_count_ignores_records_without_a_usable_revision"):
+        for name in (
+            "test_unsettled_record_is_evidence_pending",
+            "test_unmodeled_outcome_is_unresolved",
+            "test_refused_positions_are_input_invalid",
+            "test_upstream_defect_is_invariant_violated",
+            "test_origin_count_ignores_records_without_a_usable_revision",
+        ):
             self.assertIn(f"`{name}`", spec)
 
     def test_vocabulary_is_summary_contracts(self) -> None:
@@ -156,7 +175,9 @@ class DeriveSleepSummaryContractTest(unittest.TestCase):
         from activity_tracker_portal import interpret_sleep_session
 
         spec = (PROJECT_ROOT / SPEC_PATH).read_text(encoding="utf-8")
-        self.assertEqual(interpret_sleep_session.PROCESSOR.processor_version, "interpret-sleep-session@1")
+        self.assertEqual(
+            interpret_sleep_session.PROCESSOR.processor_version, "interpret-sleep-session@1"
+        )
         self.assertIn("`ASLEEP_CODES = (2, 4, 5, 6)`", spec)
         self.assertIn("`AWAKE_CODES = (1, 3, 7)`", spec)
         self.assertIn("`UNCLASSIFIED_CODES = (0,)`", spec)

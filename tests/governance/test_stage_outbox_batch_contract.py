@@ -4,7 +4,6 @@ import json
 import unittest
 from pathlib import Path
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REQUIRED_KEYS = {
     "contract_schema",
@@ -34,7 +33,9 @@ class StageOutboxBatchContractTest(unittest.TestCase):
         self.assertEqual(contract["version"], "1")
         self.assertEqual(contract["kind"], "leaf")
         self.assertTrue(contract["purpose"])
-        self.assertLessEqual({item["mode"] for item in contract["inputs"]}, {"pure", "effectful", "volatile"})
+        self.assertLessEqual(
+            {item["mode"] for item in contract["inputs"]}, {"pure", "effectful", "volatile"}
+        )
         self.assertTrue(contract["outputs"])
         names = [failure["name"] for failure in contract["named_failures"]]
         self.assertTrue(names)
@@ -46,12 +47,15 @@ class StageOutboxBatchContractTest(unittest.TestCase):
         self.assertTrue(contract["observable_effects"])
         for effect in contract["observable_effects"]:
             self.assertEqual(set(effect), {"name", "description"})
-        self.assertEqual(contract["dependencies"], [
-            {"scope": "begin-initial-snapshot", "version": "1"},
-            {"scope": "ingest-protocol", "version": "1"},
-            {"scope": "read-change-page", "version": "1"},
-            {"scope": "read-snapshot-page", "version": "1"},
-        ])
+        self.assertEqual(
+            contract["dependencies"],
+            [
+                {"scope": "begin-initial-snapshot", "version": "1"},
+                {"scope": "ingest-protocol", "version": "1"},
+                {"scope": "read-change-page", "version": "1"},
+                {"scope": "read-snapshot-page", "version": "1"},
+            ],
+        )
         self.assertEqual(set(contract["authority"]), {"owns", "does_not_own"})
         self.assertTrue(contract["authority"]["owns"])
         self.assertTrue(contract["authority"]["does_not_own"])

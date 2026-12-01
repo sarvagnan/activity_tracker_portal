@@ -31,3 +31,7 @@ sender/app/android/
 
 # macOS Finder metadata
 .DS_Store
+
+# Local and CI codecheck evidence
+.codecheck-results/
+.ruff_cache/

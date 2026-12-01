@@ -1,10 +1,12 @@
 """Unbound R14 regressions for failure contexts and implementation frame locals."""
 
-from dataclasses import fields, is_dataclass
-from datetime import date
 import json
 import traceback
 import unittest
+from dataclasses import fields, is_dataclass
+from datetime import date
+from types import TracebackType
+from typing import Any, cast
 
 from activity_tracker_portal import summary_contract
 from activity_tracker_portal.summary_contract import (
@@ -24,11 +26,16 @@ INVALID_BODY = b'{"health":"' + MARKER.encode() + b'",}'
 
 def invalid_build():
     return build_summary(
-        measure="daily-steps", record_type="steps", local_date=date(2026, 1, 15),
-        derivation_version="derive-daily-steps@1", processor_version="interpret-steps@1",
+        measure="daily-steps",
+        record_type="steps",
+        local_date=date(2026, 1, 15),
+        derivation_version="derive-daily-steps@1",
+        processor_version="interpret-steps@1",
         source_selection_policy=None,
         evidence=(EvidenceEntry(1, 1, 1, "contributing", "interpret-steps@1", "none"),),
-        reported_conditions=(), positions=(), body=INVALID_BODY,
+        reported_conditions=(),
+        positions=(),
+        body=INVALID_BODY,
     )
 
 
@@ -36,27 +43,51 @@ def failure_cases():
     return (
         ("build_summary", invalid_build, "summary-input-invalid"),
         ("coverage_of", lambda: coverage_of([MARKER]), "summary-input-invalid"),
-        ("primary_state", lambda: primary_state(Coverage(MARKER, 0, 0, 0, 0, 0), True),
-         "summary-input-invalid"),
-        ("primary_state inconsistent", lambda: primary_state(Coverage(0, 0, 0, 0, 0, 0), True),
-         "summary-state-inconsistent"),
-        ("check_publication_conditions", lambda: check_publication_conditions([MARKER]),
-         "summary-input-invalid"),
-        ("decode_summary", lambda: decode_summary(INVALID_BODY, b"{}", None),
-         "summary-bytes-invalid"),
-        ("coverage_of keyword", lambda: coverage_of(evidence=[MARKER]),
-         "summary-input-invalid"),
-        ("primary_state keyword", lambda: primary_state(
-            coverage=Coverage(MARKER, 0, 0, 0, 0, 0), has_value=True),
-         "summary-input-invalid"),
-        ("check_publication_conditions keyword",
-         lambda: check_publication_conditions(names=[MARKER]), "summary-input-invalid"),
-        ("decode_summary keyword", lambda: decode_summary(
-            header_bytes=INVALID_BODY, evidence_bytes=b"{}", body_bytes=None),
-         "summary-bytes-invalid"),
-        ("decode_summary unsupported", lambda: decode_summary(
-            b'{"contract_version":"summary-contract@2"}', b"{}", None),
-         "summary-version-unsupported"),
+        (
+            "primary_state",
+            lambda: primary_state(Coverage(cast(Any, MARKER), 0, 0, 0, 0, 0), True),
+            "summary-input-invalid",
+        ),
+        (
+            "primary_state inconsistent",
+            lambda: primary_state(Coverage(0, 0, 0, 0, 0, 0), True),
+            "summary-state-inconsistent",
+        ),
+        (
+            "check_publication_conditions",
+            lambda: check_publication_conditions([MARKER]),
+            "summary-input-invalid",
+        ),
+        (
+            "decode_summary",
+            lambda: decode_summary(INVALID_BODY, b"{}", None),
+            "summary-bytes-invalid",
+        ),
+        ("coverage_of keyword", lambda: coverage_of(evidence=[MARKER]), "summary-input-invalid"),
+        (
+            "primary_state keyword",
+            lambda: primary_state(
+                coverage=Coverage(cast(Any, MARKER), 0, 0, 0, 0, 0), has_value=True
+            ),
+            "summary-input-invalid",
+        ),
+        (
+            "check_publication_conditions keyword",
+            lambda: check_publication_conditions(names=[MARKER]),
+            "summary-input-invalid",
+        ),
+        (
+            "decode_summary keyword",
+            lambda: decode_summary(
+                header_bytes=INVALID_BODY, evidence_bytes=b"{}", body_bytes=None
+            ),
+            "summary-bytes-invalid",
+        ),
+        (
+            "decode_summary unsupported",
+            lambda: decode_summary(b'{"contract_version":"summary-contract@2"}', b"{}", None),
+            "summary-version-unsupported",
+        ),
     )
 
 
@@ -102,12 +133,17 @@ class SummaryContractFailureContextTests(unittest.TestCase):
             # Validation, parser, and nested public-operation frames must all be
             # discarded; only the sanitized outer boundary may remain.
             self.assertEqual(implementation_frames, ["checked"])
-            self.assertIsNone(implementation_tb.tb_next)
+            self.assertIsNone(cast(TracebackType, implementation_tb).tb_next)
             # Caller frames own their inputs. Format the implementation suffix
             # with locals while the failure still has its original traceback.
-            rendered = "".join(traceback.TracebackException(
-                type(failure), failure, implementation_tb, capture_locals=True,
-            ).format())
+            rendered = "".join(
+                traceback.TracebackException(
+                    type(failure),
+                    failure,
+                    implementation_tb,
+                    capture_locals=True,
+                ).format()
+            )
             self.assertNotIn(MARKER, rendered)
         else:
             self.fail("operation did not raise SummaryContractFailure")
@@ -135,8 +171,13 @@ class SummaryContractFailureContextTests(unittest.TestCase):
                     self.assert_safe_failure(operation, expected)
 
     def test_argument_binding_errors_stay_native(self):
-        for operation in (build_summary, coverage_of, primary_state,
-                          check_publication_conditions, decode_summary):
+        for operation in (
+            build_summary,
+            coverage_of,
+            primary_state,
+            check_publication_conditions,
+            decode_summary,
+        ):
             with self.subTest(operation=operation.__name__):
                 with self.assertRaises(TypeError):
                     operation()

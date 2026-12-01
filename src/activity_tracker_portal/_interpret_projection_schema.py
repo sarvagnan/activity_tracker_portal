@@ -6,11 +6,11 @@ intentionally limited to the keywords in that frozen schema family; it is not a
 general JSON Schema implementation and never resolves remote references.
 """
 
-from functools import lru_cache
 import json
 import math
-from pathlib import Path
 import re
+from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 _SCHEMA_DIRECTORY = Path(__file__).resolve().parents[2] / "projection/v1/schemas"
@@ -65,8 +65,10 @@ def _issue(value: Any, schema: dict[str, Any], root: dict[str, Any], path: str) 
     kind = schema.get("type")
     if kind is not None:
         valid = {
-            "object": isinstance(value, dict), "array": isinstance(value, list),
-            "string": isinstance(value, str), "boolean": type(value) is bool,
+            "object": isinstance(value, dict),
+            "array": isinstance(value, list),
+            "string": isinstance(value, str),
+            "boolean": type(value) is bool,
             "integer": type(value) is int or type(value) is float and value.is_integer(),
             "number": type(value) in (int, float),
         }[kind]
@@ -81,9 +83,10 @@ def _issue(value: Any, schema: dict[str, Any], root: dict[str, Any], path: str) 
             return path
         if "pattern" in schema and _pattern(schema["pattern"]).search(value) is None:
             return path
-    if type(value) in (int, float):
-        if value < schema.get("minimum", -math.inf) or value > schema.get("maximum", math.inf):
-            return path
+    if (type(value) in (int, float)) and (
+        value < schema.get("minimum", -math.inf) or value > schema.get("maximum", math.inf)
+    ):
+        return path
     if isinstance(value, dict):
         properties = schema.get("properties", {})
         order = list(properties)

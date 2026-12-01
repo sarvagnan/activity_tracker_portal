@@ -12,7 +12,9 @@ from activity_tracker_portal.runtime import UnsupportedSQLiteVersion, require_su
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="portal", description="Activity Tracker Portal")
-    parser.add_argument("--version", action="version", version=f"%(prog)s {version('activity-tracker-portal')}")
+    parser.add_argument(
+        "--version", action="version", version=f"%(prog)s {version('activity-tracker-portal')}"
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("runtime", help="Report and check the Python and SQLite runtime")
     serve = commands.add_parser("serve", help="Run the single-process Portal ingress")

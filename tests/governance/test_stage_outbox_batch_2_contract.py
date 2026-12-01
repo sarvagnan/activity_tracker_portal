@@ -4,7 +4,6 @@ import json
 import unittest
 from pathlib import Path
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -35,23 +34,33 @@ class StageOutboxBatchTwoContractTest(unittest.TestCase):
         )
         self.assertEqual(
             [item["name"] for item in second["outputs"]],
-            [item["name"] for item in first["outputs"]] + ["change_origin_advanced", "outbox_backlog"],
+            [item["name"] for item in first["outputs"]]
+            + ["change_origin_advanced", "outbox_backlog"],
         )
         self.assertEqual(
             second["named_failures"],
-            first["named_failures"] + [
+            first["named_failures"]
+            + [
                 {"name": "change-page-not-quiet", "outcome": "refusal"},
                 {"name": "catch-up-unstaged", "outcome": "refusal"},
             ],
         )
-        self.assertEqual([item["name"] for item in second["observable_effects"]], [item["name"] for item in first["observable_effects"]])
-        self.assertEqual(second["authority"]["owns"][: len(first["authority"]["owns"])], first["authority"]["owns"])
         self.assertEqual(
-            second["authority"]["does_not_own"][: len(first["authority"]["does_not_own"])], first["authority"]["does_not_own"]
+            [item["name"] for item in second["observable_effects"]],
+            [item["name"] for item in first["observable_effects"]],
+        )
+        self.assertEqual(
+            second["authority"]["owns"][: len(first["authority"]["owns"])],
+            first["authority"]["owns"],
+        )
+        self.assertEqual(
+            second["authority"]["does_not_own"][: len(first["authority"]["does_not_own"])],
+            first["authority"]["does_not_own"],
         )
         self.assertEqual(
             {(item["scope"], item["version"]) for item in second["dependencies"]},
-            {(item["scope"], item["version"]) for item in first["dependencies"]} - {("begin-initial-snapshot", "1")}
+            {(item["scope"], item["version"]) for item in first["dependencies"]}
+            - {("begin-initial-snapshot", "1")}
             | {("begin-initial-snapshot", "2")},
         )
 
