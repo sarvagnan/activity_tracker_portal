@@ -121,6 +121,10 @@ def main(arguments: list[str] | None = None) -> int:
                 "--no-respect-gitignore",
             ]
         )
+        if arguments[0] == "check":
+            # Project `fix` or `fix-only` settings must not turn a read-only
+            # check into a rewrite, or let a fix run hide remaining violations.
+            arguments.extend(["--no-fix-only"] if mutating else ["--no-fix", "--no-fix-only"])
     elif tool == "ty":
         ty_config = config.get("ty", {})
         policies = [ty_config, *ty_config.get("overrides", [])]

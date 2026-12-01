@@ -91,6 +91,21 @@ class PythonCheckTest(unittest.TestCase):
                 finally:
                     local.unlink()
 
+    def test_project_fix_settings_cannot_rewrite_or_hide_in_checks(self) -> None:
+        source = "try:\n    pass\nexcept:\n    pass\nimport os\n"
+        for settings in ("[tool.ruff]\nfix = true\n", "[tool.ruff]\nfix-only = true\n"):
+            with self.subTest(settings=settings):
+                (self.root / "pyproject.toml").write_text(self.config + settings, encoding="utf-8")
+                path = self.root / "tools/bad.py"
+                path.write_text(source, encoding="utf-8")
+                result = self.run_checker("ruff", "check")
+                self.assertEqual(result.returncode, 1, result.stdout)
+                self.assertIn("E722", result.stdout)
+                self.assertEqual(path.read_text(encoding="utf-8"), source)
+                fixed = self.run_checker("ruff", "check", "--fix")
+                self.assertEqual(fixed.returncode, 1, fixed.stdout)
+                self.assertIn("E722", fixed.stdout)
+
     def test_narrowing_settings_cannot_hide_explicit_python_paths(self) -> None:
         for settings in (
             '[tool.ruff]\ninclude = ["*.pyi"]\n',
