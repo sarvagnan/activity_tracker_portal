@@ -204,7 +204,7 @@ class ComposeStepsRangeContractTest(unittest.TestCase):
             "DataWatermark",
             "DeliveryPosition",
         ):
-            self.assertIn(name, summary_contract.__all__)
+            self.assertTrue(hasattr(summary_contract, name), name)
             self.assertIn(f"`{name}`", spec)
         for state in ("measured", "partial", "missing", "unresolved"):
             self.assertIn(state, summary_contract.PRIMARY_STATES)

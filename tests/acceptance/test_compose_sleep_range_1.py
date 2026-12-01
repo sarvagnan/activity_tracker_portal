@@ -839,11 +839,14 @@ def recording_value(calls: list):
 
 PACKAGE = "activity_tracker_portal"
 OWN_MODULE = "compose_sleep_range"
+# The Interface's declared dependencies: the only project modules this unit may import, besides itself.
+DEPENDENCIES = ("range_summary_contract", "derive_sleep_summary", "summary_contract")
+BUILTIN_NAMES = ("__import__", "getattr", "hasattr", "setattr", "delattr", "vars")
 PACKAGE_ROOT = ("package",)
 IMPORTLIB = ("importlib",)
 IMPORT_MODULE = ("import_module",)
 BUILTINS = ("builtins",)
-BUILTIN_IMPORT = ("__import__",)
+BUILTIN_IMPORT = ("builtin", "__import__")
 OWN = ("own",)
 UNCERTAIN = ("uncertain",)
 UNBOUND = ("unbound",)
@@ -859,7 +862,7 @@ def private_path(path: str) -> bool:
 
 
 def module_value(full: str):
-    """The value of a project module path: the package itself, this unit's own module, or a dependency module."""
+    """The value of a project module path: the package itself, this unit's own module, or another module."""
     if full == PACKAGE:
         return PACKAGE_ROOT
     if full.startswith(PACKAGE + "."):
@@ -868,20 +871,25 @@ def module_value(full: str):
     return None
 
 
-def private_project_path(full: str) -> bool:
-    """Whether `full` names a private project module: a `_`-prefixed part after the package, not this unit."""
+def project_import_fault(full: str) -> str | None:
+    """Why importing project module `full` is refused, or None when it is the package, this unit, or a declared
+    dependency. Modules outside the package are not judged."""
     if not full.startswith(PACKAGE + "."):
-        return False
+        return None
     rest = full[len(PACKAGE) + 1 :]
-    return rest != OWN_MODULE and private_path(rest)
+    if rest == OWN_MODULE or rest in DEPENDENCIES:
+        return None
+    if private_path(rest):
+        return "a private project module"
+    return "an undeclared project module"
 
 
 class _PrivateAccess:
     """A certainty-only reading of one module's source.
 
-    A name is a certain alias of a project module only if every binding of it, anywhere in the file and in any
-    scope, binds that same module. Then no scope or execution order can make it mean anything else. Any other
-    binding of the name makes it uncertain, and nothing is said about it."""
+    A name is a certain alias of a project module, or a certain builtin, only if every binding of it, anywhere in the
+    file and in any scope, binds that same thing. Then no scope or execution order can make it mean anything else.
+    Any other binding of the name makes it uncertain, and nothing is said about it."""
 
     def __init__(self, source: str):
         self.tree = ast.parse(source)
@@ -890,7 +898,7 @@ class _PrivateAccess:
         self.bindings: dict[str, list] = collections.defaultdict(list)
         self.collect()
 
-    # -- Every binding of every name in the file --
+    # -- Every binding of every name in the file, as Python binds them --
 
     def collect(self):
         simple: set[int] = set()
@@ -914,7 +922,18 @@ class _PrivateAccess:
                         continue
                     bound, value = self.import_value(node, alias)
                     self.bindings[bound].append(("value", value))
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            elif isinstance(
+                node,
+                (
+                    ast.FunctionDef,
+                    ast.AsyncFunctionDef,
+                    ast.ClassDef,
+                    ast.TypeVar,
+                    ast.ParamSpec,
+                    ast.TypeVarTuple,
+                ),
+            ):
+                # A def, async def, or class name, or a PEP 695 type parameter.
                 self.bindings[node.name].append(("value", UNCERTAIN))
             elif isinstance(node, ast.arg):
                 self.bindings[node.arg].append(("value", UNCERTAIN))
@@ -931,6 +950,9 @@ class _PrivateAccess:
                 and node.func.id in ("exec", "eval")
             ):
                 self.deferred.append(f"line {node.lineno}: {node.func.id}")
+        # Every other Name in a store or delete position: targets reached through Tuple, List, and Starred, loop,
+        # with, walrus, and comprehension targets, `del`, and `type` aliases. Attribute and subscript targets bind
+        # no name, and the names inside them are loads.
         for node in ast.walk(self.tree):
             if (
                 isinstance(node, ast.Name)
@@ -944,8 +966,9 @@ class _PrivateAccess:
         if isinstance(node, ast.Import):
             name = alias.name
             if name == PACKAGE or name.startswith(PACKAGE + "."):
-                if private_project_path(name):
-                    self.found.append(f"line {node.lineno}: import of a private module")
+                fault = project_import_fault(name)
+                if fault:
+                    self.found.append(f"line {node.lineno}: import of {fault}")
                 if alias.asname is None:
                     return name.split(".")[0], PACKAGE_ROOT
                 return alias.asname, module_value(name)
@@ -959,20 +982,22 @@ class _PrivateAccess:
         if node.level > 0 or module == PACKAGE or module.startswith(PACKAGE + "."):
             # Relative imports in this unit always resolve against the package activity_tracker_portal.
             full = (f"{PACKAGE}.{module}" if module else PACKAGE) if node.level > 0 else module
-            if private_project_path(full):
-                self.found.append(f"line {node.lineno}: import from a private module")
+            fault = project_import_fault(full)
+            if fault:
+                self.found.append(f"line {node.lineno}: import from {fault}")
             if full == PACKAGE:
                 target = f"{PACKAGE}.{alias.name}"
-                if private_project_path(target):
-                    self.found.append(f"line {node.lineno}: import of a private module")
+                fault = project_import_fault(target)
+                if fault:
+                    self.found.append(f"line {node.lineno}: import of {fault}")
                 return bound, module_value(target)
             if module_value(full) != OWN and private_name(alias.name):
                 self.found.append(f"line {node.lineno}: import of a private name")
             return bound, UNCERTAIN
         if module == "importlib" and alias.name == "import_module":
             return bound, IMPORT_MODULE
-        if module == "builtins" and alias.name == "__import__":
-            return bound, BUILTIN_IMPORT
+        if module == "builtins" and alias.name in BUILTIN_NAMES:
+            return bound, ("builtin", alias.name)
         return bound, UNCERTAIN
 
     # -- What a name or expression certainly is --
@@ -982,7 +1007,7 @@ class _PrivateAccess:
             return UNCERTAIN
         bindings = self.bindings.get(name)
         if not bindings:
-            return BUILTIN_IMPORT if name == "__import__" else UNBOUND
+            return ("builtin", name) if name in BUILTIN_NAMES else UNBOUND
         values = set()
         for kind, item in bindings:
             value = self.resolve(item, seen | {name}) if kind == "expression" else item
@@ -998,14 +1023,19 @@ class _PrivateAccess:
                 return module_value(f"{PACKAGE}.{expression.attr}")
             if base == IMPORTLIB and expression.attr == "import_module":
                 return IMPORT_MODULE
-            if base == BUILTINS and expression.attr == "__import__":
-                return BUILTIN_IMPORT
+            if base == BUILTINS and expression.attr in BUILTIN_NAMES:
+                return ("builtin", expression.attr)
             return None
         if isinstance(expression, ast.Call):
             imported = self.dynamic_import(expression, seen)
             if imported is not None and imported is not DEFERRED:
                 return imported[1]
         return None
+
+    def builtin(self, expression, *names) -> bool:
+        """Whether `expression` is certainly one of the named builtins."""
+        value = self.resolve(expression)
+        return value is not None and value[0:1] == ("builtin",) and value[1] in names
 
     def sometimes_module(self, expression) -> bool:
         """Whether some binding of an uncertain name binds a project module."""
@@ -1021,7 +1051,7 @@ class _PrivateAccess:
         value = self.resolve(expression)
         return value is not None and value[0:1] == ("module",)
 
-    # -- Dynamic imports, read only when every argument that matters is a literal --
+    # -- Dynamic imports, read only when every argument that matters is a fully literal shape --
 
     @staticmethod
     def argument(call, index, keyword):
@@ -1038,12 +1068,40 @@ class _PrivateAccess:
 
     @staticmethod
     def text(expression):
-        """A literal string, None when absent, or DEFERRED when not a literal."""
+        """A literal string, None when absent, or DEFERRED when not a literal string."""
         if expression is None:
             return None
         if isinstance(expression, ast.Constant) and isinstance(expression.value, str):
             return expression.value
         return DEFERRED
+
+    @staticmethod
+    def literal_names(expression):
+        """A literal fromlist: a tuple, list, or set display of strings, None, or absent; else DEFERRED."""
+        if expression is None or (
+            isinstance(expression, ast.Constant) and expression.value is None
+        ):
+            return ()
+        if isinstance(expression, (ast.Tuple, ast.List, ast.Set)) and all(
+            isinstance(item, ast.Constant) and isinstance(item.value, str)
+            for item in expression.elts
+        ):
+            return tuple(item.value for item in expression.elts)
+        return DEFERRED
+
+    @staticmethod
+    def literal_package(expression):
+        """The `__package__` of a globals argument that is a dict display of literal keys and values, with no
+        unpacking; else DEFERRED."""
+        if not isinstance(expression, ast.Dict):
+            return DEFERRED
+        package = DEFERRED
+        for key, value in zip(expression.keys, expression.values, strict=False):
+            if not isinstance(key, ast.Constant) or not isinstance(value, ast.Constant):
+                return DEFERRED
+            if key.value == "__package__":
+                package = value.value if isinstance(value.value, str) else DEFERRED
+        return package
 
     @staticmethod
     def anchored(name, package, level):
@@ -1055,8 +1113,8 @@ class _PrivateAccess:
         return ".".join(base + ([name] if name else []))
 
     def dynamic_import(self, call, seen=frozenset()):
-        """For a call of import_module or __import__: DEFERRED when an argument that matters is not a literal, else
-        (imported module path, returned value, fromlist entries). None when the call is neither."""
+        """For a call of import_module or __import__: DEFERRED when an argument that matters is not a fully literal
+        shape, else (imported module path, returned value, fromlist entries). None when the call is neither."""
         function = self.resolve(call.func, seen)
         if function == IMPORT_MODULE:
             name = self.text(self.argument(call, 0, "name"))
@@ -1076,39 +1134,22 @@ class _PrivateAccess:
         if function == BUILTIN_IMPORT:
             name = self.text(self.argument(call, 0, "name"))
             level_node = self.argument(call, 4, "level")
-            fromlist_node = self.argument(call, 3, "fromlist")
-            if (
-                name is DEFERRED
-                or name is None
-                or level_node is DEFERRED
-                or fromlist_node is DEFERRED
-            ):
+            fromlist = self.literal_names(self.argument(call, 3, "fromlist"))
+            if name is DEFERRED or name is None or level_node is DEFERRED or fromlist is DEFERRED:
                 return DEFERRED
             if level_node is None:
                 level = 0
-            elif isinstance(level_node, ast.Constant) and type(level_node.value) is int:
+            elif (
+                isinstance(level_node, ast.Constant)
+                and type(level_node.value) is int
+                and level_node.value >= 0
+            ):
                 level = level_node.value
             else:
                 return DEFERRED
-            if fromlist_node is None:
-                fromlist = ()
-            elif isinstance(fromlist_node, (ast.List, ast.Tuple)) and all(
-                isinstance(item, ast.Constant) and isinstance(item.value, str)
-                for item in fromlist_node.elts
-            ):
-                fromlist = tuple(item.value for item in fromlist_node.elts)
-            elif isinstance(fromlist_node, ast.Constant) and fromlist_node.value is None:
-                fromlist = ()
-            else:
-                return DEFERRED
             if level:
-                context = self.argument(call, 1, "globals")
-                package = None
-                if isinstance(context, ast.Dict):
-                    for key, value in zip(context.keys, context.values, strict=False):
-                        if isinstance(key, ast.Constant) and key.value == "__package__":
-                            package = self.text(value)
-                if package is None or package is DEFERRED:
+                package = self.literal_package(self.argument(call, 1, "globals"))
+                if package is DEFERRED:
                     return DEFERRED
                 full = self.anchored(name, package, level)
                 if full is None:
@@ -1132,14 +1173,12 @@ class _PrivateAccess:
         )
 
     def namespace_of_dependency(self, expression) -> bool:
-        """`vars(N)` or `N.__dict__` for a certain dependency module N."""
+        """`vars(N)` or `N.__dict__` for a certain dependency module N, with `vars` a certain builtin."""
         if isinstance(expression, ast.Attribute) and expression.attr == "__dict__":
             return self.is_dependency(expression.value)
         if (
             isinstance(expression, ast.Call)
-            and isinstance(expression.func, ast.Name)
-            and expression.func.id == "vars"
-            and self.certain("vars") == UNBOUND
+            and self.builtin(expression.func, "vars")
             and len(expression.args) == 1
         ):
             return self.is_dependency(expression.args[0])
@@ -1151,7 +1190,7 @@ class _PrivateAccess:
                 base = self.resolve(node.value)
                 if base is not None and base[0:1] == ("module",) and private_name(node.attr):
                     self.found.append(f"line {node.lineno}: private attribute of a package module")
-                elif base == PACKAGE_ROOT and private_project_path(f"{PACKAGE}.{node.attr}"):
+                elif base == PACKAGE_ROOT and private_name(node.attr) and node.attr != OWN_MODULE:
                     self.found.append(f"line {node.lineno}: private module of the package")
                 elif (
                     base == UNCERTAIN
@@ -1181,52 +1220,59 @@ class _PrivateAccess:
         ):
             self.found.append(f"line {node.lineno}: private key of a package module's namespace")
             return
-        if isinstance(function, ast.Name) and function.id in (
-            "getattr",
-            "hasattr",
-            "setattr",
-            "delattr",
-        ):
+        if self.builtin(function, "getattr", "hasattr", "setattr", "delattr"):
             if (
-                self.certain(function.id) == UNBOUND
-                and len(node.args) >= 2
+                len(node.args) >= 2
                 and self.is_dependency(node.args[0])
                 and self.private_key(node.args[1])
             ):
                 self.found.append(
-                    f"line {node.lineno}: {function.id} of a private name of a package module"
+                    f"line {node.lineno}: attribute builtin with a private name of a package module"
                 )
             return
+        if (
+            isinstance(function, ast.Name)
+            and function.id in BUILTIN_NAMES
+            and self.resolve(function) == UNCERTAIN
+            and len(node.args) >= 2
+            and self.private_key(node.args[1])
+        ):
+            self.deferred.append(f"line {node.lineno}: {function.id} is not certainly the builtin")
         imported = self.dynamic_import(node)
         if imported is DEFERRED:
             self.deferred.append(f"line {node.lineno}: dynamic import with a non-literal argument")
         elif imported is not None:
             full, _, fromlist = imported
-            if private_project_path(full):
-                self.found.append(f"line {node.lineno}: dynamic import of a private module")
-            elif (
-                module_value(full) is not None
-                and module_value(full) != OWN
-                and any(private_name(entry) for entry in fromlist)
+            fault = project_import_fault(full)
+            if fault:
+                self.found.append(f"line {node.lineno}: dynamic import of {fault}")
+            elif full == PACKAGE:
+                # Each entry of a literal fromlist on the package is an import of that submodule.
+                for entry in fromlist:
+                    fault = project_import_fault(f"{PACKAGE}.{entry}")
+                    if fault:
+                        self.found.append(f"line {node.lineno}: fromlist import of {fault}")
+            elif module_value(full) not in (None, OWN) and any(
+                private_name(entry) for entry in fromlist
             ):
-                self.found.append(f"line {node.lineno}: dynamic import of a private name or module")
+                self.found.append(f"line {node.lineno}: dynamic import of a private name")
 
 
 def private_access(source: str) -> list[str]:
-    """Each place where `source` certainly reaches a private name of another project module.
+    """Each place where `source` certainly reaches a private name of another project module, or imports a project
+    module the Interface does not declare.
 
-    A name is a certain alias of a project module only if every binding of it in the file, in any scope, binds that
-    module: by an import, by a simple assignment of a certain alias, of the fully qualified
-    `activity_tracker_portal.<module>`, or of a literal `import_module` or `__import__` call. Any other binding (a
-    parameter, another assignment, an augmented assignment, a loop, `with`, `except`, or walrus target, a `def` or
-    `class`, a comprehension variable, a `match` capture, `del`, a `global` or `nonlocal` declaration, or an import of
-    anything else) makes it uncertain, and nothing is said about it. Refused: `N._x` for a certain N and the fully
-    qualified form; `getattr`, `hasattr`, `setattr`, or `delattr` of a certain N with a literal private name;
-    `vars(N)[...]`, `vars(N).get(...)`, and `N.__dict__` with a literal private key; static imports of private names
-    or private project modules, absolute or relative; and `import_module` or `__import__` of a private project module,
-    or with a literal fromlist naming a private submodule or private name, when every argument that matters is a
-    literal. Imports from this unit's own module are permitted. Uncertain names, non-literal arguments, star
-    imports, and `exec` or `eval` are left to implementation review."""
+    A name is certain only if every binding of it in the file, in any scope, binds the same module or builtin: an
+    import, a simple assignment of a certain alias, of the fully qualified `activity_tracker_portal.<module>`, of a
+    literal `import_module` or `__import__` call, or of a certain builtin. `__import__`, `getattr`, `hasattr`,
+    `setattr`, `delattr`, and `vars` are certain builtins when the file never binds them, or binds them only through
+    `builtins` or simple assignments of certain builtins. Any other binding makes the name uncertain, and nothing is
+    said about it. Refused: `N._x` for a certain module N and the fully qualified form; the attribute builtins of N
+    with a literal private name; `vars(N)` or `N.__dict__` with a literal private key; imports of private names, and
+    imports, static or literal dynamic (including each `fromlist` entry naming a package submodule), of any project
+    module other than this unit and its declared dependencies. Dynamic imports are read only when every argument
+    that matters is a fully literal shape. Uncertain names, non-literal or unpacked arguments, star imports, and
+    `exec` or `eval` are left to implementation review."""
     return _PrivateAccess(source).check()
 
 
@@ -2861,9 +2907,9 @@ class R5SharedRangeResult(Checks):
 
         def refusal(args=None, failure=KEEP):
             """An exact refusal built only through its documented constructor with a documented name; its payload is
-            installed through BaseException's own args descriptor. Changing `failure` is optional: it is attempted
-            directly, and any exception from the attempt, or a deletion that leaves the attribute in place, returns
-            the reason instead of a refusal."""
+            installed through BaseException's own args descriptor. Changing `failure` is optional: the change and
+            every read that verifies it run inside one guard. Process control propagates; any other exception from
+            either, or a deletion that leaves the attribute in place, returns the reason instead of a refusal."""
             value = RangeSummaryFailure("range-input-invalid")
             if args is not None:
                 BASE_ARGS.__set__(value, args)
@@ -2872,6 +2918,8 @@ class R5SharedRangeResult(Checks):
             try:
                 if failure is DELETE:
                     delattr(value, "failure")
+                    if hasattr(value, "failure"):
+                        return "this RangeSummaryFailure keeps `failure` after deletion"
                 else:
                     # Any value, of any type, probes how the dependency stores the attribute.
                     setattr(value, "failure", failure)  # noqa: B010
@@ -2881,8 +2929,6 @@ class R5SharedRangeResult(Checks):
                 return (
                     f"this RangeSummaryFailure refuses changing `failure` ({type(error).__name__})"
                 )
-            if failure is DELETE and hasattr(value, "failure"):
-                return "this RangeSummaryFailure keeps `failure` after deletion"
             return value
 
         cases = {
@@ -3746,6 +3792,23 @@ class R7ReadingABody(Checks):
             "__dict__ get": "from . import summary_contract as sc\nsc.__dict__.get('_private_helper')",
             "fully qualified relative chain": "from . import summary_contract\nimport activity_tracker_portal\nactivity_tracker_portal.summary_contract._private_helper",
         }
+        prohibited.update(
+            {
+                "undeclared module imported": "from . import interpret_sleep_session",
+                "undeclared module imported absolutely": "import activity_tracker_portal.operational_store",
+                "name from an undeclared module": "from activity_tracker_portal.interpret_steps import PROCESSOR",
+                "undeclared module through import_module": "import importlib\nimportlib.import_module('activity_tracker_portal.interpret_steps')",
+                "undeclared module in a package fromlist": "__import__('activity_tracker_portal', fromlist=['interpret_steps'])",
+                "private module in a set fromlist": "__import__('activity_tracker_portal', fromlist={'_private_module'})",
+                "getattr through builtins import": "from builtins import getattr as attribute\nfrom . import summary_contract\nattribute(summary_contract, '_private_helper')",
+                "vars through builtins module": "import builtins\nfrom . import summary_contract\nbuiltins.vars(summary_contract)['_private_helper']",
+                "vars through assignment": "from . import summary_contract\nnamespace = vars\nnamespace(summary_contract).get('_private_helper')",
+                "__import__ through assignment": "load = __import__\nload('activity_tracker_portal._private_module')",
+                "subscript target binds nothing": "from . import summary_contract\ntable = {}\ntable[summary_contract.HealthSummary] = 1\nsummary_contract._private_helper",
+                "attribute target binds nothing": "from . import summary_contract\nsummary_contract.extra = 1\nsummary_contract._private_helper",
+                "deleted subscript binds nothing": "from . import summary_contract\ntable = {}\ndel table[summary_contract]\nsummary_contract._private_helper",
+            }
+        )
         permitted = {
             "future": "from __future__ import annotations",
             "public": "from . import summary_contract\nsummary_contract.PUBLICATION_CONDITIONS",
@@ -3794,7 +3857,53 @@ class R7ReadingABody(Checks):
             "globals anchor": "__import__('_private_module', namespace, None, ['x'], 1)",
             "star import": "from activity_tracker_portal.summary_contract import *",
             "exec": "exec('from . import summary_contract')",
+            "globals unpacked over a literal anchor": "__import__('_parseaddr', {'__package__': 'activity_tracker_portal', **other}, level=1)",
+            "globals unpacked to the unit itself": "reader = __import__('', {'__package__': 'activity_tracker_portal.summary_contract', **{'__package__': __name__}}, fromlist=('_vector',), level=1)\nreader._vector",
+            "scalar fromlist": "__import__('activity_tracker_portal', fromlist=False)",
+            "unpacked keyword arguments": "__import__('activity_tracker_portal._private_module', **options)",
+            "computed globals value": "__import__('_private_module', {'__package__': package}, None, ['x'], 1)",
+            "rebound builtin": "from . import summary_contract\ngetattr = object\ngetattr(summary_contract, '_private_helper')",
         }
+        # One source per binding form: each makes `sc` uncertain, so its private access is deferred, not reported.
+        binding_forms = {
+            "other assignment": "sc = object()",
+            "augmented assignment": "sc += 1",
+            "tuple target": "sc, other = 1, 2",
+            "list target": "[sc] = [1]",
+            "starred target": "*sc, = [1]",
+            "del": "del sc",
+            "for target": "for sc in []:\n    pass",
+            "async for target": "async def run(items):\n    async for sc in items:\n        pass",
+            "with target": "with manager as sc:\n    pass",
+            "async with target": "async def run(manager):\n    async with manager as sc:\n        pass",
+            "except target": "try:\n    pass\nexcept Exception as sc:\n    pass",
+            "walrus target": "(sc := 1)",
+            "comprehension variable": "[sc for sc in []]",
+            "def": "def sc():\n    pass",
+            "async def": "async def sc():\n    pass",
+            "class": "class sc:\n    pass",
+            "lambda parameter": "run = lambda sc: sc",
+            "positional-only parameter": "def run(sc, /):\n    pass",
+            "*args": "def run(*sc):\n    pass",
+            "keyword-only parameter": "def run(*, sc):\n    pass",
+            "**kwargs": "def run(**sc):\n    pass",
+            "import of something else": "import json as sc",
+            "global declaration": "def run():\n    global sc",
+            "nonlocal declaration": "def outer():\n    sc = 1\n    def inner():\n        nonlocal sc",
+            "match capture": "match value:\n    case sc:\n        pass",
+            "match star": "match value:\n    case [*sc]:\n        pass",
+            "match mapping rest": "match value:\n    case {**sc}:\n        pass",
+            "match as": "match value:\n    case [1] as sc:\n        pass",
+            "type alias": "type sc = int",
+            "type parameter": "def run[sc]():\n    pass",
+            "parameter specification": "def run[**sc]():\n    pass",
+            "variadic type parameter": "class Holder[*sc]:\n    pass",
+            "type alias parameter": "type Alias[sc] = list[sc]",
+        }
+        base = "from . import summary_contract as sc\nsc._private_helper\n"
+        self.assertTrue(private_access(base))
+        for label, form in binding_forms.items():
+            deferred[f"binding form: {label}"] = base + form
         for label, source in prohibited.items():
             with self.subTest(prohibited=label):
                 self.assertTrue(private_access(source))

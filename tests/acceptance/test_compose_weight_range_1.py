@@ -1142,14 +1142,27 @@ def static_access(
         bindings.setdefault(name, []).append(value)
 
     def bind_target(target) -> None:
-        for node in ast.walk(target):
-            if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-                bind(node.id, OTHER)
+        """The names an assignment, `del`, loop, or `with` target binds: a Name, reached only through Tuple,
+        List, and Starred. An Attribute or Subscript target binds no name."""
+        if isinstance(target, ast.Name):
+            bind(target.id, OTHER)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for item in target.elts:
+                bind_target(item)
+        elif isinstance(target, ast.Starred):
+            bind_target(target.value)
 
     # Every binding of every name, anywhere in the file.
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             bind(node.name, OTHER)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.TypeAlias)):
+            # PEP 695 type parameters: TypeVar, ParamSpec, and TypeVarTuple names.
+            for parameter in node.type_params:
+                if isinstance(parameter, (ast.TypeVar, ast.ParamSpec, ast.TypeVarTuple)):
+                    bind(parameter.name, OTHER)
+        if isinstance(node, ast.TypeAlias):
+            bind_target(node.name)
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             arguments = node.args
             for arg in [
@@ -1192,8 +1205,8 @@ def static_access(
                 if base is None:
                     if node.module == "importlib" and alias.name == "import_module":
                         bind(local, ("import_module",))
-                    elif node.module == "builtins" and alias.name == "__import__":
-                        bind(local, ("dunder_import",))
+                    elif node.module == "builtins":
+                        bind(local, ("builtin", alias.name))
                     else:
                         bind(local, OTHER)
                 elif base == PACKAGE:
@@ -1251,7 +1264,7 @@ def static_access(
             resolving.discard(name)
         if all(value == values[0] for value in values) and values[0] != OTHER:
             return values[0]
-        if any(value[0] in ("module", "import_module", "dunder_import", "std") for value in values):
+        if any(value[0] in ("module", "import_module", "builtin", "std") for value in values):
             deferred.append(f"uncertain name {name}")
         return OTHER
 
@@ -1270,7 +1283,8 @@ def static_access(
         )
 
     def literal_names(expr):
-        """A literal fromlist: a tuple, list, or set of string literals, or None when absent or empty."""
+        """A literal fromlist: a tuple, list, or set display of string literals, or None or an empty display.
+        Any other shape, such as `fromlist=False`, is not literal."""
         if expr is None or (isinstance(expr, ast.Constant) and expr.value is None):
             return ()
         if isinstance(expr, (ast.Tuple, ast.List, ast.Set)) and all(
@@ -1280,15 +1294,17 @@ def static_access(
         return None
 
     def literal_anchor(expr):
-        """The package named by a literal `globals` mapping, such as {"__package__": "activity_tracker_portal"}."""
-        if isinstance(expr, ast.Dict):
-            for key, value in zip(expr.keys, expr.values, strict=True):
-                if (
-                    key is not None
-                    and literal_text(key) == "__package__"
-                    and literal_text(value) is not None
-                ):
-                    return literal_text(value)
+        """The package named by a fully literal `globals` mapping, such as {"__package__": "activity_tracker_portal"}:
+        a dict display whose keys and values are all literals, with no `**` unpack."""
+        if not isinstance(expr, ast.Dict):
+            return None
+        if any(key is None or not isinstance(key, ast.Constant) for key in expr.keys):
+            return None
+        if not all(isinstance(value, ast.Constant) for value in expr.values):
+            return None
+        for key, value in zip(expr.keys, expr.values, strict=True):
+            if literal_text(key) == "__package__" and literal_text(value) is not None:
+                return literal_text(value)
         return None
 
     def import_call(call: ast.Call):
@@ -1311,9 +1327,10 @@ def static_access(
                 try:
                     name = importlib.util.resolve_name(name, package)
                 except ImportError, ValueError:
+                    deferred.append(f"relative import {name} that cannot be resolved")
                     return None
             return [name], [], name
-        if function in (("dunder_import",), ("builtin", "__import__")):
+        if function == ("builtin", "__import__"):
             nodes = [
                 argument(call, index, keyword)
                 for index, keyword in ((0, "name"), (1, "globals"), (3, "fromlist"), (4, "level"))
@@ -1329,27 +1346,47 @@ def static_access(
                 else (level_node.value if isinstance(level_node, ast.Constant) else None)
             )
             fromlist = literal_names(fromlist_node)
-            if name is None or not isinstance(level, int) or fromlist is None:
+            if (
+                name is None
+                or type(level) is not int
+                or level < 0
+                or fromlist is None
+                or (globals_node is not None and level > 0 and literal_anchor(globals_node) is None)
+            ):
                 deferred.append("dynamic import with a non-literal argument")
                 return None
-            if level > 0:
-                anchor = literal_anchor(globals_node)
-                if anchor is None:
-                    deferred.append(f"relative import {name} without a literal anchor")
-                    return None
-                head = name.split(".")[0] if name else ""
-                name = importlib.util.resolve_name("." * level + name, anchor) if name else anchor
-                returned = (
-                    name if fromlist else importlib.util.resolve_name("." * level + head, anchor)
-                )
-            else:
-                returned = name if fromlist else name.split(".")[0]
+            try:
+                if level > 0:
+                    anchor = literal_anchor(globals_node)
+                    if anchor is None:
+                        deferred.append(f"relative import {name} without a literal anchor")
+                        return None
+                    head = name.split(".")[0] if name else ""
+                    name = (
+                        importlib.util.resolve_name("." * level + name, anchor) if name else anchor
+                    )
+                    returned = (
+                        name
+                        if fromlist
+                        else importlib.util.resolve_name("." * level + head, anchor)
+                    )
+                else:
+                    returned = name if fromlist else name.split(".")[0]
+            except ImportError, ValueError:
+                deferred.append(f"relative import {name} that cannot be resolved")
+                return None
+            # A literal fromlist entry of the package itself imports that package module.
+            imported = [name] + [
+                f"{name}.{entry}"
+                for entry in fromlist
+                if name == PACKAGE and not (entry.startswith("__") and entry.endswith("__"))
+            ]
             refused = [
                 f"{name}.{entry}"
                 for entry in fromlist
                 if project(name) and is_private(entry) and not own_module(f"{name}.{entry}")
             ]
-            return [name], refused, returned
+            return imported, refused, returned
         return None
 
     def evaluate(expr):
@@ -1361,8 +1398,8 @@ def static_access(
                 return ("module", PACKAGE + "." + expr.attr)
             if base == ("std", "importlib") and expr.attr == "import_module":
                 return ("import_module",)
-            if base == ("std", "builtins") and expr.attr == "__import__":
-                return ("dunder_import",)
+            if base == ("std", "builtins"):
+                return ("builtin", expr.attr)
             return OTHER
         if isinstance(expr, ast.Call):
             result = import_call(expr)
@@ -1443,7 +1480,7 @@ def static_access(
 
 
 # Sources the static check must refuse.
-PRIVATE_CONTROLS = (
+PRIVATE_CONTROLS: tuple[str, ...] = (
     "from .summary_contract import _load_object",
     "from activity_tracker_portal.summary_contract import _encode as encode",
     "from . import summary_contract as s\ns._encode({})",
@@ -1493,7 +1530,7 @@ PRIVATE_CONTROLS = (
     "from . import _interpret_projection_json",
 )
 # Equivalent sources it must allow, including every conforming source the approver supplied through round 4.
-PUBLIC_CONTROLS = (
+PUBLIC_CONTROLS: tuple[str, ...] = (
     "from activity_tracker_portal.summary_contract import HealthSummary as _HealthSummary\n_HealthSummary",
     "from .summary_contract import HealthSummary as _HealthSummary\n_HealthSummary",
     "from . import summary_contract\nsummary_contract.__name__\nsummary_contract.HealthSummary",
@@ -1555,6 +1592,83 @@ PUBLIC_CONTROLS = (
     "this._vectors(())",
     "__import__('activity_tracker_portal', fromlist=('summary_contract',)).summary_contract.HealthSummary",
 )
+# Round 5: sources the static check must refuse.
+PRIVATE_CONTROLS += (
+    # Certain builtins, unbound or bound only to the builtin itself (Heart Rate P02, P03).
+    "imp = __import__\nimp('activity_tracker_portal.summary_contract', fromlist=('_digest',))",
+    "from builtins import getattr\nfrom . import summary_contract\ngetattr(summary_contract, '_digest')",
+    "import builtins\nfrom . import summary_contract\nbuiltins.getattr(summary_contract, '_digest')",
+    "from builtins import vars as v\nfrom . import summary_contract\nv(summary_contract)['_encode']",
+    "from builtins import __import__ as load\nload('activity_tracker_portal', fromlist=('_interpret_nested_time',))",
+    # A subscript target binds no name (Steps 1).
+    "from . import summary_contract\ntable = {}\ntable[summary_contract.HealthSummary] = summary_contract._encode",
+    "from . import summary_contract\nobject().attr = 1\nsummary_contract.attr = 1\nsummary_contract._encode",
+)
+# Round 5: sources it must allow.
+PUBLIC_CONTROLS += (
+    # A Python 3.14 type alias shadows a dependency alias while checking its own attributes (Weight V02).
+    "from . import summary_contract as _reader\ndef f():\n    type _reader = bytes\n    return hasattr(_reader, '_digest')",
+    # Shapes that are not fully literal are left to review and never raise (Steps 2; Sleep 2; Heart Rate 2).
+    "anchor = {}\nthis = __import__('compose_weight_range', {'__package__': 'x', **anchor}, None, ('_read',), 1)\n"
+    "this._read('1')",
+    "__import__('activity_tracker_portal.summary_contract', fromlist=False)",
+    "__import__('activity_tracker_portal.summary_contract', None, None, ('x',), True)",
+    "args = ()\n__import__(*args)",
+    "options = {}\nfrom importlib import import_module\nimport_module('activity_tracker_portal._x', **options)",
+    "__import__('x', {'__package__': 'activity_tracker_portal'}, None, (), 9)",
+    "from importlib import import_module\nimport_module('...x', 'a')",
+    "__import__('activity_tracker_portal', fromlist=('__version__',))",
+)
+# Round 5: package modules a literal fromlist imports (Weight V01).
+MODULE_CONTROLS = (
+    ("__import__('activity_tracker_portal', fromlist=('interpret_steps',))", {"interpret_steps"}),
+    (
+        "__import__('activity_tracker_portal', fromlist=('compose_weight_range', 'summary_contract'))",
+        {"summary_contract"},
+    ),
+    (
+        "import builtins\nbuiltins.__import__('activity_tracker_portal', None, None, ['range_summary_contract'])",
+        {"range_summary_contract"},
+    ),
+)
+# Round 5: one source for each binding form; each makes `_reader` uncertain.
+BINDING_FORMS = (
+    "type _reader = bytes",
+    "def f[_reader](): pass",
+    "class C[*_reader]: pass",
+    "type T[**_reader] = int",
+    "match 1:\n    case _reader: pass",
+    "match [1]:\n    case [*_reader]: pass",
+    "match {}:\n    case {**_reader}: pass",
+    "match 1:\n    case int() as _reader: pass",
+    "(_reader := 1)",
+    "try:\n    pass\nexcept Exception as _reader:\n    pass",
+    "for _reader in ():\n    pass",
+    "async def g():\n    async for _reader in h():\n        pass",
+    "with open('x') as _reader:\n    pass",
+    "async def g():\n    async with h() as _reader:\n        pass",
+    "[1 for _reader in ()]",
+    "def _reader(): pass",
+    "async def _reader(): pass",
+    "class _reader: pass",
+    "def f(_reader, /): pass",
+    "def f(_reader): pass",
+    "def f(*_reader): pass",
+    "def f(*, _reader): pass",
+    "def f(**_reader): pass",
+    "lambda _reader: 1",
+    "import json as _reader",
+    "from json import loads as _reader",
+    "def f():\n    global _reader",
+    "def f():\n    _reader = 1\n    def g():\n        nonlocal _reader",
+    "_reader, other = 1, 2",
+    "[*_reader] = [1]",
+    "del _reader",
+    "_reader += 1",
+    "_reader: int = 1",
+)
+
+
 # Refused in round 2 or 3 by flow analysis, now uncertain and left to review.
 DEFERRED_CONTROLS = (
     "__import__('_interpret_projection_json', globals(), None, (), 1)",
@@ -1620,11 +1734,14 @@ def implementation_private(cls: type) -> bool:
 
 
 def set_failure(value: BaseException, name) -> None:
-    """Install `name` as the failure attribute, whether it lives in `__dict__`, a slot, or a property. Any
-    non-control exception from the attempt, a validating setter's `ValueError` among them, skips the sub-case."""
+    """Install `name` as the failure attribute, whether it lives in `__dict__`, a slot, or a property. Direct
+    process control propagates; any other exception from the attempt, a validating setter's `ValueError` or a
+    `BaseExceptionGroup` among them, skips the sub-case."""
     try:
         cast(Any, value).failure = name
-    except Exception as error:
+    except CONTROL:
+        raise
+    except BaseException as error:
         raise ForgeUnsupported(
             f"{type(value).__name__} keeps no assignable failure attribute: {type(error).__name__}"
         ) from None
@@ -1673,13 +1790,18 @@ def exact_refusal(cls: type, variant: str) -> BaseException:
     if variant == "empty args":
         BASE_ARGS.__set__(value, ())
     elif variant == "no failure attribute":
+        # The deletion and its verification share one guard: a getter that raises after the deletion is also an
+        # unsupported representation, never a test error.
         try:
             del value.failure
-        except Exception as error:
+            still = hasattr(value, "failure")
+        except CONTROL:
+            raise
+        except BaseException as error:
             raise ForgeUnsupported(
                 f"{cls.__name__} keeps no removable failure attribute: {type(error).__name__}"
             ) from None
-        if hasattr(value, "failure"):
+        if still:
             raise ForgeUnsupported(
                 f"{cls.__name__} still has a failure attribute after its deletion"
             )
@@ -2938,6 +3060,15 @@ class R3Constants(unittest.TestCase):
             with self.subTest(deferred=source):
                 self.assertEqual(static_access(source)[1], [])
                 self.assertNotEqual(static_access(source)[2], [])
+        for source, expected_modules in MODULE_CONTROLS:
+            with self.subTest(modules=source):
+                self.assertEqual(static_access(source)[0], expected_modules)
+        # Every binding form Python 3.14 has makes a module alias uncertain, so nothing is said about it.
+        for form in BINDING_FORMS:
+            with self.subTest(binding=form):
+                source = f"from . import summary_contract as _reader\n{form}\n_reader._encode"
+                self.assertEqual(static_access(source)[1], [])
+                self.assertIn("uncertain name _reader", static_access(source)[2])
         self.assertEqual(static_access(PUBLIC_CONTROLS[0])[0], {"summary_contract"})
         # The call: keyword-only, both arguments required, no others. Python refuses a wrong call with TypeError
         # before the operation runs, so it is never a unit failure.

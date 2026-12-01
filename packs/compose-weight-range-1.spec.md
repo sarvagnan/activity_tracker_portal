@@ -373,7 +373,7 @@ The daily summaries are built before the guarded phase.
   - 1 failure is the check in `test_days_may_be_any_other_iterable_read_once` that a generator was read to its end, which the stub never reads.
 
   The two subprocess tests run their scenarios in the test process first, so they fail there with the stub's error.
-- `tests/unit` (177 tests), `tests/governance` (144), and the runners of `summary-contract@1` (60), `range-summary-contract@1` (58), and `derive-weight-series@1` (66) still pass.
+- At 12a7cf6 with this round's changes, `tests/unit` (205 tests), `tests/governance` (147), and the runners of `summary-contract@1` (60), `range-summary-contract@1` (58), and `derive-weight-series@1` (66) still pass. (The draft's first count, at e797376, was 177 and 144.)
 
 **How the suite checks results.**
 - **Derived days.** Every ordinary day is a real weight-series summary. Synthetic Weight projections are turned into Canonical Revisions by `interpret_source_projection.interpret` with `interpret_weight.PROCESSOR`, and the day is derived by `derive_weight_series.derive_weight_series`. Twelve day recipes reach every primary state:
@@ -442,17 +442,35 @@ The daily summaries are built before the guarded phase.
     - a simple assignment `N = <certain alias>` or `N = activity_tracker_portal.mod`;
     - `N = importlib.import_module(<literal>)`, or an equivalent literal `__import__`.
 
-    Any other binding of the name anywhere makes it uncertain, and the check then says nothing about it. That includes a parameter, another assignment, a for, with, except, or walrus target, a def or class, a comprehension variable, a match capture, `del`, a `global` or `nonlocal` declaration, or an import of anything else.
+    Any other binding of the name anywhere makes it uncertain, and the check then says nothing about it. The bindings it collects are exactly Python 3.14's:
+    - a parameter of any kind;
+    - an assignment, augmented assignment, annotated assignment, or `del`, whose targets bind only the names reached through tuples, lists, and starred targets. An attribute or subscript target binds no name, so `d[summary_contract.HealthSummary] = ...` leaves `summary_contract` certain;
+    - a for, async for, with, async with, except, walrus, or comprehension target;
+    - a def, async def, or class name;
+    - a `type` alias name, and PEP 695 type parameters (TypeVar, ParamSpec, and TypeVarTuple names);
+    - a match capture, star, or mapping rest;
+    - a `global` or `nonlocal` declaration;
+    - an import of anything else.
   - It refuses:
     - `N._x` on a certain alias, and the fully qualified `activity_tracker_portal.mod._x`;
     - `getattr`, `hasattr`, `setattr`, or `delattr` of a certain alias with a literal private name;
-    - `vars(N)[...]`, `vars(N).get(...)`, and `N.__dict__` with a literal private key;
+    - `vars(N)[...]`, `vars(N).get(...)`, and `N.__dict__` with a literal private key.
+
+    `__import__`, `getattr`, `hasattr`, `setattr`, `delattr`, and `vars` are certain builtins when the file never binds them. They are also certain when every binding is `from builtins import X [as Y]`, `builtins.X` after `import builtins`, or a simple assignment from another certain builtin, such as `imp = __import__`. Every refused form uses them through such certain spellings;
     - a static import of a private name or of a private package module, absolute or relative. Relative imports always resolve against `activity_tracker_portal`;
     - a literal dynamic import that resolves to a private package module, or whose literal `fromlist` names a private entry of a package module. This covers `importlib.import_module(name, package=None)` and `__import__(name, globals, locals, fromlist, level)`, positional or keyword, through a certain alias of `importlib`, `import_module`, `builtins`, or `__import__`.
 
-    A relative dynamic name is resolved only against a literal anchor: the `package` argument, or a literal `globals` mapping's `__package__`. One that resolves outside the package, such as `import_module("._parser", "re")`, is allowed. Imports of the unit's own module are always allowed.
+    A dynamic import is resolved only when the call has no `*` or `**` unpack and every relevant argument has a fully literal shape:
+    - `name` and `package` are string constants;
+    - `globals` is a dict display of literal keys and values with no `**` unpack;
+    - `fromlist` is a tuple, list, or set display of string constants, or None, or empty;
+    - `level` is a non-negative integer constant.
+
+    Any other shape is left to review and never raises; `fromlist=False` and `level=True` are examples. A relative dynamic name is resolved only against such a literal anchor, and one that cannot be resolved is left to review. One that resolves outside the package, such as `import_module("._parser", "re")`, is allowed.
+
+    A literal `fromlist` entry of the package itself, other than a dunder name, is an import of that package module. It falls under the same rule as every other import: only the three declared dependencies and the unit's own module may be imported. Imports of the unit's own module are always allowed.
   - Everything else is left to review (Residuals): uncertain names, non-literal arguments, non-literal anchors such as `globals()`, star imports, and `exec` or `eval`.
-  - The checker is itself checked against 43 sources it must refuse, 37 it must allow, and 5 it must leave to review. The allowed sources include every conforming source the approver supplied through round 4.
+  - The checker is itself checked against 50 sources it must refuse, 46 it must allow, 5 it must leave to review, and 3 whose imported package modules must be exactly those named. Its binding collector is checked with one source for each of the 33 binding forms: each must make a module alias uncertain. The allowed sources include every conforming source the approver supplied through round 4.
 - **Constants by value** (*settles*): `MEASURE` and `RECORD_TYPE` must be the very objects `derive_weight_series` publishes, as R3 says. `SUPPORTED_DERIVATION_VERSIONS` must be an exact tuple of exact strings equal to `(derive_weight_series.DERIVATION_VERSION,)`, not the same string object. So the Interface's literal tuple passes.
 - **The call and the fields** (*settles*): `compose_weight_range` takes exactly `period` and `days`, both keyword-only and required. A positional argument, a missing one, or an extra keyword is refused by Python with a `TypeError` before the operation runs, so it is never a unit failure. Every field of `WeightDay` and `WeightRange` is required, in the Interface's order, with no default.
 - **Exceptions are never inspected** (*settles*): a caller's exception in phase 1 and a dependency's exception in phase 2 are classified by exact type alone. `test_poisoned_exception_subclasses_are_never_inspected` raises subclasses of this unit's failures, both dependencies' failures, `SummaryContractFailure`, `ValueError`, and a non-control `BaseException`. Each has one hook that records any use while the operation runs and then raises: `__str__`, `__repr__`, `__getattribute__`, `__eq__`, `__hash__`, or the `args`, `__class__`, or `failure` property. No use may be recorded, and the failure name must still be the one the phase gives. An exact `RangeSummaryFailure` and an exact `WeightSeriesFailure` are built through their documented constructors with a name from their own vocabulary. Each is then given a payload, through `BaseException.args.__set__`, that records any use of `__str__`, `__repr__`, `__eq__`, `__hash__`, or any attribute. Each must be translated to `weight-range-input-invalid` with the payload unused.
@@ -464,8 +482,9 @@ The daily summaries are built before the guarded phase.
   - Creating a recording subclass of a private class, including a `__init_subclass__` that declines it, is inside the guarded per-sub-case skip. A forgery or subclass that cannot be built skips only that sub-case, with a visible reason, and is never counted as a pass. The exact private forgery and every public and synthetic control stay unconditional.
 - **Published refusals** (*settles*): `WeightRangeFailure`, `RangeSummaryFailure`, `WeightSeriesFailure`, and `SummaryContractFailure`, and the suite's subclasses of them, are built only through their documented constructors. Each gets a failure name from its own published vocabulary, never a made-up name, a payload, or a recording object.
   - Any other payload, whether a mapping, a marker, another vocabulary's name, a name lookalike, or a recording object, is then installed with `BaseException.args.__set__`.
-  - Assigning or deleting the `failure` attribute is optional. It is attempted directly, wherever the attribute lives: `__dict__`, a slot, or a property. Any non-control exception from the attempt, a validating setter's `ValueError` among them, skips that sub-case with its reason.
-  - After a deletion, the suite checks that `hasattr(obj, "failure")` is false before relying on it.
+  - Assigning or deleting the `failure` attribute is optional. It is attempted directly, wherever the attribute lives: `__dict__`, a slot, or a property.
+  - Each optional operation and every follow-up read or `hasattr` check share one guard. Direct process control (`KeyboardInterrupt`, `SystemExit`, `GeneratorExit`) propagates. Any other exception skips that sub-case with its reason; examples are a validating setter's `ValueError`, a non-control `BaseExceptionGroup`, and a getter that raises `KeyError`, `IndexError`, or `ValueError` after a deletion.
+  - After a deletion, the suite relies on the attribute's absence only when `hasattr(obj, "failure")` is false.
   - These cases run unconditionally for both dependencies: an exact refusal with empty arguments, and one with a recording payload in its arguments. Each must be `weight-range-input-invalid` with nothing inspected.
   - With the failure attribute removed, or holding the recording payload, the case runs where the class supports it.
 - **A fresh failure each call** (*settles*): for each failure case, the suite keeps the failures from two separate calls and requires distinct objects, so a unit cannot reuse one failure per name.
@@ -475,12 +494,12 @@ The daily summaries are built before the guarded phase.
 - **Published Interfaces only:** the suite reads dependency values through their public dataclass fields and published signatures, never their `repr` text, `vars()`, `__dict__`, slots, private constructors, or call order inside them. Scenario output and the not-mutated check render values field by field. Hostile and forged values are built with `dataclasses.replace`, `object.__new__` with `object.__setattr__` over `dataclasses.fields`, or direct construction.
 - **Timing:** no test has a time limit. The subprocesses' 600 s timeout only guards against a hang.
 
-**Passability.** A throwaway reference implementation, kept outside the repository, passes all 58 tests: the runner takes about 2 s to 5 s on the drafting machine. Of 116 incorrect implementations, 113 fail at least one test. Three pass:
+**Passability.** A throwaway reference implementation, kept outside the repository, passes all 58 tests: the runner takes about 2 s to 5 s on the drafting machine. Of 120 incorrect implementations, 117 fail at least one test. Three pass:
 - one keeps the input in an `itertools.chain` in the raising frame. The walker cannot open it (Residuals);
 - one keeps a lambda that closes over the inputs, which `del` then empties. It holds nothing, so it is not a leak;
 - one reaches `summary_contract._encode` through `getattr` with a name built at run time. The static check does not see a computed name (Residuals).
 
-Eighteen correct variants must pass and do:
+Twenty-one correct variants must pass and do:
 - a public dependency class imported by an absolute spelling, and the same class by a relative one;
 - `hashlib.sha256` bound at import;
 - the decoder called as `decode_weight_series_body(summary=summary)`;
@@ -490,6 +509,10 @@ Eighteen correct variants must pass and do:
 - two more with changed dependencies:
   - a `RangeSummaryFailure` whose `failure` property has a validating setter. Its 75 sub-cases that assign another name are skipped with their reason;
   - a `WeightSeriesFailure` that keeps `failure` in a slot;
+- three more changed range refusals, for the shared guard of round 5:
+  - `failure` as a read-only property, with 81 sub-cases skipped with their reason;
+  - a property whose getter raises `IndexError` after its deletion, with 81 skipped;
+  - a constructor that reassigns `self.args`, with none skipped;
 - a module alias rebound to the unit's own helper, then used for that helper's private name;
 - underscore separators in the representations;
 - `SUPPORTED_DERIVATION_VERSIONS` built from an equal literal.
@@ -506,9 +529,16 @@ The approver's 16 round-four variants were replayed too:
 
 The 95 round-three cases were replayed again against the round-four suite, and all still land on their expected side.
 
+The approver's 88 round-five cases were replayed against the round-five suite, and every one lands on its expected side:
+- All 72 faults fail. They include A01–A17, the replayed R, N, and X faults, M01–M05, V01, and V03 combined with the M04 and X04 mutants.
+- All 16 controls pass: C01–C08, D01, D02, and V02–V06, with M06 passing as left to review.
+- V03, whose range refusal answers optional attribute edits with a non-control `BaseExceptionGroup`, skips 81 sub-cases with their reason. V04, whose property raises on read after a deletion, skips 1. Both pass.
+
+The 95 round-three cases were replayed once more against the round-five suite, and all still land on their expected side.
+
 One gap was found and closed while drafting: an implementation without the bare-`RangeDay` refusal passed, because an iterable `RangeDay` subclass was still refused later by its item type. The suite now records any iteration of it.
 
-The 113 are:
+The 117 are:
 - **Settled decisions:**
   - Decision 1: a day without a value, or a withheld day, given no entry; evidence conditions dropped; publication conditions in the caller's order or repeated;
   - Decision 2: a withheld day plotted with its last resolved weighing;
@@ -549,6 +579,11 @@ The 113 are:
   - a private package module imported through a literal `__import__` `fromlist` entry;
   - a private name read on a certain module alias;
   - a representation that omits the record type, with underscore separators.
+- **Gate B round 5:**
+  - an undeclared package module imported through a literal `builtins.__import__` `fromlist`;
+  - a private `getattr` through `from builtins import getattr as _get`;
+  - a private `fromlist` name through `_imp = __import__`;
+  - a private read beside a table whose subscript target uses the module.
 
 **Implementer review resolutions.** Sol's read-only review of the pack at a6571a7 found no blocking finding and no test that a correct implementation could not pass. It made two should-fix findings and one note, and each is resolved:
 1. **Three `Coverage` counts untyped (should-fix).** The scalar cases and the hostile placements covered only `contributing`, `in_conflict`, and `quarantined`. So an implementation that left `unresolved`, `policy_pending`, and `failed` unchecked passed, and let a caller `int` subclass run inside `summarize_range`. Both now cover all six counts, written out in the suite, each with `True`, `3.0`, `"3"`, and `None` and each hook, and `summarize_range` must still never be reached. Sol's mutant now fails.
@@ -657,10 +692,36 @@ The five sources from the suite are its `DEFERRED_CONTROLS`, which must produce 
 - The stub's constants, dataclasses, exception, and operation are unchanged apart from formatting.
 - Typing uses `typing.cast`, a small `some()` helper for values an earlier step guarantees, and precise annotations. A deliberately ill-typed probe is cast to `Any` at its call.
 - Loop variables are bound as closure defaults; every such closure runs within its own iteration.
-- Two line-level suppressions remain, each with its reason:
+- At 199541d, two line-level suppressions remained, each with its reason:
   - `# noqa: F401` on the stub's package import, because the Interface imports `summary_contract` and the implementation uses it;
   - `# noqa: B904` in the suite's raising stand-in, because the injected refusal deliberately carries the call's input as its context.
+
+  A third came at 12a7cf6; the Gate B round 5 resolutions list all three.
 - No rule is disabled for a file.
+
+## Gate B round 5 resolutions
+
+The approver objected at 12a7cf6 with three P2 findings and one P3, all in the executable pack. The certainty-only policy stands unchallenged, and no scope or flow analysis was added. Gate A's semantics are unchanged. The coordinator's shared fixes V1–V6 were applied as well.
+
+| Item | Change |
+|---|---|
+| Finding 1 (P2): optional refusal-fixture operations could turn into test errors | Each optional assignment or deletion of `failure` shares one guard with its verification. Direct process control propagates, and anything else skips the sub-case with its reason. V03 passes with 81 skips, V04 with 1. M04 and X04 still fail, with V03's dependency too. |
+| Finding 2 (P2): a literal package `fromlist` imported a fourth module | A literal `fromlist` entry of the package itself is an import of that package module, under the rule that allows only the three dependencies and the unit's own module. V01 fails. |
+| Finding 3 (P2): a type alias was missed as a binding | `type` aliases and PEP 695 type parameters bind their names. V02 passes. |
+| Finding 4 (P3): validation counts and suppressions | Counts are updated or labelled with their baseline, and every suppression is listed below. |
+| V1 one guard | See finding 1. Controls pass: a read-only `failure` property, an `IndexError` getter after deletion, and a constructor that reassigns `args`. |
+| V2 bindings exactly as Python binds | Targets bind only names reached through tuples, lists, and starred targets; attribute and subscript targets bind nothing. Type aliases and type parameters are added. 33 binding-form sources each make an alias uncertain. |
+| V3 certain builtins | `__import__`, `getattr`, `hasattr`, `setattr`, `delattr`, and `vars` are certain when unbound, or bound only through `builtins` or a simple alias. Heart Rate's P02 and P03 shapes are refused. |
+| V4 literal shapes | A dynamic import is resolved only with no unpack and fully literal arguments; any other shape is left to review and never raises. `fromlist` package entries are imports, as in finding 2. |
+| V5 governance test | The Weight contract test never read a dependency's `__all__`. It checks documented names directly, so nothing changed. |
+| V6 text | The counts and suppressions below, and passability with the observed skips. |
+
+**Suppressions.** All are line-level, each with its reason, and no rule is disabled for a file:
+- `src/activity_tracker_portal/compose_weight_range.py`, the package import: `# noqa: F401`. The Interface imports `summary_contract`, and the implementation uses it.
+- `tests/acceptance/test_compose_weight_range_1.py`, the raising stand-in: `# noqa: B904`. The injected refusal deliberately carries the call's input as its context.
+- `tests/acceptance/test_compose_weight_range_1.py`, the processor argument to `interpret`: `# ty: ignore[invalid-argument-type]`. The frozen processor's attributes satisfy the protocol's read-only use at run time. This one was added in 12a7cf6.
+
+All three files pass `ruff format --check`, `ruff check`, and `ty check --error-on-warning`.
 
 ## Scope-map change
 

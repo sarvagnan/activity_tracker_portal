@@ -338,10 +338,10 @@ After Gate A, the executable pack adds:
   - none may be called, and each failure keeps R14's hygiene. An `isinstance` test against another class counts as use, because it reads `__class__`;
   - the exact type is covered too. In R5, an exactly typed `RangeSummaryFailure` carries a payload whose `__str__`, `__repr__`, `__eq__`, `__hash__`, and `__getattribute__` record any call. The payload is given once as the failure name and once in `args`. The record must stay empty, and the result is `steps-range-input-invalid`. Rendering or comparing the refusal inside the exact-type branch fails.
 - **Upstream misbehaviour** (*settles*): R13's "another exception from `summarize_range`" includes a `StepsRangeFailure` or `_Refusal` it raises, with any name, and a `SummaryContractFailure`, `KeyError`, `TypeError`, or `ValueError`. Each is `steps-range-invariant-violated`, as are the results `None`, a `dict`, a tuple, a namespace, and a `RangeSummary` subclass. An exactly typed `RangeSummaryFailure` is `steps-range-input-invalid`, whatever it contains. That covers both of its names, another name, a marker, a failure name of this unit, `args` and `failure` replaced, empty `args`, no `failure` attribute, and both together.
-- **Published refusals** (*settles*, at Gate B, round 3, tightened in round 4):
+- **Published refusals** (*settles*, at Gate B, round 3, tightened in rounds 4 and 5):
   - every `RangeSummaryFailure` the suite builds, and every synthetic subclass of it, is built only through its documented constructor, with a documented name from `range_summary_contract.FAILURES`. No other object, recording or hostile, ever reaches a constructor. Any other content, including a payload, goes in afterwards through the base `args` descriptor;
-  - assigning or deleting `failure` is optional and attempted directly, whether the attribute lives in `__dict__`, a slot, or a property. Any non-control exception from that attempt, a validating setter's `ValueError` included, skips only that sub-case, with a visible reason;
-  - after a deletion, the suite requires `hasattr(refusal, "failure")` to be false before relying on it;
+  - assigning or deleting `failure` is optional and attempted directly, whether the attribute lives in `__dict__`, a slot, or a property. Each optional step and its follow-up check run under one guard. After a deletion, that check requires `hasattr(refusal, "failure")` to be false;
+  - inside the guard, `KeyboardInterrupt`, `SystemExit`, and `GeneratorExit`, and their subclasses, propagate. Any other `BaseException` skips only that sub-case, with a visible reason. That includes a validating setter's `ValueError`, a direct `BaseException` subclass, a non-control `BaseExceptionGroup`, and a getter that raises `KeyError`, `IndexError`, or `ValueError` after deletion;
   - the cases that use only `args` run unconditionally for every compatible dependency: other names, empty `args`, disguised `args`, and the recording payload in `args`;
   - a recording subclass gets its `args` hook only after it is built, so a constructor that assigns `args` still works.
 - **Unexpected exceptions in this unit's own code** (*settles*, after the implementer's review):
@@ -370,28 +370,47 @@ After Gate A, the executable pack adds:
   - these bodies pass `build_summary` and `decode_summary` but are refused here: `{"steps":1.5}`, `{"steps":1e+21}`, `{"steps":"5"}`, `{"steps":true}`, `{"steps":-5}`, `{"count":5}`, `{"steps":5,"x":1}`, `{"steps":[5]}`, `{}`, `{"steps":null}`, `{"steps":0}`, and `{"steps":9007199254740992}`;
   - a fault a JSON parser or `int()` would raise on is `steps-range-input-invalid`, never `steps-range-invariant-violated`.
 - **Bounds:** 1, 2, 9, 10, 99, 100,000, 10^15, 10^15 + 1, 2^53 − 2, and 2^53 − 1 are read. 0, 2^53, 2^53 + 1, 10^16 − 1, 10^16, a 20-digit number, and a 4,301-digit number are refused.
-- **This unit's own reader** (*settles*, replaced at Gate B and rebuilt in round 4 on a certainty-only rule): a static check of this unit's own source only. The suite parses `compose_steps_range.py` with `ast`. It models no lexical scope, class-body order, `nonlocal`, `global`, or execution order.
-  - **Certain names.** A name is a certain alias of a package module, of `importlib`, of `builtins`, of `import_module`, or of `__import__` only if every binding of it anywhere in the file, in any scope, binds that same thing. These bindings count:
+- **This unit's own reader** (*settles*, replaced at Gate B, rebuilt in round 4 on a certainty-only rule, and completed in round 5): a static check of this unit's own source only. The suite parses `compose_steps_range.py` with `ast`. It models no lexical scope, class-body order, `nonlocal`, `global`, or execution order.
+  - **Certain names.** A name is a certain alias only if every binding of it anywhere in the file, in any scope, binds the same thing. It can be an alias of a package module, of `importlib`, of `builtins`, of `import_module`, or of a builtin: `__import__`, `getattr`, `hasattr`, `setattr`, `delattr`, or `vars`. These bindings count:
     - `import M as N` and `from pkg import mod as N`;
-    - a simple assignment of a certain alias or of `activity_tracker_portal.<mod>`;
+    - `from builtins import X as N`;
+    - a simple assignment of a certain alias, of `builtins.X` on a certain `builtins`, or of `activity_tracker_portal.<mod>`, such as `fetch = getattr`;
     - a literal `import_module` or `__import__` of the module.
 
-    `__import__` with no binding is the built-in.
-  - **Uncertain names.** Any other binding of the name anywhere in the file makes it uncertain, and the check then says nothing about it. That includes a parameter, any other assignment or augmented assignment, a `for`, `with`, `except`, or walrus target, a `def` or `class`, a comprehension variable, a match capture, `del`, a `global` or `nonlocal` declaration, and an import of something else. Once every binding agrees, scope and order cannot change what the name refers to.
+    A builtin name the file never binds is the builtin itself.
+  - **Uncertain names.** Every other binding form of the pinned Python 3.14 makes a name uncertain, and the check then says nothing about it:
+    - any other assignment or annotated or augmented assignment;
+    - a `for`, `async for`, `with`, `async with`, `except`, `except*`, walrus, or comprehension target;
+    - a `def`, `async def`, or `class`;
+    - a positional-only, ordinary, `*args`, keyword-only, or `**kwargs` parameter of a function or lambda;
+    - an import of something else;
+    - a `global` or `nonlocal` declaration, and `del`;
+    - a match capture, `as` pattern, star pattern, or mapping rest;
+    - a `type` alias, and a PEP 695 type parameter (`TypeVar`, `ParamSpec`, or `TypeVarTuple`) on a function, class, or alias.
+  - **Targets.** An assignment, loop, `with`, or `del` target binds only the names reached through tuples, lists, and starred targets. An attribute or subscript target binds nothing, so `readers[summary_contract.HealthSummary] = ...` leaves `summary_contract` certain.
+
+  Once every binding agrees, scope and order cannot change what the name refers to.
 
   The check refuses:
   - `N._x` on a certain package module, or `activity_tracker_portal.<mod>._x`;
-  - `getattr`, `hasattr`, `setattr`, or `delattr` of one with a literal private name;
-  - `vars(N)[...]`, `vars(N).get(...)`, `N.__dict__[...]`, and `N.__dict__.get(...)` with a literal private key;
+  - `getattr`, `hasattr`, `setattr`, or `delattr` of one with a literal private name, through a certain alias of the builtin;
+  - `vars(N)[...]`, `vars(N).get(...)`, `N.__dict__[...]`, and `N.__dict__.get(...)` with a literal private key, through a certain alias of `vars`;
+  - imports of package modules other than the Interface's three declared dependencies (`range_summary_contract`, `derive_daily_steps`, and `summary_contract`) and this unit's own module, statically or through a fully literal dynamic import, a literal `fromlist` entry naming a package module included;
   - static imports of private names or private package modules: `from activity_tracker_portal.<mod> import _x`, `import activity_tracker_portal._mod`, `from activity_tracker_portal import _mod`, and the relative forms `from . import _mod` and `from ._mod import x`, which always resolve against `activity_tracker_portal`;
-  - `importlib.import_module(name, package)` or `__import__(name, globals, locals, fromlist, level)`, through a certain alias, whose arguments that matter are all literals and that load a private package module.
+  - `importlib.import_module(name, package)` or `__import__(name, globals, locals, fromlist, level)`, through a certain alias, that load a private package module. A call is resolved only when it has no `*` or `**` unpack and every argument that matters is a fully literal shape:
+    - `name` and `package` are str constants;
+    - `globals` is a dict display of literal keys and values, with no `**`;
+    - `fromlist` is a tuple, list, or set display of str constants, or `None`, or omitted;
+    - `level` is an int constant.
+
+    Any other shape, a scalar such as `fromlist=False` included, defers the call, and the scan never raises.
     - A relative `import_module` name is resolved against its literal `package`.
     - A relative `__import__` is resolved only against a literal `globals` mapping that gives `__package__`; `globals()` and every other non-literal anchor are deferred.
     - A literal `fromlist` that names a private submodule or private attribute of a package module is refused too.
     - Only a target inside `activity_tracker_portal` is a project module, so `import_module("._compiler", package="re")` is allowed.
 
   Imports from this unit's own module are always permitted, including a relative name that resolves to it.
-  The check is run on 36 permitted sources, which must pass, 49 refused ones, which must be found, and 6 deferred ones, on which it must say nothing:
+  The check is run on 92 permitted sources, which must pass, 65 refused ones, which must be found, and 6 deferred ones, on which it must say nothing:
   - the permitted sources include each false rejection seen across the four compose packs in rounds 2 and 3. From round 2: a local `failure`, `except _Refusal as state`, a local or parameter `reader` reading `reader._read`, and the unit's own private import inside a function. From round 3:
     - standard-library relative imports with a positional or keyword `package`;
     - a relative import whose package is unknown;
@@ -418,6 +437,18 @@ After Gate A, the executable pack adds:
       - a relative private import with a literal `globals` anchor;
       - `vars(...).get`, `__dict__.get`, and `delattr` with private names;
       - a fully qualified access without an import;
+  - from round 5:
+    - permitted:
+      - one source for each of 45 Python binding forms, each of which makes `sc` uncertain;
+      - a `globals` anchor overlaid by `**`, and scalar `fromlist` values;
+      - `*` and `**` unpacks, and a computed `fromlist` and anchor;
+      - rebound `getattr`, `vars`, and `__import__`;
+      - the declared dependencies imported statically and dynamically;
+    - refused:
+      - the private encoder beside a subscript, attribute, or deletion target;
+      - `getattr` and `vars` through `from builtins import`, the `builtins` module, and an assigned alias (Heart Rate's P02 and P03), and `__import__` through an alias;
+      - an undeclared module through a literal `fromlist` (Weight's V01), statically, through an absolute import, through `import_module`, and through a relative `import_module`;
+      - a private module in a set `fromlist`;
   - the deferred sources are six that earlier rounds refused by modelling scope or execution order, listed under "Gate B round 4 resolutions".
   The suite names, replaces, and depends on no private function of `summary_contract`, `range_summary_contract`, or `derive_daily_steps`.
 - **Digest** (*settles*): compared as exact lower-case hex text. Upper case, a trailing space, a short or empty digest, `None`, a SHA-1 digest, and another body's digest are refused, as are a missing or empty body under a valued state.
@@ -500,14 +531,23 @@ After Gate A, the executable pack adds:
   - `summary_contract._condition_names` renamed;
   - `__all__` removed from `summary_contract` and `range_summary_contract`;
   - a `RangeSummaryFailure.__new__` that takes the documented `failure` argument;
-  - a `RangeSummaryFailure` whose `failure` is a read-only property, and one without the attribute. Each skips, with a reason, only the two sub-cases that remove the attribute;
+  - a `RangeSummaryFailure` whose `failure` is a read-only property (4 reasoned skips as of round 5), and one without the attribute (2);
+  - from round 5, compatible `RangeSummaryFailure`s whose optional `failure` operations raise, each with reasoned skips only on those sub-cases. Each also passes the published range runner:
+    - a direct `BaseException` subclass from the setter and deleter (Heart Rate's P01);
+    - a non-control `BaseExceptionGroup` (Weight's V03);
+    - a getter that raises `ValueError` after deletion (Weight's V04);
+    - a deleter that clears `args`, so the getter raises `IndexError` (Sleep);
+    - the approver's name property, whose getter raises `KeyError` after deletion;
   - a `RangeDay` that computes a SHA-256 digest while it is built.
 
-Of 190 incorrect implementations, 183 fail at least one test. They are:
-- 109 of the drafter's;
+As of Gate B round 5, at `12a7cf6`, 214 of 221 incorrect implementations fail at least one test. They are:
+- 116 of the drafter's;
 - the implementer's three;
 - the approver's ten from round 2 and four new ones from round 3;
-- from round 4, the approver's two variant mutants, 20 fresh single faults, and 42 historical single faults.
+- from round 4, the approver's two variant mutants, 20 fresh single faults, and 42 historical single faults;
+- from round 5, the approver's private encoder beside a subscript target and 23 fresh single faults.
+
+The approver's round-5 replays of the historical faults (M01–M44) land as before: M01–M41 fail, and M42 is the digit-cap residual.
 
 They cover:
 - the phase mapping, trusting forged names, and a copied `RangeSummary`;
@@ -552,7 +592,12 @@ They cover:
   - private encoders through `vars(...).get` and `__dict__[...]`;
   - a private module through a relative `import_module`;
   - the approver's swallowed-digest and digest-as-input mutants;
-  - the approver's 20 fresh single faults and 41 historical single faults.
+  - the approver's 20 fresh single faults and 41 historical single faults;
+- at Gate B, round 5:
+  - a private encoder beside a subscript target (the drafter's, and the approver's `type-table-private`);
+  - private encoders through an assigned `getattr`, through `getattr` from `builtins`, and through `vars` on the `builtins` module;
+  - undeclared package modules through a literal `fromlist`, a static import, and `import_module`;
+  - the approver's 23 fresh single faults.
 
 Seven pass, each a residual or deferred case below:
 - one keeps the input in an `itertools.chain` in the raising frame, which the walker cannot open;
@@ -687,6 +732,55 @@ Results:
 | Mutants | 183 of 190 fail; the seven survivors are the stated residuals and one deferred case |
 | ruff and ty on this unit's files | before: 3 files to reformat, 62 lint findings, 54 type diagnostics; after: none |
 
+## Gate B round 5 resolutions
+
+The approver objected at Gate B, round 5, on 2026-12-02, at `12a7cf6`. Each finding and each shared fix is resolved here. No resolution changes approved semantics, and the certainty-only policy of round 4 is unchanged: no scope or flow analysis was added. The accepted residuals stand untested.
+
+Findings:
+1. **P2, a subscript assignment hid a private encoder call.** Assignment and `del` targets now bind only names reached through tuples, lists, and starred targets (V2). The approver's `type-table-private` now fails, and `type-table-own` passes.
+2. **P2, a non-literal anchor was resolved, and a scalar `fromlist` made the scanner raise.** A dynamic import is resolved only when every argument that matters is fully literal; anything else, including a `**`-overlaid `globals` anchor and `fromlist=False`, is deferred without raising (V4). `overlay-anchor` and `fromlist-false` now pass, and `literal-private-keyword` still fails.
+3. **P2, a post-deletion property read could abort refusal preparation.** Each optional `failure` operation and its follow-up check now run under one guard (V1). `name-property` now gives 49/49 with exactly two reasoned skips, and the unconditional `args` cases still run.
+4. **P3, the Steps governance test required `summary_contract.__all__`.** It now looks up the five documented class names directly (V5). It passes 7/7 with the approver's export-free `summary_contract`.
+
+Shared fixes:
+- **V1, one guard per optional operation:** process control propagates, and any other `BaseException` skips the sub-case visibly. These compatible dependencies pass, each with skips only on the optional `failure` sub-cases:
+  - a setter and deleter raising a direct `BaseException` subclass (Heart Rate's P01, 4 skips);
+  - a non-control `BaseExceptionGroup` (Weight's V03, 4);
+  - a getter raising `ValueError` after deletion (Weight's V04, 2);
+  - a deleter that clears `args`, so the getter raises `IndexError` (Sleep, 4);
+  - the approver's `KeyError` name property (2).
+
+  `need-args` and `need-name` still fail.
+- **V2, exact binding collection:** attribute and subscript targets bind nothing. Every binding form of Python 3.14 makes a name uncertain, and the check's controls include one source for each of 45 binding forms.
+- **V3, certain builtins:** `__import__`, `getattr`, `hasattr`, `setattr`, `delattr`, and `vars` are certain when never bound, or when every binding is `from builtins import`, `builtins.X`, or an alias of a certain builtin. Every refused form uses them. Access through `from builtins import getattr`, the `builtins` module, and `fetch = getattr` is refused (Heart Rate's P02 and P03); rebound builtins are not.
+- **V4, literal shapes and declared modules:** the shape rules above. The check also refuses imports of package modules other than the three declared dependencies and this unit's own module, statically or dynamically, through a literal `fromlist` entry included (Weight's V01).
+- **V5:** as in finding 4.
+- **V6, text:**
+  - the passability counts now state their baseline;
+  - the read-only-property control is reconciled to the four skips observed since round 4;
+  - every suppression in this unit's files is listed below.
+
+Suppressions, each on its own line with its reason; none is file-wide:
+- in the stub, `# noqa: F401`: `summary_contract` is a declared dependency the implementation uses;
+- in the suite:
+  - 31 lines of `# noqa: B023`: each closure runs within its own loop iteration;
+  - `# noqa: B904` on the `summarize_range` stand-in: it raises inside its handler on purpose, so the prepared object carries a marker context;
+  - `# ty: ignore[unsupported-base]` on `CallerRecord`: a synthetic subclass of whichever record class is given;
+  - `# ty: ignore[abstract-class-instantiation]` on `CallerZone()`: a caller's `tzinfo` that the unit must never call;
+  - `# ty: ignore[invalid-argument-type]` on the call that passes `interpret_steps.PROCESSOR` to `interpret`, added in `12a7cf6`: the frozen processor's attributes satisfy the protocol's read-only use at run time;
+- in the governance contract test: none.
+
+Results:
+
+| Check | Result |
+|---|---|
+| RED against the stub | 8 pass and 41 fail, with 1,027 entries, all `NotImplementedError("compose-steps-range@1")`, with no skips |
+| Reference | 49 tests pass, with no skips |
+| The approver's round-5 trees, F01–F23, and M01–M44 | each on the right side; skips only where listed above |
+| Earlier rounds' controls and trees | each on the right side, except the six deferred sources and the deferred nonlocal-import mutant |
+| Mutants | 214 of 221 fail; the seven survivors are the stated residuals and one deferred case |
+| `codecheck check-fast` | passes; this unit's files have no format, lint, or type findings |
+
 ## Residuals
 
 Not mechanically provable here; the approver confirms these in implementation review:
@@ -696,7 +790,9 @@ Not mechanically provable here; the approver confirms these in implementation re
 - no private name of another package module reached dynamically, through a computed name, `sys.modules`, a module's `__spec__`, or an object that a public function returns. The suite's static check sees only literal names in this unit's own source. The approver accepted this at Gate B, round 2;
 - the static check says nothing, and leaves to implementation review:
   - **uncertain names:** any name with a binding anywhere in the file that is not the same certain module, `importlib`, `builtins`, `import_module`, or `__import__`. That includes names rebound in another scope, through `nonlocal` or `global`, conditionally, or in a class body;
-  - **non-literal arguments:** a dynamic import whose name, `package`, `fromlist`, `level`, or `globals` anchor is not a literal, including `__import__(..., globals(), ..., level)`; and `getattr`-family calls or namespace subscripts whose name or key is not a literal;
+  - **non-literal arguments:**
+    - a dynamic import whose call has a `*` or `**` unpack, or whose name, `package`, `fromlist`, `level`, or `globals` anchor is not a fully literal shape. That includes `__import__(..., globals(), ..., level)`, an anchor overlaid by `**`, and a scalar `fromlist`;
+    - `getattr`-family calls or namespace subscripts whose name or key is not a literal;
   - **star imports;**
   - **`exec` or `eval`;**
 - forged private-refusal sub-cases that cannot be built without the implementation's own allocator, or whose recording or poisoned subclass cannot be created, are skipped, visibly, and their coverage is then reviewed by hand. None is skipped with the reference or the passing controls listed without skips;

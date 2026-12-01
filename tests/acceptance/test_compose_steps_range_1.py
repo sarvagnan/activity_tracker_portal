@@ -777,20 +777,32 @@ def returning(factory):
 PACKAGE = "activity_tracker_portal"
 UNIT_MODULE = PACKAGE + ".compose_steps_range"
 UNIT_SOURCE = ROOT / "src" / PACKAGE / "compose_steps_range.py"
-_CONTROL_NAMES = ("getattr", "hasattr", "setattr", "delattr")
+# The package modules this unit may import (Interface): its three declared dependencies, and itself.
+_ALLOWED_MODULES = frozenset(
+    {
+        PACKAGE + "." + name
+        for name in ("range_summary_contract", "derive_daily_steps", "summary_contract")
+    }
+    | {UNIT_MODULE}
+)
+_BUILTIN_NAMES = ("__import__", "getattr", "hasattr", "setattr", "delattr", "vars")
 _UNCERTAIN = ("uncertain",)
+_OTHER = ("other",)
 _IMPORT_MODULE = ("import_module",)
-_DUNDER_IMPORT = ("dunder_import",)
+_IMPORTLIB = ("importlib",)
+_BUILTINS = ("builtins",)
+
+
+def _builtin(name: str) -> tuple:
+    return ("builtin", name)
 
 
 def _private_path(text: str) -> bool:
     return any(part.startswith("_") for part in text.split(".") if part)
 
 
-def _private_project_module(path: str | None) -> bool:
-    return (
-        bool(path) and path.split(".")[0] == PACKAGE and path != UNIT_MODULE and _private_path(path)
-    )
+def _project(path: str | None) -> bool:
+    return bool(path) and cast(str, path).split(".")[0] == PACKAGE
 
 
 def _resolve_relative(name: str, package: str) -> str | None:
@@ -802,28 +814,38 @@ def _resolve_relative(name: str, package: str) -> str | None:
     return bits[0] + ("." + rest if rest else "")
 
 
+def _bound_names(target: ast.AST) -> list[str]:
+    """The names an assignment, `for`, `with`, or `del` target binds: Names reached through Tuple, List, and Starred
+    only. An Attribute or Subscript target binds no name."""
+    if isinstance(target, ast.Name):
+        return [target.id]
+    if isinstance(target, (ast.Tuple, ast.List)):
+        return [name for item in target.elts for name in _bound_names(item)]
+    if isinstance(target, ast.Starred):
+        return _bound_names(target.value)
+    return []
+
+
 def _bindings(tree: ast.AST) -> dict[str, list]:
-    """Every binding of every name in the file, whatever its scope: ("module", path), ("importlib",), ("builtins",),
-    import_module, __import__, ("expr", value) for a simple assignment, or ("other",) for anything else."""
+    """Every binding of every name in the file, whatever its scope: ("module", path), importlib, builtins,
+    import_module, ("builtin", name), ("expr", value) for a simple assignment, or ("other",) for anything else."""
     found: dict[str, list] = {}
 
     def bind(name: str, value: tuple) -> None:
         found.setdefault(name, []).append(value)
 
-    def targets(node: ast.AST) -> None:
-        for item in ast.walk(node):
-            if isinstance(item, ast.Name):
-                bind(item.id, ("other",))
+    def bind_targets(target: ast.AST) -> None:
+        for name in _bound_names(target):
+            bind(name, _OTHER)
 
     def imported(path: str) -> tuple:
-        top = path.split(".")[0]
-        if top == PACKAGE:
+        if path.split(".")[0] == PACKAGE:
             return ("module", path)
         if path == "importlib":
-            return ("importlib",)
+            return _IMPORTLIB
         if path == "builtins":
-            return ("builtins",)
-        return ("other",)
+            return _BUILTINS
+        return _OTHER
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -831,7 +853,8 @@ def _bindings(tree: ast.AST) -> dict[str, list]:
                 if alias.asname:
                     bind(alias.asname, imported(alias.name))
                 else:
-                    bind(alias.name.split(".")[0], imported(alias.name.split(".")[0]))
+                    top = alias.name.split(".")[0]
+                    bind(top, imported(top))
         elif isinstance(node, ast.ImportFrom):
             package = (
                 (PACKAGE + ("." + node.module if node.module else ""))
@@ -848,67 +871,81 @@ def _bindings(tree: ast.AST) -> dict[str, list]:
                     bind(name, ("module", PACKAGE + "." + alias.name))
                 elif package == "importlib" and alias.name == "import_module":
                     bind(name, _IMPORT_MODULE)
-                elif package == "builtins" and alias.name == "__import__":
-                    bind(name, _DUNDER_IMPORT)
+                elif package == "builtins" and alias.name in _BUILTIN_NAMES:
+                    bind(name, _builtin(alias.name))
                 else:
-                    bind(name, ("other",))
-        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-            names = node.targets if isinstance(node, ast.Assign) else [node.target]
-            simple = node.value is not None and all(
-                isinstance(target, ast.Name) for target in names
-            )
-            for target in names:
+                    bind(name, _OTHER)
+        elif isinstance(node, ast.Assign):
+            simple = all(isinstance(target, ast.Name) for target in node.targets)
+            for target in node.targets:
                 if simple and isinstance(target, ast.Name):
                     bind(target.id, ("expr", node.value))
                 else:
-                    targets(target)
+                    bind_targets(target)
+        elif isinstance(node, ast.AnnAssign):
+            if isinstance(node.target, ast.Name) and node.value is not None:
+                bind(node.target.id, ("expr", node.value))
+            else:
+                bind_targets(node.target)
         elif isinstance(node, (ast.AugAssign, ast.For, ast.AsyncFor, ast.comprehension)):
-            targets(node.target)
+            bind_targets(node.target)
         elif isinstance(node, ast.withitem) and node.optional_vars is not None:
-            targets(node.optional_vars)
+            bind_targets(node.optional_vars)
         elif isinstance(node, ast.NamedExpr):
-            targets(node.target)
+            bind_targets(node.target)
         elif isinstance(node, ast.Delete):
             for target in node.targets:
-                targets(target)
-        elif (isinstance(node, ast.ExceptHandler) and node.name) or isinstance(
-            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-        ):
-            bind(cast(str, node.name), ("other",))
+                bind_targets(target)
+        elif isinstance(node, ast.ExceptHandler):
+            if node.name:
+                bind(node.name, _OTHER)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            bind(node.name, _OTHER)
         elif isinstance(node, ast.arg):
-            bind(node.arg, ("other",))
+            bind(node.arg, _OTHER)
         elif isinstance(node, (ast.Global, ast.Nonlocal)):
             for name in node.names:
-                bind(name, ("other",))
-        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
-            bind(node.name, ("other",))
-        elif isinstance(node, ast.MatchMapping) and node.rest:
-            bind(node.rest, ("other",))
+                bind(name, _OTHER)
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)):
+            if node.name:
+                bind(node.name, _OTHER)
+        elif isinstance(node, ast.MatchMapping):
+            if node.rest:
+                bind(node.rest, _OTHER)
         elif isinstance(node, ast.TypeAlias):
-            targets(node.name)
+            bind_targets(node.name)
         elif isinstance(node, (ast.TypeVar, ast.ParamSpec, ast.TypeVarTuple)):
-            bind(node.name, ("other",))
+            bind(node.name, _OTHER)
     return found
 
 
+class _Deferred(Exception):
+    """A dynamic import whose shape is not fully literal: the check says nothing about it."""
+
+
 def private_package_access(source: str) -> list[str]:
-    """Each place where `source` certainly reaches a private name of another module of the package.
+    """Each place where `source` certainly reaches a private name of another package module, or imports a package
+    module the Interface does not declare.
 
-    A name is a certain alias of a package module, of `importlib`, of `builtins`, of `import_module`, or of `__import__`
-    only if every binding of it anywhere in the file, in any scope, binds that same thing: `import M as N`,
-    `from pkg import mod as N`, a simple assignment of a certain alias or a fully qualified `activity_tracker_portal.mod`,
-    or a literal `import_module` or `__import__` of the module. Any other binding of the name anywhere in the file makes
-    it uncertain, and the check then says nothing about it; so no scope, class-body order, `nonlocal`, or `global`
-    modelling is needed. `__import__` with no binding is the built-in.
+    Certain names. A name is a certain alias of a package module, of `importlib`, of `builtins`, of `import_module`,
+    or of a builtin (`__import__`, `getattr`, `hasattr`, `setattr`, `delattr`, `vars`) only if every binding of it
+    anywhere in the file, in any scope, binds that same thing. Bindings are: `import M as N`, `from pkg import mod as N`,
+    `from builtins import X as N`, a simple assignment of a certain alias, of `builtins.X`, or of a fully qualified
+    `activity_tracker_portal.mod`, and a fully literal `import_module` or `__import__` of the module. Every other
+    Python binding form makes the name uncertain, and the check then says nothing about it. A builtin name the file
+    never binds is the builtin. No scope or order is modelled.
 
-    Refused: `N._x` on a certain module or on `activity_tracker_portal.<mod>`; `getattr`, `hasattr`, `setattr`, or
-    `delattr` of one with a literal private name; `vars(N)[...]`, `vars(N).get(...)`, `N.__dict__[...]`, and
-    `N.__dict__.get(...)` with a literal private key; static imports of private names or private package modules,
-    absolute or relative; and `import_module` or `__import__` whose arguments that matter are all literals and that
-    load a private package module, or whose literal `fromlist` names a private submodule or attribute of a package
-    module. A relative `import_module` name needs a literal package; a relative `__import__` needs a literal
-    `globals` mapping with `__package__`. Imports from this unit's own module are always permitted. Everything else,
-    including uncertain names, non-literal arguments, star imports, and `exec` or `eval`, is left to review.
+    Refused: `N._x` on a certain package module or on `activity_tracker_portal.<mod>`; `getattr`, `hasattr`,
+    `setattr`, or `delattr` of one with a literal private name; `vars(N)[...]`, `vars(N).get(...)`, `N.__dict__[...]`,
+    and `N.__dict__.get(...)` with a literal private key; static imports of private names, of private package modules,
+    or of package modules other than the three declared dependencies and this unit's own module; and fully literal
+    `import_module` or `__import__` calls that do the same, including through a literal `fromlist`.
+
+    A dynamic import is resolved only when the call has no `*` or `**` unpack and every argument that matters is a
+    literal shape: `name` and `package` str constants, `globals` a dict display of literal keys and values with no
+    `**`, `fromlist` a tuple, list, or set display of str constants, or None, `level` an int constant. Any other shape
+    is deferred. Imports from this unit's own module are always permitted. Everything else, including uncertain names,
+    non-literal arguments, star imports, and `exec` or `eval`, is left to review.
     """
     tree = ast.parse(source)
     bindings = _bindings(tree)
@@ -919,20 +956,17 @@ def private_package_access(source: str) -> list[str]:
             return _UNCERTAIN
         values = bindings.get(name)
         if not values:
-            if name == "__import__":
-                return _DUNDER_IMPORT
+            if name in _BUILTIN_NAMES:
+                return _builtin(name)
             if name == PACKAGE:
                 return ("module", PACKAGE)
             return _UNCERTAIN
         results = set()
         for value in values:
-            if value[0] == "expr":
-                results.add(resolve(value[1], seen | {name}))
-            else:
-                results.add(value)
+            results.add(resolve(value[1], seen | {name}) if value[0] == "expr" else value)
         if len(results) == 1:
             result = results.pop()
-            return result if result[0] != "other" else _UNCERTAIN
+            return _UNCERTAIN if result == _OTHER else result
         return _UNCERTAIN
 
     def resolve(expr: ast.AST, seen: frozenset = frozenset()) -> tuple:
@@ -942,33 +976,26 @@ def private_package_access(source: str) -> list[str]:
             base = resolve(expr.value, seen)
             if base == ("module", PACKAGE) and not expr.attr.startswith("__"):
                 return ("module", PACKAGE + "." + expr.attr)
-            if base == ("importlib",) and expr.attr == "import_module":
+            if base == _IMPORTLIB and expr.attr == "import_module":
                 return _IMPORT_MODULE
-            if base == ("builtins",) and expr.attr == "__import__":
-                return _DUNDER_IMPORT
+            if base == _BUILTINS and expr.attr in _BUILTIN_NAMES:
+                return _builtin(expr.attr)
             return _UNCERTAIN
         if isinstance(expr, ast.Call):
-            loaded, returned, _ = dynamic_import(expr, seen)
-            if returned is not None and returned.split(".")[0] == PACKAGE:
-                return ("module", returned)
+            try:
+                imported = dynamic_import(expr, seen)
+            except _Deferred:
+                return _UNCERTAIN
+            if imported is not None and _project(imported[1]):
+                return ("module", imported[1])
         return _UNCERTAIN
 
-    def literal(expr, default):
-        if expr is None:
-            return default
-        if isinstance(expr, ast.Constant):
+    def string(expr: ast.AST | None) -> str:
+        if isinstance(expr, ast.Constant) and type(expr.value) is str:
             return expr.value
-        if isinstance(expr, (ast.Tuple, ast.List)) and all(
-            isinstance(item, ast.Constant) for item in expr.elts
-        ):
-            return tuple(item.value for item in expr.elts)
-        return _UNCERTAIN
+        raise _Deferred
 
-    def argument(call: ast.Call, position: int, keyword: str):
-        if any(isinstance(item, ast.Starred) for item in call.args) or any(
-            k.arg is None for k in call.keywords
-        ):
-            return _UNCERTAIN
+    def argument(call: ast.Call, position: int, keyword: str) -> ast.AST | None:
         if len(call.args) > position:
             return call.args[position]
         for item in call.keywords:
@@ -976,89 +1003,111 @@ def private_package_access(source: str) -> list[str]:
                 return item.value
         return None
 
+    def names_list(expr: ast.AST | None) -> tuple[str, ...]:
+        if expr is None or (isinstance(expr, ast.Constant) and expr.value is None):
+            return ()
+        if isinstance(expr, (ast.Tuple, ast.List, ast.Set)):
+            return tuple(string(item) for item in expr.elts)
+        raise _Deferred
+
+    def anchor(expr: ast.AST | None) -> str:
+        if not isinstance(expr, ast.Dict) or any(key is None for key in expr.keys):
+            raise _Deferred
+        values = {}
+        for key, value in zip(expr.keys, expr.values, strict=True):
+            if not isinstance(key, ast.Constant) or not isinstance(value, ast.Constant):
+                raise _Deferred
+            values[key.value] = value.value
+        package = values.get("__package__")
+        if type(package) is not str:
+            raise _Deferred
+        return package
+
     def dynamic_import(call: ast.Call, seen: frozenset = frozenset()):
-        """(the module a literal import call loads, the module it returns, the fromlist names), or Nones."""
+        """None if `call` is no import call; else (the module it loads, the module it returns, the fromlist names).
+        A call whose shape is not fully literal raises _Deferred."""
         kind = resolve(call.func, seen)
-        if kind not in (_IMPORT_MODULE, _DUNDER_IMPORT):
-            return None, None, ()
-        name = argument(call, 0, "name")
-        name = _UNCERTAIN if name is _UNCERTAIN else literal(name, None)
-        if not isinstance(name, str):
-            return None, None, ()
+        if kind not in (_IMPORT_MODULE, _builtin("__import__")):
+            return None
+        if any(isinstance(item, ast.Starred) for item in call.args) or any(
+            k.arg is None for k in call.keywords
+        ):
+            raise _Deferred
+        name = string(argument(call, 0, "name"))
         if kind == _IMPORT_MODULE:
-            package = argument(call, 1, "package")
-            package = _UNCERTAIN if package is _UNCERTAIN else literal(package, None)
             if name.startswith("."):
-                if not isinstance(package, str):
-                    return None, None, ()
-                name = _resolve_relative(name, package)
+                resolved = _resolve_relative(name, string(argument(call, 1, "package")))
+                if resolved is None:
+                    raise _Deferred
+                name = resolved
             return name, name, ()
-        level = argument(call, 4, "level")
-        level = _UNCERTAIN if level is _UNCERTAIN else literal(level, 0)
-        fromlist = argument(call, 3, "fromlist")
-        fromlist = _UNCERTAIN if fromlist is _UNCERTAIN else literal(fromlist, ())
-        if type(level) is not int or fromlist is _UNCERTAIN:
-            return None, None, ()
-        if fromlist is None:
-            fromlist = ()
-        if isinstance(fromlist, str):
-            fromlist = (fromlist,)
-        if not all(isinstance(item, str) for item in fromlist):
-            return None, None, ()
+        level_expr = argument(call, 4, "level")
+        level = (
+            0
+            if level_expr is None
+            else level_expr.value
+            if isinstance(level_expr, ast.Constant)
+            else None
+        )
+        if type(level) is not int or level < 0:
+            raise _Deferred
+        fromlist = names_list(argument(call, 3, "fromlist"))
         if level > 0:
-            given = argument(call, 1, "globals")
-            if not isinstance(given, ast.Dict):
-                return None, None, ()
-            anchor = None
-            for key, value in zip(given.keys, given.values, strict=True):
-                if (
-                    isinstance(key, ast.Constant)
-                    and key.value == "__package__"
-                    and isinstance(value, ast.Constant)
-                ):
-                    anchor = value.value
-            if not isinstance(anchor, str):
-                return None, None, ()
-            base = _resolve_relative("." * level, anchor)
+            base = _resolve_relative("." * level, anchor(argument(call, 1, "globals")))
             if base is None:
-                return None, None, ()
+                raise _Deferred
             loaded = base + ("." + name if name else "")
             returned = loaded if fromlist else base + ("." + name.split(".")[0] if name else "")
         else:
             loaded = name
             returned = loaded if fromlist else name.split(".")[0]
-        return loaded, returned, tuple(fromlist)
+        return loaded, returned, fromlist
 
-    def module_of(expr) -> str | None:
+    def module_of(expr: ast.AST) -> str | None:
         result = resolve(expr)
         return result[1] if result[0] == "module" and result[1] != UNIT_MODULE else None
 
-    def private_constant(expr) -> bool:
+    def private_constant(expr: ast.AST) -> bool:
         return (
             isinstance(expr, ast.Constant)
-            and isinstance(expr.value, str)
+            and type(expr.value) is str
             and expr.value.startswith("_")
         )
 
-    def dict_of_module(expr) -> bool:
+    def builtin_call(expr: ast.AST, names: tuple[str, ...]) -> bool:
+        if not isinstance(expr, ast.Call):
+            return False
+        kind = resolve(expr.func)
+        return kind[0] == "builtin" and kind[1] in names
+
+    def dict_of_module(expr: ast.AST) -> bool:
         """`vars(N)` or `N.__dict__` for a certain package module N."""
         if isinstance(expr, ast.Attribute) and expr.attr == "__dict__":
             return module_of(expr.value) is not None
         return (
-            isinstance(expr, ast.Call)
-            and isinstance(expr.func, ast.Name)
-            and expr.func.id == "vars"
-            and certain("vars", frozenset()) == _UNCERTAIN
-            and not bindings.get("vars")
-            and len(expr.args) == 1
-            and module_of(expr.args[0]) is not None
+            builtin_call(expr, ("vars",))
+            and len(cast(ast.Call, expr).args) == 1
+            and module_of(cast(ast.Call, expr).args[0]) is not None
         )
+
+    def check_import(line: int, loaded: str, names: tuple[str, ...]) -> None:
+        """Refuse an import of `loaded`, and of `names` from it, that is private or not a declared module."""
+        if not _project(loaded) or loaded == UNIT_MODULE:
+            return
+        if _private_path(loaded):
+            found.append(f"line {line}: import of private module {loaded}")
+        elif loaded != PACKAGE and loaded not in _ALLOWED_MODULES:
+            found.append(f"line {line}: import of undeclared module {loaded}")
+        for item in names:
+            if item.startswith("_"):
+                found.append(f"line {line}: import of private name {item} from {loaded}")
+            elif loaded == PACKAGE and PACKAGE + "." + item not in _ALLOWED_MODULES:
+                found.append(f"line {line}: import of undeclared module {PACKAGE}.{item}")
 
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                if _private_project_module(alias.name):
-                    found.append(f"line {node.lineno}: import {alias.name}")
+                check_import(node.lineno, alias.name, ())
         elif isinstance(node, ast.ImportFrom):
             path = (
                 (PACKAGE + ("." + node.module if node.module else ""))
@@ -1067,10 +1116,12 @@ def private_package_access(source: str) -> list[str]:
                 if node.level == 0
                 else None
             )
-            if path and path.split(".")[0] == PACKAGE and path != UNIT_MODULE:
-                for alias in node.names:
-                    if _private_path(path) or alias.name.startswith("_"):
-                        found.append(f"line {node.lineno}: import {alias.name} from {path}")
+            if path is not None:
+                check_import(
+                    node.lineno,
+                    path,
+                    tuple(alias.name for alias in node.names if alias.name != "*"),
+                )
         elif isinstance(node, ast.Attribute):
             if (
                 node.attr.startswith("_")
@@ -1080,22 +1131,19 @@ def private_package_access(source: str) -> list[str]:
                 found.append(f"line {node.lineno}: attribute {node.attr}")
         elif isinstance(node, ast.Subscript):
             if private_constant(node.slice) and dict_of_module(node.value):
-                found.append(
-                    f"line {node.lineno}: namespace key {cast(ast.Constant, node.slice).value}"
-                )
+                key = cast(ast.Constant, node.slice).value
+                found.append(f"line {node.lineno}: namespace key {key}")
         elif isinstance(node, ast.Call):
-            func = node.func
             if (
-                isinstance(func, ast.Name)
-                and func.id in _CONTROL_NAMES
-                and not bindings.get(func.id)
+                builtin_call(node, ("getattr", "hasattr", "setattr", "delattr"))
                 and len(node.args) >= 2
                 and module_of(node.args[0]) is not None
                 and private_constant(node.args[1])
             ):
                 found.append(
-                    f"line {node.lineno}: {func.id} {cast(ast.Constant, node.args[1]).value}"
+                    f"line {node.lineno}: {cast(ast.Constant, node.args[1]).value} by name"
                 )
+            func = node.func
             if (
                 isinstance(func, ast.Attribute)
                 and func.attr == "get"
@@ -1106,14 +1154,12 @@ def private_package_access(source: str) -> list[str]:
                 found.append(
                     f"line {node.lineno}: namespace key {cast(ast.Constant, node.args[0]).value}"
                 )
-            loaded, _, fromlist = dynamic_import(node)
-            if loaded is not None:
-                if _private_project_module(loaded):
-                    found.append(f"line {node.lineno}: import {loaded}")
-                if loaded.split(".")[0] == PACKAGE and loaded != UNIT_MODULE:
-                    for item in fromlist:
-                        if item.startswith("_"):
-                            found.append(f"line {node.lineno}: import {item} from {loaded}")
+            try:
+                imported = dynamic_import(node)
+            except _Deferred:
+                imported = None
+            if imported is not None:
+                check_import(node.lineno, imported[0], imported[2])
     return found
 
 
@@ -1210,33 +1256,38 @@ def range_refusal(
 ):
     """A published RangeSummaryFailure, or a synthetic subclass, built only through its documented constructor with a
     documented failure name; no other object ever reaches a constructor. Other contents go in through the base `args`
-    descriptor. Assigning or deleting `failure` is attempted directly, wherever the attribute lives; any non-control
-    exception from that optional step skips the sub-case, visibly, and a deletion counts only if the attribute is
-    then gone."""
+    descriptor. Assigning or deleting `failure` is attempted directly, wherever the attribute lives; that step and its
+    verification run under one guard, so any non-control exception from either skips the sub-case, visibly, and a
+    deletion counts only if the attribute is then gone."""
     refusal = cls("range-input-invalid")
     if args is not _ABSENT:
         _BASE_ARGS.__set__(refusal, tuple(args))
     if failure is not _ABSENT:
-        try:
+
+        def assign() -> None:
             refusal.failure = failure
-        except _CONTROL_EXCEPTIONS:
-            raise
-        except BaseException as error:
-            raise unittest.SkipTest(
-                f"the failure attribute cannot be assigned: {type(error).__name__}"
-            ) from None
+
+        _optional("the failure attribute cannot be assigned", assign)
     if delete_failure:
-        try:
+
+        def remove() -> None:
             del refusal.failure
-        except _CONTROL_EXCEPTIONS:
-            raise
-        except BaseException as error:
-            raise unittest.SkipTest(
-                f"the failure attribute cannot be removed: {type(error).__name__}"
-            ) from None
-        if hasattr(refusal, "failure"):
-            raise unittest.SkipTest("the failure attribute is still present after removal")
+            if hasattr(refusal, "failure"):
+                raise LookupError("the failure attribute is still present after removal")
+
+        _optional("the failure attribute cannot be removed", remove)
     return refusal
+
+
+def _optional(reason: str, operation: Callable[[], None]) -> None:
+    """Run an optional fixture step, its follow-up reads included, under one guard: process control propagates, and
+    any other exception, a non-control exception group or a getter's KeyError included, skips the sub-case, visibly."""
+    try:
+        operation()
+    except _CONTROL_EXCEPTIONS:
+        raise
+    except BaseException as error:
+        raise unittest.SkipTest(f"{reason}: {type(error).__name__}") from None
 
 
 HOOKS = ("__str__", "__repr__", "__getattribute__", "__eq__", "__hash__", "args", "__class__")
@@ -3287,10 +3338,97 @@ class R7ReadingBodies(Checks):
             "delattr with a private name": "from . import summary_contract\ndelattr(summary_contract, '_encode')\n",
             "fully qualified without an import": "activity_tracker_portal.summary_contract._encode\n",
         }
+        # Round 5: one source per Python binding form, each of which makes `sc` uncertain; literal shapes; builtins.
+        FORMS = {
+            "assignment": "sc = 1",
+            "tuple assignment": "sc, other = 1, 2",
+            "starred assignment": "first, *sc = [1, 2]",
+            "list assignment": "[sc, other] = [1, 2]",
+            "annotated assignment": "sc: int = 1",
+            "bare annotation": "sc: int",
+            "augmented assignment": "sc += 1",
+            "for": "for sc in []:\n    pass",
+            "async for": "async def f(g):\n    async for sc in g:\n        pass",
+            "with": "with m() as sc:\n    pass",
+            "with tuple": "with m() as (sc, other):\n    pass",
+            "async with": "async def f(m):\n    async with m as sc:\n        pass",
+            "except": "try:\n    pass\nexcept Exception as sc:\n    pass",
+            "except star": "try:\n    pass\nexcept* ValueError as sc:\n    pass",
+            "walrus": "(sc := 1)",
+            "comprehension": "[1 for sc in range(2)]",
+            "generator": "list(1 for sc in range(2))",
+            "set comprehension": "{1 for sc in range(2)}",
+            "dict comprehension": "{1: 1 for sc in range(2)}",
+            "def": "def sc():\n    pass",
+            "async def": "async def sc():\n    pass",
+            "class": "class sc:\n    pass",
+            "lambda parameter": "f = lambda sc: sc",
+            "positional-only parameter": "def f(sc, /):\n    pass",
+            "parameter": "def f(sc):\n    pass",
+            "*args": "def f(*sc):\n    pass",
+            "keyword-only parameter": "def f(*, sc):\n    pass",
+            "**kwargs": "def f(**sc):\n    pass",
+            "lambda *args": "f = lambda *sc: 0",
+            "import": "import json as sc",
+            "import dotted": "import sc.json",
+            "from import": "from json import loads as sc",
+            "global": "def f():\n    global sc",
+            "nonlocal": "def f():\n    sc = 1\n    def g():\n        nonlocal sc",
+            "del": "del sc",
+            "match capture": "match 1:\n    case sc:\n        pass",
+            "match star": "match []:\n    case [*sc]:\n        pass",
+            "match mapping rest": "match {}:\n    case {**sc}:\n        pass",
+            "match as": "match 1:\n    case 1 as sc:\n        pass",
+            "type alias": "type sc = int",
+            "function type parameter": "def f[sc]():\n    pass",
+            "class type parameter": "class C[sc]:\n    pass",
+            "param spec": "def f[**sc]():\n    pass",
+            "type var tuple": "def f[*sc]():\n    pass",
+            "type alias parameter": "type A[sc] = list[sc]",
+        }
+        r5_permitted = {
+            f"binding form: {k}": "from . import summary_contract as sc\n" + v + "\nsc._encode\n"
+            for k, v in FORMS.items()
+        }
+        r5_permitted.update(
+            {
+                "anchor overlaid by an unpack (Steps)": "anchor = {}\nthis = __import__('compose_steps_range', {'__package__': 'activity_tracker_portal', **anchor}, None, ['_read'], 1)\nthis._read(b'')\n",
+                "scalar fromlist (Steps)": "__import__('hashlib', fromlist=False)\n",
+                "scalar fromlist on a package module": "__import__('activity_tracker_portal.summary_contract', fromlist=False)\n",
+                "keyword unpack (Heart Rate)": "options = {'name': 'activity_tracker_portal._interpret_projection_json'}\n__import__(**options)\n",
+                "positional unpack": "args = ['activity_tracker_portal._interpret_projection_json']\nimport importlib\nimportlib.import_module(*args)\n",
+                "computed fromlist": "names = ['_interpret_projection_json']\n__import__('activity_tracker_portal', fromlist=names)\n",
+                "computed globals value": "pkg = 'activity_tracker_portal'\n__import__('_interpret_projection_json', {'__package__': pkg}, None, ['x'], 1)\n",
+                "rebound getattr": "from . import summary_contract\ndef getattr(owner, name):\n    return None\ngetattr(summary_contract, '_encode')\n",
+                "rebound vars": "from . import summary_contract\nvars = dict\nvars(summary_contract)['_encode']\n",
+                "rebound __import__": "def __import__(name, *rest):\n    return None\n__import__('activity_tracker_portal._interpret_projection_json')\n",
+                "declared dependencies, statically and dynamically": "from . import derive_daily_steps, range_summary_contract, summary_contract\nimport activity_tracker_portal.summary_contract\nimport importlib\nimportlib.import_module('activity_tracker_portal.range_summary_contract')\n__import__('activity_tracker_portal', fromlist=('derive_daily_steps', 'summary_contract'))\n",
+            }
+        )
+        r5_refused = {
+            "private encoder beside a subscript target (Steps)": "from . import summary_contract\nreaders = {}\nreaders[summary_contract.HealthSummary] = 1\nsummary_contract._encode({})\n",
+            "private encoder beside an attribute target": "from . import summary_contract\nclass Box:\n    pass\nbox = Box()\nbox.summary_contract = 1\nsummary_contract._encode({})\n",
+            "private encoder beside a subscript deletion": "from . import summary_contract\nreaders = {}\ndel readers[summary_contract.HealthSummary]\nsummary_contract._encode({})\n",
+            "getattr from builtins (Heart Rate P02)": "from . import summary_contract\nfrom builtins import getattr as fetch\nfetch(summary_contract, '_encode')\n",
+            "getattr through the builtins module": "from . import summary_contract\nimport builtins\nbuiltins.getattr(summary_contract, '_encode')\n",
+            "getattr through an assigned alias (Heart Rate P03)": "from . import summary_contract\nfetch = getattr\nfetch(summary_contract, '_encode')\n",
+            "vars from builtins": "from . import summary_contract\nfrom builtins import vars as namespace\nnamespace(summary_contract)['_encode']\n",
+            "__import__ through an assigned alias": "load = __import__\nload('activity_tracker_portal._interpret_projection_json')\n",
+            "__import__ through the builtins module alias": "import builtins as b\nb.__import__('activity_tracker_portal._interpret_projection_json')\n",
+            "undeclared module in a literal fromlist (Weight V01)": "__import__('activity_tracker_portal', fromlist=['interpret_steps'])\n",
+            "private module in a literal set fromlist": "__import__('activity_tracker_portal', fromlist={'_interpret_projection_json'})\n",
+            "undeclared module, statically": "from . import interpret_steps\n",
+            "undeclared module, absolute": "import activity_tracker_portal.interpret_steps\n",
+            "name from an undeclared module": "from .interpret_steps import PROCESSOR\n",
+            "undeclared module through import_module": "import importlib\nimportlib.import_module('activity_tracker_portal.interpret_steps')\n",
+            "undeclared module through a relative import_module": "import importlib\nimportlib.import_module('.operational_store', package='activity_tracker_portal')\n",
+        }
         permitted.update(new_permitted)
         permitted.update(r4_permitted)
+        permitted.update(r5_permitted)
         refused.update(new_refused)
         refused.update(r4_refused)
+        refused.update(r5_refused)
         # Refused in earlier rounds by modelling scope and execution order; under the certainty-only rule their names
         # are uncertain, or their anchor is not a literal, so the check says nothing and they are left to review.
         deferred = {

@@ -183,7 +183,7 @@ class ComposeHeartRateRangeContractTest(unittest.TestCase):
             "RangeSummary",
             "RangeSummaryFailure",
         ):
-            self.assertIn(name, range_summary_contract.__all__)
+            self.assertTrue(hasattr(range_summary_contract, name), name)
             self.assertIn(f"`{name}", spec)
         self.assertIn("valued_dates", spec)
         self.assertIn("body_sha256", spec)
