@@ -660,6 +660,7 @@ def raising(raised):
         behaviour.raised.append(value)
         raise value
     behaviour.raised = []
+    behaviour.prepared = raised if isinstance(raised, BaseException) else None
     return behaviour
 
 
@@ -707,6 +708,12 @@ def construction_raising(cls: type, factory):
     calls = []
 
     def raising_init(self, *args, **kwargs):
+        # Only a construction made directly from the unit's own module is faulted; any other caller gets the class's
+        # ordinary initializer.
+        if sys._getframe(1).f_globals.get("__name__") != unit.__name__:
+            if had_own:
+                return original(self, *args, **kwargs)
+            return super(cls, self).__init__(*args, **kwargs)
         calls.append(cls.__name__)
         raise factory()
 
@@ -748,29 +755,36 @@ def package_module(dotted: str) -> bool:
 OTHER = ("other",)
 AMBIGUOUS = ("ambiguous",)
 IMPORT_MODULE = ("import_module",)
+DUNDER_IMPORT = ("__import__",)
 BUILTIN = ("builtin",)
+IMPORTERS = (IMPORT_MODULE, DUNDER_IMPORT)
+
+
+class _Binding(collections.namedtuple("_Binding", "meaning position direct writer")):
+    """One binding of a name: what it binds, the position of its statement, whether that statement is a direct body
+    statement of the scope that wrote it (so it surely ran before any later statement there), and that scope."""
 
 
 class _Scope:
     """One Python lexical scope: module, function, lambda, class body, or comprehension."""
 
-    def __init__(self, kind: str, parent):
-        self.kind, self.parent = kind, parent
+    def __init__(self, kind: str, parent, direct_ids=frozenset()):
+        self.kind, self.parent, self.direct_ids = kind, parent, set(direct_ids)
         self.bindings: dict[str, list] = collections.defaultdict(list)
         self.globals: set[str] = set()
         self.nonlocals: set[str] = set()
 
-    def bind(self, name: str, binding) -> None:
-        # A name declared global binds in the module scope; one declared nonlocal, in the enclosing function.
+    def root(self):
         scope = self
-        if name in self.globals:
-            while scope.parent is not None:
-                scope = scope.parent
-        elif name in self.nonlocals:
-            scope = self.parent
-            while scope.parent is not None and scope.kind in ("class", "comprehension"):
-                scope = scope.parent
-        scope.bindings[name].append(binding)
+        while scope.parent is not None:
+            scope = scope.parent
+        return scope
+
+    def enclosing_function(self):
+        scope = self.parent
+        while scope is not None and scope.kind in ("class", "comprehension"):
+            scope = scope.parent
+        return scope
 
     def function_scope(self):
         # A walrus inside a comprehension binds in the nearest enclosing non-comprehension scope.
@@ -779,14 +793,25 @@ class _Scope:
             scope = scope.parent
         return scope
 
+    def target_of(self, name: str):
+        """The scope a write of `name` here binds in: its own, or the one a global or nonlocal declaration names."""
+        if name in self.globals:
+            return self.root()
+        if name in self.nonlocals:
+            return self.enclosing_function() or self.root()
+        return self
+
 
 class _Binder(ast.NodeVisitor):
-    """Collects each scope's bindings and records the scope of every node."""
+    """Collects each scope's bindings, with the statement that made each, and records every node's scope and
+    statement."""
 
-    def __init__(self, own: str):
+    def __init__(self, own: str, tree):
         self.own, self.package_of_own = own, own.rsplit(".", 1)[0]
-        self.module = self.scope = _Scope("module", None)
+        self.module = self.scope = _Scope("module", None, (id(item) for item in tree.body))
         self.scope_of: dict[int, _Scope] = {}
+        self.statement_of: dict[int, object] = {}
+        self.statement = None
         self.refused: list[str] = []
 
     def absolute(self, module, level: int) -> str:
@@ -796,63 +821,75 @@ class _Binder(ast.NodeVisitor):
         base = parts[: len(parts) - (level - 1)]
         return ".".join(base + ([module] if module else []))
 
-    def generic_visit(self, node):
+    def visit(self, node):
         self.scope_of[id(node)] = self.scope
-        super().generic_visit(node)
+        if isinstance(node, ast.stmt):
+            outer, self.statement = self.statement, node
+            self.statement_of[id(node)] = node
+            try:
+                return super().visit(node)
+            finally:
+                self.statement = outer
+        self.statement_of[id(node)] = self.statement
+        return super().visit(node)
 
-    def within(self, kind: str, node, body) -> None:
-        outer, self.scope = self.scope, _Scope(kind, self.scope)
-        self.scope_of[id(node)] = self.scope
+    def bind(self, name: str, meaning, writer=None) -> None:
+        writer = writer or self.scope
+        statement = self.statement
+        position = (statement.lineno, statement.col_offset) if statement is not None else (0, 0)
+        direct = statement is not None and id(statement) in writer.direct_ids
+        writer.target_of(name).bindings[name].append(_Binding(meaning, position, direct, writer))
+
+    def within(self, kind: str, node, body, direct=()) -> None:
+        outer, self.scope = self.scope, _Scope(kind, self.scope, (id(item) for item in direct))
         try:
             body()
         finally:
             self.scope = outer
 
-    def bind_target(self, target, scope=None) -> None:
+    def bind_target(self, target) -> None:
         """Any name a target binds is an ordinary local value."""
         for node in ast.walk(target):
             if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-                (scope or self.scope).bind(node.id, OTHER)
+                self.bind(node.id, OTHER)
         self.visit(target)
 
     def visit_Import(self, node):
-        self.scope_of[id(node)] = self.scope
         for alias in node.names:
             parts = alias.name.split(".")
-            if parts[0] == "importlib" and alias.asname and len(parts) == 1:
-                self.scope.bind(alias.asname, ("module", "importlib"))
-                continue
-            if parts[0] == "importlib":
-                self.scope.bind(parts[0] if not alias.asname else alias.asname,
-                                ("module", "importlib") if not alias.asname else OTHER)
+            bound = alias.asname or parts[0]
+            if parts[0] in ("importlib", "builtins"):
+                self.bind(bound, ("module", parts[0]) if alias.asname is None or len(parts) == 1 else OTHER)
                 continue
             if parts[0] != PACKAGE:
-                self.scope.bind(alias.asname or parts[0], OTHER)
+                self.bind(bound, OTHER)
                 continue
             if alias.name != self.own and any(is_private(part) for part in parts):
                 self.refused.append(f"import {alias.name}")
             if alias.asname:
-                self.scope.bind(alias.asname, ("module", alias.name) if package_module(alias.name) else OTHER)
+                self.bind(bound, ("module", alias.name) if package_module(alias.name) else OTHER)
             else:
-                self.scope.bind(parts[0], ("module", parts[0]))
+                self.bind(bound, ("module", parts[0]))
 
     def visit_ImportFrom(self, node):
-        self.scope_of[id(node)] = self.scope
         base = self.absolute(node.module, node.level)
         for alias in node.names:
             bound = alias.asname or alias.name
             if base == "importlib" and alias.name == "import_module":
-                self.scope.bind(bound, IMPORT_MODULE)
+                self.bind(bound, IMPORT_MODULE)
+                continue
+            if base == "builtins" and alias.name == "__import__":
+                self.bind(bound, DUNDER_IMPORT)
                 continue
             if base.split(".")[0] != PACKAGE or alias.name == "*":
                 if alias.name != "*":
-                    self.scope.bind(bound, OTHER)
+                    self.bind(bound, OTHER)
                 continue
             target = f"{base}.{alias.name}"
             own = base == self.own or target == self.own
             if not own and (any(is_private(part) for part in base.split(".")) or is_private(alias.name)):
                 self.refused.append(f"from {base} import {alias.name}")
-            self.scope.bind(bound, ("module", target) if package_module(target) else OTHER)
+            self.bind(bound, ("module", target) if package_module(target) else OTHER)
 
     def visit_Global(self, node):
         self.scope.globals.update(node.names)
@@ -861,33 +898,29 @@ class _Binder(ast.NodeVisitor):
         self.scope.nonlocals.update(node.names)
 
     def visit_Assign(self, node):
-        self.scope_of[id(node)] = self.scope
         self.visit(node.value)
         for target in node.targets:
             if isinstance(target, ast.Name):
-                self.scope.bind(target.id, ("alias", node.value, self.scope))
+                self.bind(target.id, ("alias", node.value, self.scope))
                 self.visit(target)
             else:
                 self.bind_target(target)
 
     def visit_AnnAssign(self, node):
-        self.scope_of[id(node)] = self.scope
         if node.value is not None:
             self.visit(node.value)
         self.visit(node.annotation)
         if isinstance(node.target, ast.Name) and node.value is not None:
-            self.scope.bind(node.target.id, ("alias", node.value, self.scope))
+            self.bind(node.target.id, ("alias", node.value, self.scope))
             self.visit(node.target)
         else:
             self.bind_target(node.target)
 
     def visit_AugAssign(self, node):
-        self.scope_of[id(node)] = self.scope
         self.visit(node.value)
         self.bind_target(node.target)
 
     def visit_For(self, node):
-        self.scope_of[id(node)] = self.scope
         self.visit(node.iter)
         self.bind_target(node.target)
         for item in node.body + node.orelse:
@@ -896,63 +929,57 @@ class _Binder(ast.NodeVisitor):
     visit_AsyncFor = visit_For
 
     def visit_withitem(self, node):
-        self.scope_of[id(node)] = self.scope
         self.visit(node.context_expr)
         if node.optional_vars is not None:
             self.bind_target(node.optional_vars)
 
     def visit_ExceptHandler(self, node):
-        self.scope_of[id(node)] = self.scope
         if node.type is not None:
             self.visit(node.type)
         if node.name:
-            self.scope.bind(node.name, OTHER)
+            self.bind(node.name, OTHER)
         for item in node.body:
             self.visit(item)
 
     def visit_NamedExpr(self, node):
-        self.scope_of[id(node)] = self.scope
         self.visit(node.value)
-        self.scope.function_scope().bind(node.target.id, OTHER)
-        self.scope_of[id(node.target)] = self.scope
+        self.bind(node.target.id, OTHER, self.scope.function_scope())
 
     def visit_Delete(self, node):
-        self.scope_of[id(node)] = self.scope
         for target in node.targets:
             self.bind_target(target)
 
     def visit_MatchAs(self, node):
         if node.name:
-            self.scope.bind(node.name, OTHER)
+            self.bind(node.name, OTHER)
         self.generic_visit(node)
 
     def visit_MatchStar(self, node):
         if node.name:
-            self.scope.bind(node.name, OTHER)
+            self.bind(node.name, OTHER)
         self.generic_visit(node)
 
     def visit_MatchMapping(self, node):
         if node.rest:
-            self.scope.bind(node.rest, OTHER)
+            self.bind(node.rest, OTHER)
         self.generic_visit(node)
 
     def function(self, node, arguments, body):
-        self.scope_of[id(node)] = self.scope
         for default in arguments.defaults + [item for item in arguments.kw_defaults if item is not None]:
             self.visit(default)
 
         def inside():
             for argument in arguments.posonlyargs + arguments.args + arguments.kwonlyargs + \
                     [item for item in (arguments.vararg, arguments.kwarg) if item is not None]:
-                self.scope.bind(argument.arg, OTHER)
+                self.bind(argument.arg, OTHER)
             for item in (body if isinstance(body, list) else [body]):
                 self.visit(item)
-        self.within("function", node, inside)
+        self.within("function", node, inside, body if isinstance(body, list) else ())
 
     def visit_FunctionDef(self, node):
         for decorator in node.decorator_list:
             self.visit(decorator)
-        self.scope.bind(node.name, OTHER)
+        self.bind(node.name, OTHER)
         self.function(node, node.args, node.body)
 
     visit_AsyncFunctionDef = visit_FunctionDef
@@ -961,16 +988,13 @@ class _Binder(ast.NodeVisitor):
         self.function(node, node.args, node.body)
 
     def visit_ClassDef(self, node):
-        self.scope_of[id(node)] = self.scope
         for item in node.decorator_list + node.bases + [keyword.value for keyword in node.keywords]:
             self.visit(item)
-        self.scope.bind(node.name, OTHER)
-        self.within("class", node, lambda: [self.visit(item) for item in node.body])
+        self.bind(node.name, OTHER)
+        self.within("class", node, lambda: [self.visit(item) for item in node.body], node.body)
 
     def comprehension(self, node, elements):
-        self.scope_of[id(node)] = self.scope
-        first, *rest = node.generators
-        self.visit(first.iter)
+        self.visit(node.generators[0].iter)
 
         def inside():
             for index, generator in enumerate(node.generators):
@@ -992,89 +1016,177 @@ class _Binder(ast.NodeVisitor):
         self.comprehension(node, [node.key, node.value])
 
 
+def _argument(call, index: int, keyword: str):
+    """The node a call passes for a parameter, by keyword or by position."""
+    for item in call.keywords:
+        if item.arg == keyword:
+            return item.value
+    positional = []
+    for item in call.args:
+        if isinstance(item, ast.Starred):
+            return None
+        positional.append(item)
+    return positional[index] if len(positional) > index else None
+
+
+def _text(node):
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+
 class _Resolver:
-    """What a name or expression denotes at a use site, by Python's rules for local and enclosing names."""
+    """What a name or expression denotes at a use site, by Python's rules for local and enclosing names. Function
+    scopes are flow-insensitive, except that a function writing a global or nonlocal name sees its own earlier
+    definite writes; class bodies resolve in statement order."""
 
     def __init__(self, binder: _Binder):
         self.binder = binder
         self.ambiguous: list[str] = []
 
-    def scope_binding(self, scope: _Scope, name: str, seen: frozenset):
-        meanings = set()
-        for binding in scope.bindings[name]:
-            if binding[0] == "alias":
-                key = (id(binding[1]), name)
-                meanings.add(OTHER if key in seen else self.expression(binding[1], binding[2], seen | {key}))
-            else:
-                meanings.add(binding)
+    def meaning_of(self, binding: _Binding, seen: frozenset):
+        meaning = binding.meaning
+        if meaning[0] != "alias":
+            return meaning
+        key = id(meaning[1])
+        if key in seen:
+            return OTHER
+        return self.expression(meaning[1], meaning[2], seen | {key}, binding.position)
+
+    def merge(self, meanings, name: str):
+        meanings = set(meanings)
         if len(meanings) == 1:
             return meanings.pop()
-        if any(meaning[0] in ("module", "import_module") for meaning in meanings):
+        if any(meaning[0] == "module" or meaning in IMPORTERS or meaning == AMBIGUOUS for meaning in meanings):
             self.ambiguous.append(name)
             return AMBIGUOUS
         return OTHER
 
-    def name(self, scope: _Scope, name: str, seen: frozenset = frozenset()):
-        if name in scope.globals:
-            scope = self.binder.module
-            return self.scope_binding(scope, name, seen) if name in scope.bindings else BUILTIN
-        if name in scope.nonlocals:
-            scope = scope.parent
-            while scope is not None and (scope.kind == "class" or name not in scope.bindings):
-                scope = scope.parent
-            return self.scope_binding(scope, name, seen) if scope is not None else OTHER
-        if name in scope.bindings:
-            return self.scope_binding(scope, name, seen)
+    def everything(self, scope: _Scope, name: str, seen: frozenset):
+        return self.merge([self.meaning_of(binding, seen) for binding in scope.bindings[name]], name)
+
+    def in_order(self, bindings, position, fallback, name: str, seen: frozenset):
+        """The binding in effect at `position` among statements that run in order. A later binding is never used;
+        one inside a nested block may not have run, so it is merged with what came before it."""
+        earlier = [binding for binding in bindings if binding.position < position]
+        definite = [binding for binding in earlier if binding.direct]
+        if definite:
+            last = max(definite, key=lambda binding: binding.position)
+            chosen = [last] + [binding for binding in earlier if not binding.direct and binding.position > last.position]
+            return self.merge([self.meaning_of(binding, seen) for binding in chosen], name)
+        if not earlier:
+            return fallback()
+        return self.merge([self.meaning_of(binding, seen) for binding in earlier] + [fallback()], name)
+
+    def enclosing(self, scope: _Scope, name: str, seen: frozenset):
         scope = scope.parent
         while scope is not None:
             if scope.kind != "class" and name in scope.bindings:
-                return self.scope_binding(scope, name, seen)
+                return self.everything(scope, name, seen)
             scope = scope.parent
         return BUILTIN
 
-    def expression(self, node, scope: _Scope, seen: frozenset = frozenset()):
+    def name(self, scope: _Scope, name: str, seen: frozenset = frozenset(), position=(0, 0)):
+        if name in scope.globals or name in scope.nonlocals:
+            target = scope.target_of(name)
+            own = [binding for binding in target.bindings[name] if binding.writer is scope]
+
+            def whole():
+                if name in target.bindings:
+                    return self.everything(target, name, seen)
+                return BUILTIN if name in scope.globals else OTHER
+            return self.in_order(own, position, whole, name, seen) if own else whole()
+        if scope.kind == "class" and name in scope.bindings:
+            return self.in_order(scope.bindings[name], position, lambda: self.enclosing(scope, name, seen), name,
+                                 seen)
+        if name in scope.bindings:
+            return self.everything(scope, name, seen)
+        return self.enclosing(scope, name, seen)
+
+    def imported(self, call, scope: _Scope, seen: frozenset, position):
+        """("resolved", imported module, module the call returns), ("deferred", None, None), or None for a call that
+        is not import_module or __import__."""
+        function = self.expression(call.func, scope, seen, position)
+        if function not in IMPORTERS and not (isinstance(call.func, ast.Name) and call.func.id == "__import__" and
+                                              function == BUILTIN):
+            return None
+        deferred = ("deferred", None, None)
+        if function == IMPORT_MODULE:
+            name = _text(_argument(call, 0, "name"))
+            if name is None:
+                return deferred
+            if not name.startswith("."):
+                return ("resolved", name, name)
+            package = _text(_argument(call, 1, "package"))
+            stripped = name.lstrip(".")
+            if package is None:
+                return deferred
+            parts, level = package.split("."), len(name) - len(stripped)
+            if level - 1 >= len(parts):
+                return deferred
+            dotted = ".".join(parts[: len(parts) - (level - 1)] + ([stripped] if stripped else []))
+            return ("resolved", dotted, dotted)
+        name = _text(_argument(call, 0, "name"))
+        level_node = _argument(call, 4, "level")
+        if name is None or (level_node is not None and not (isinstance(level_node, ast.Constant) and
+                                                             type(level_node.value) is int)):
+            return deferred
+        level = 0 if level_node is None else level_node.value
+        if level:
+            namespace = _argument(call, 1, "globals")
+            if not (isinstance(namespace, ast.Call) and isinstance(namespace.func, ast.Name) and
+                    namespace.func.id == "globals" and self.name(scope, "globals", seen, position) == BUILTIN):
+                return deferred
+            dotted = self.binder.absolute(name or None, level)
+        else:
+            dotted = name
+        fromlist = _argument(call, 3, "fromlist")
+        empty = fromlist is None or (isinstance(fromlist, ast.Constant) and not fromlist.value) or \
+            (isinstance(fromlist, (ast.List, ast.Tuple)) and not fromlist.elts)
+        return ("resolved", dotted, dotted.split(".")[0] if empty else dotted)
+
+    def expression(self, node, scope: _Scope, seen: frozenset = frozenset(), position=(0, 0)):
         if isinstance(node, ast.Name):
-            return self.name(scope, node.id, seen)
+            return self.name(scope, node.id, seen, position)
         if isinstance(node, ast.Attribute):
-            base = self.expression(node.value, scope, seen)
-            if base[0] == "module" and base[1] == "importlib" and node.attr == "import_module":
+            base = self.expression(node.value, scope, seen, position)
+            if base == ("module", "importlib") and node.attr == "import_module":
                 return IMPORT_MODULE
+            if base == ("module", "builtins") and node.attr == "__import__":
+                return DUNDER_IMPORT
             if base[0] == "module" and package_module(f"{base[1]}.{node.attr}"):
                 return ("module", f"{base[1]}.{node.attr}")
+            return OTHER
+        if isinstance(node, ast.Call):
+            imported = self.imported(node, scope, seen, position)
+            if imported and imported[0] == "resolved" and package_module(imported[2]):
+                return ("module", imported[2])
         return OTHER
 
 
-def private_package_accesses(source: str, own: str = UNIT_MODULE) -> list[str]:
-    """Each place `source` reaches a private name of another module of the package (R6).
-
-    Names resolve within Python's lexical scopes. A name denotes a dependency module only where every binding of it
-    in its scope is an import of that module or a simple assignment of a name or qualified chain that denotes it; any
-    other binding (a parameter, an assignment of anything else, an except, for, or with target, a walrus, a def or
-    class, a comprehension variable, a match capture, an import of something else) makes it an ordinary value. A name
-    bound both ways is ambiguous and is not refused (Residuals). The check refuses: an import of a `_`-prefixed name or
-    module from the package; a `_`-prefixed attribute on an expression denoting another package module; `getattr` or
-    `hasattr` with a constant `_`-prefixed name, `vars(...)[...]`, `vars(...).get`, `__dict__[...]`, or `__dict__.get`
-    on one; and `importlib.import_module` or `__import__`, by any alias, of a literal private package module. The
-    unit's own names, imported or not, are allowed. Names computed at run time and lookups through `sys.modules` are
-    not visible here (Residuals)."""
+def _analysis(source: str, own: str = UNIT_MODULE):
     tree = ast.parse(source)
-    binder = _Binder(own)
-    binder.visit(tree)
+    binder = _Binder(own, tree)
+    for item in tree.body:
+        binder.visit(item)
     resolver = _Resolver(binder)
     found = list(binder.refused)
 
+    def position(node):
+        statement = binder.statement_of.get(id(node))
+        return (statement.lineno, statement.col_offset) if statement is not None else (0, 0)
+
     def other_module(node, scope):
-        meaning = resolver.expression(node, scope)
+        meaning = resolver.expression(node, scope, frozenset(), position(node))
         if meaning[0] == "module" and meaning[1] != own and meaning[1].split(".")[0] == PACKAGE and \
                 package_module(meaning[1]):
             return meaning[1]
         return None
 
     def private_constant(node) -> bool:
-        return isinstance(node, ast.Constant) and isinstance(node.value, str) and is_private(node.value)
+        return _text(node) is not None and is_private(node.value)
 
     def builtin(node, scope, name: str) -> bool:
-        return isinstance(node, ast.Name) and node.id == name and resolver.name(scope, name) == BUILTIN
+        return isinstance(node, ast.Name) and node.id == name and \
+            resolver.name(scope, name, frozenset(), position(node)) == BUILTIN
 
     def namespace_module(node, scope):
         # vars(M) or M.__dict__
@@ -1083,12 +1195,6 @@ def private_package_accesses(source: str, own: str = UNIT_MODULE) -> list[str]:
         if isinstance(node, ast.Attribute) and node.attr == "__dict__":
             return other_module(node.value, scope)
         return None
-
-    def private_module_text(text: str) -> bool:
-        stripped = text.lstrip(".")
-        dotted = binder.absolute(stripped, len(text) - len(stripped)) if text.startswith(".") else text
-        parts = dotted.split(".")
-        return parts[0] == PACKAGE and dotted != own and any(is_private(part) for part in parts)
 
     for node in ast.walk(tree):
         scope = binder.scope_of.get(id(node))
@@ -1108,27 +1214,41 @@ def private_package_accesses(source: str, own: str = UNIT_MODULE) -> list[str]:
             if isinstance(function, ast.Attribute) and function.attr == "get" and node.args and \
                     private_constant(node.args[0]) and namespace_module(function.value, scope):
                 found.append(f"{namespace_module(function.value, scope)} namespace get {node.args[0].value!r}")
-            importer = resolver.expression(function, scope) == IMPORT_MODULE or builtin(function, scope,
-                                                                                         "__import__")
-            if importer and node.args and isinstance(node.args[0], ast.Constant) and \
-                    isinstance(node.args[0].value, str) and private_module_text(node.args[0].value):
-                found.append(f"import of {node.args[0].value!r}")
+            imported = resolver.imported(node, scope, frozenset(), position(node))
+            if imported and imported[0] == "resolved":
+                parts = imported[1].split(".")
+                if parts[0] == PACKAGE and imported[1] != own and any(is_private(part) for part in parts):
+                    found.append(f"import of {imported[1]!r}")
         elif isinstance(node, ast.Subscript) and private_constant(node.slice) and namespace_module(node.value, scope):
             found.append(f"{namespace_module(node.value, scope)} namespace [{node.slice.value!r}]")
-    return found
+    return found, sorted(set(resolver.ambiguous))
+
+
+def private_package_accesses(source: str, own: str = UNIT_MODULE) -> list[str]:
+    """Each place `source` reaches a private name of another module of the package (R6).
+
+    Names resolve within Python's lexical scopes. A name denotes a dependency module only where its bindings in effect
+    are imports of that module, simple assignments of a name, qualified chain, or literal import call that denotes it,
+    or that chain or call itself; any other binding (a parameter, an assignment of anything else, an except, for, or
+    with target, a walrus, a def or class, a comprehension variable, a match capture, an import of something else)
+    makes it an ordinary value. Function bodies are flow-insensitive: a name bound anywhere in a function is local
+    throughout it, except that a function that writes a global or nonlocal name sees its own earlier definite writes.
+    Class bodies resolve in statement order, never from a later binding. A name bound both ways is ambiguous and is not
+    refused (Residuals).
+
+    The check refuses an import of a `_`-prefixed name or module from the package; a `_`-prefixed attribute on an
+    expression denoting another package module; `getattr` or `hasattr` with a constant `_`-prefixed name,
+    `vars(...)[...]`, `vars(...).get`, `__dict__[...]`, or `__dict__.get` on one; and an `importlib.import_module` or
+    `__import__` call, by any alias, with a literal private package module, passed by position or keyword and with a
+    relative name resolved against its literal package. A relative name whose package is not literal is left to
+    review. The unit's own names are allowed. Names computed at run time and lookups through `sys.modules` are not
+    visible here (Residuals)."""
+    return _analysis(source, own)[0]
 
 
 def ambiguous_package_bindings(source: str, own: str = UNIT_MODULE) -> list[str]:
-    """Names the checker could not resolve because they are bound both to a module and to something else."""
-    tree = ast.parse(source)
-    binder = _Binder(own)
-    binder.visit(tree)
-    resolver = _Resolver(binder)
-    for node in ast.walk(tree):
-        scope = binder.scope_of.get(id(node))
-        if scope is not None and isinstance(node, ast.Attribute) and is_private(node.attr):
-            resolver.expression(node.value, scope)
-    return sorted(set(resolver.ambiguous))
+    """Names the checker left unresolved because they may be bound both to a module and to something else."""
+    return _analysis(source, own)[1]
 
 
 # Sources the checker must refuse, and sources it must allow, so a gap in it cannot pass silently. The allowed ones
@@ -1168,6 +1288,32 @@ PRIVATE_ACCESS_SOURCES = (
     "from . import summary_contract\ndef outer():\n    def inner():\n        return summary_contract._encode\n    return inner",
     "from . import summary_contract\ndef read():\n    global alias\n    alias = summary_contract\n"
     "alias = summary_contract\nalias._encode",
+    # Literal dynamic imports, by keyword, through the built-in importer, and as assignments (Gate B round 3: Heart
+    # Rate M01 and M02, Weight X12 and X18, Steps literal-private-keyword).
+    "from importlib import import_module\ndef read():\n"
+    "    import_module(name='activity_tracker_portal._interpret_projection_json')",
+    "import importlib\nimportlib.import_module(name='activity_tracker_portal._interpret_projection_json')",
+    "from builtins import __import__ as _load\ndef read():\n    _load('activity_tracker_portal._interpret_projection_json')",
+    "import builtins\nbuiltins.__import__('activity_tracker_portal._interpret_projection_json')",
+    "import importlib\nimportlib.import_module(package='activity_tracker_portal', name='._interpret_projection_json')",
+    "__import__('_interpret_projection_json', globals(), None, (), 1)",
+    "from importlib import import_module as _load_module\n"
+    "_private = _load_module(name='activity_tracker_portal._interpret_projection_json')",
+    "from importlib import import_module as _load_module\n_shared = _load_module(name='activity_tracker_portal.summary_contract')\n"
+    "_lookup = _shared._encode",
+    "_shared = __import__('activity_tracker_portal.summary_contract', fromlist=['build_summary'])\n_shared._encode",
+    "_package = __import__('activity_tracker_portal.summary_contract')\n_package.summary_contract._encode",
+    # A class body after its own import of the dependency; global and nonlocal writes in the function that uses them
+    # (Gate B round 3: Sleep).
+    "class _Tools:\n    from . import summary_contract as reader\n    found = reader._encode",
+    "def read(given):\n    reader = None\n    def normalize():\n        nonlocal reader\n"
+    "        from . import summary_contract as reader\n        return reader._condition_names(given)\n    return normalize()",
+    "from . import summary_contract as _summary\ndef read(given):\n    reader = None\n    def normalize():\n"
+    "        nonlocal reader\n        reader = _summary\n        return reader._condition_names(given)\n    return normalize()",
+    "reader = None\ndef read(given):\n    global reader\n    from . import summary_contract as reader\n"
+    "    return reader._condition_names(given)",
+    "from . import summary_contract as _summary\nreader = None\ndef read(given):\n    global reader\n    reader = _summary\n"
+    "    return reader._condition_names(given)",
 )
 PUBLIC_ACCESS_SOURCES = (
     "from . import summary_contract\nsummary_contract.build_summary",
@@ -1204,6 +1350,23 @@ PUBLIC_ACCESS_SOURCES = (
     "import importlib\nimportlib.import_module('activity_tracker_portal.summary_contract')",
     "from importlib import import_module as _load_module\n_load_module('json')",
     "from importlib import import_module\nimport_module('activity_tracker_portal.compose_heart_rate_range')",
+    # Gate B round 3: relative imports anchored outside the package (Heart Rate C07, Steps stdlib-relative-import);
+    # a relative name with no literal package, left to review; the built-in importer on a public module.
+    "from importlib import import_module\ndef read():\n    import_module('._parser', 're')",
+    "import importlib\nimportlib.import_module('._compiler', package='re')",
+    "from importlib import import_module\ndef read(package):\n    import_module('._interpret_projection_json', package)",
+    "_package = __import__('activity_tracker_portal.summary_contract')\n_package.summary_contract.build_summary",
+    # Class bodies run in order: a use before the class's own later import (Heart Rate C06, Weight X11).
+    "import hashlib\nclass _Local:\n    @staticmethod\n    def _digest(data):\n        return hashlib.sha256(data).hexdigest()\n"
+    "reader = _Local\nclass _Tools:\n    digest = staticmethod(reader._digest)\n    from . import summary_contract as reader",
+    "class _Recipe:\n    def _weight(self):\n        return 1\n_recipe = _Recipe()\nclass _Reader:\n"
+    "    record_type = _recipe._weight()\n    from . import summary_contract as _recipe",
+    # A global or nonlocal name rebound, by the function that uses it, to the unit's own reader (Sleep).
+    "from . import summary_contract as _summary\nclass _Decimal:\n    def _read(self, text):\n        return text\n"
+    "def read(text):\n    reader = _summary\n    def parse():\n        nonlocal reader\n        reader = _Decimal()\n"
+    "        return reader._read(text)\n    return parse()",
+    "from . import summary_contract as _summary\nclass _Decimal:\n    def _read(self, text):\n        return text\n"
+    "reader = _summary\ndef read(text):\n    global reader\n    reader = _Decimal()\n    return reader._read(text)",
     # A name bound to a module on one path and to something else on another is ambiguous: deferred to review.
     "from . import summary_contract\ndef read(flag):\n    reader = summary_contract if flag else None\n"
     "    return reader._encode",
@@ -1254,10 +1417,17 @@ def module_exception_classes() -> list[type]:
             if isinstance(value, type) and issubclass(value, BaseException) and value.__module__ == unit.__name__]
 
 
-# The published refusals and the unit's public failure are built through their documented constructor, which takes the
-# failure name; every other exception class is allocated without calling any constructor of its own (R11).
+# How an exception is built depends on what its class is, not on its ancestry (R11). A class private to the unit, or a
+# synthetic subclass of one, is allocated by its own built-in allocator, even when it derives from the public failure.
+# Only the documented published classes, and synthetic subclasses of them, use the documented constructor, which takes a
+# valid failure name. Arguments are set and read back through the base exception's own descriptor.
 DOCUMENTED = ((RangeSummaryFailure, "range-input-invalid"), (SummaryContractFailure, "summary-input-invalid"),
               (HeartRateRangeFailure, INVALID))
+
+
+def implementation_private(cls: type) -> bool:
+    """Whether `cls` is, or derives from, a class private to the unit's module."""
+    return any(klass.__module__ == unit.__name__ and klass.__name__.startswith("_") for klass in cls.__mro__)
 
 
 def allocate(cls: type):
@@ -1271,24 +1441,39 @@ def allocate(cls: type):
     raise TypeError(f"no built-in allocator for {cls.__name__}")
 
 
-def forge(cls: type, *args):
-    """An instance of `cls` whose `args` are exactly `args`, checked to be of that exact type.
+def stored_failure(value) -> bool:
+    """Whether `value` stores a `failure` attribute in its instance dictionary, so it can be replaced or removed. A
+    representation that keeps the name only in `args`, or exposes it as a read-only property, does not."""
+    try:
+        return "failure" in object.__getattribute__(value, "__dict__")
+    except AttributeError:
+        return False
 
-    A published refusal, the unit's public failure, and their subclasses go through the documented constructor; with
-    other arguments than one name, `args` are then set and the `failure` attribute removed. Any other class, the unit's
-    private refusal included, is allocated without its own `__new__` or `__init__`."""
-    documented = next((name for base, name in DOCUMENTED if issubclass(cls, base)), None)
+
+def forge(cls: type, *args):
+    """An instance of `cls` whose base `args` are exactly `args`, checked to be of that exact type.
+
+    A documented published class, or a synthetic subclass of one, is built through its documented constructor with a
+    valid failure name; its `args` are then set through the base descriptor, and a stored `failure` attribute, where the
+    representation has one, is set to a single argument or removed. Any other class, the unit's private refusal and its
+    subclasses included, is allocated without its own `__new__` or `__init__`."""
+    documented = None if implementation_private(cls) else \
+        next((name for base, name in DOCUMENTED if issubclass(cls, base)), None)
     if documented is not None:
-        single = len(args) == 1 and isinstance(args[0], str)
-        value = cls(args[0] if single else documented)
-        if not single:
-            BaseException.args.__set__(value, args)
-            object.__delattr__(value, "failure")
+        value = cls(documented)
+        BaseException.args.__set__(value, args)
+        if stored_failure(value):
+            if len(args) == 1:
+                object.__setattr__(value, "failure", args[0])
+            else:
+                object.__delattr__(value, "failure")
     else:
         value = allocate(cls)
         BaseException.args.__set__(value, args)
     if type(value) is not cls:
         raise TypeError(f"forging {cls.__name__} gave {type(value).__name__}")
+    if BaseException.args.__get__(value) != args:
+        raise TypeError(f"forging {cls.__name__} did not keep its arguments")
     return value
 
 
@@ -1614,7 +1799,7 @@ def marker_failure_cases() -> list:
         ("unsupported derivation", UNSUPPORTED,
          days(earlier, missing, forged(marked, derivation_version=MARKER_DERIVATION)), None, ()),
         ("summarize_range raises a ValueError", VIOLATED, marker_arguments(),
-         raising(lambda: ValueError(MARKER_TEXT, payload)), (payload,)),
+         raising(ValueError(MARKER_TEXT, payload)), (payload,)),
         ("summarize_range returns a subclass", VIOLATED, marker_arguments(), returning(as_subclass), ()),
     ]
     return cases
@@ -1854,12 +2039,18 @@ class Checks(unittest.TestCase):
     def captured(self, arguments: dict, stand_in=None) -> HeartRateRangeFailure:
         # assertRaises clears the traceback, so the failure is caught by hand while its traceback is attached.
         context = summarize_stand_in(stand_in) if stand_in is not None else contextlib.nullcontext([])
+        before = len(getattr(stand_in, "raised", ()))
         with context as calls:
             try:
                 compose_heart_rate_range(**arguments)
             except HeartRateRangeFailure as failure:
                 if stand_in is not None:
                     self.assertTrue(calls, "the stand-in was not called through its module")
+                if hasattr(stand_in, "raised"):
+                    # The stand-in raised exactly one object in this call, and it is the one prepared for it.
+                    self.assertEqual(len(stand_in.raised), before + 1)
+                    if stand_in.prepared is not None:
+                        self.assertIs(stand_in.raised[-1], stand_in.prepared)
                 return failure
         self.fail("compose_heart_rate_range did not raise HeartRateRangeFailure")
 
@@ -1910,7 +2101,7 @@ class Checks(unittest.TestCase):
                         failure = self.captured(arguments, stand_in)
                 else:
                     try:
-                        raise RangeSummaryFailure(MARKER_TEXT)
+                        raise forge(RangeSummaryFailure, MARKER_TEXT)
                     except RangeSummaryFailure:
                         failure = self.captured(arguments, stand_in)
                 self.check_failure(failure, expected, arguments, extra)
@@ -3228,7 +3419,7 @@ class R11FailureBoundary(Checks):
 
                             def call():
                                 if phase == "summarize_range":
-                                    with summarize_stand_in(raising(lambda: raised)) as calls:
+                                    with summarize_stand_in(raising(raised)) as calls:
                                         with self.assertRaises(subtype) as caught:
                                             compose(WEEK, [day])
                                     self.assertEqual(len(calls), 1)
@@ -3334,10 +3525,23 @@ class R11FailureBoundary(Checks):
         # A stand-in that raises exactly RangeSummaryFailure, whatever it carries, is input-invalid, unread. Each one
         # is built through the documented constructor before the call; malformed ones then lose their args or failure.
         payload = {"synthetic": MARKER_TEXT}
+        def empty_args():
+            # (a) An exact refusal whose args are empty, its failure attribute, where stored, kept.
+            value = RangeSummaryFailure("range-input-invalid")
+            BaseException.args.__set__(value, ())
+            return value
+
+        def no_failure_attribute():
+            # (b) An exact refusal whose stored failure attribute, where its representation has one, is removed.
+            value = RangeSummaryFailure("range-input-invalid")
+            if stored_failure(value):
+                object.__delattr__(value, "failure")
+            return value
+
         builders = [lambda: RangeSummaryFailure("range-input-invalid"), lambda: RangeSummaryFailure("range-period-invalid"),
-                    lambda: RangeSummaryFailure(payload), lambda: forge(RangeSummaryFailure),
+                    lambda: forge(RangeSummaryFailure, payload), lambda: forge(RangeSummaryFailure),
                     lambda: forge(RangeSummaryFailure, MARKER_TEXT, MARKER_DATE),
-                    lambda: RangeSummaryFailure(VIOLATED)]
+                    lambda: forge(RangeSummaryFailure, VIOLATED), empty_args, no_failure_attribute]
         for number, build in enumerate(builders):
             for days in ([good], [good, unsupported]):
                 with self.subTest(stand_in=number, days=len(days)):
@@ -3358,7 +3562,8 @@ class R11FailureBoundary(Checks):
                 value = RangeSummaryFailure("range-input-invalid")
                 recorder = recording_object(calls)
                 BaseException.args.__set__(value, (recorder,))
-                value.failure = recorder
+                if stored_failure(value):
+                    object.__setattr__(value, "failure", recorder)
                 behaviour = raising(value)
                 with summarize_stand_in(behaviour):
                     self.refused(INVALID, WEEK, days)
@@ -3523,13 +3728,19 @@ class R11FailureBoundary(Checks):
             with self.subTest(range_refusal=len(days)):
                 self.refused(INVALID, WEEK, days)
         self.refused(INVALID, custom(date(2026, 11, 25), TODAY), [unsupported])
-        with summarize_stand_in(raising(lambda: RangeSummaryFailure("range-input-invalid"))):
+        refusal = RangeSummaryFailure("range-input-invalid")
+        behaviour = raising(refusal)
+        with summarize_stand_in(behaviour):
             self.refused(INVALID, WEEK, [good, unsupported, bad_body])
+        self.raised_exactly(behaviour, refusal)
         # An unexpected exception or result from summarize_range comes before an unsupported version too (settles).
         with summarize_stand_in(returning(as_subclass)):
             self.refused(VIOLATED, WEEK, [good, unsupported, bad_body])
-        with summarize_stand_in(raising(lambda: ValueError(MARKER_TEXT))):
+        defect = ValueError(MARKER_TEXT)
+        behaviour = raising(defect)
+        with summarize_stand_in(behaviour):
             self.refused(VIOLATED, WEEK, [unsupported])
+        self.raised_exactly(behaviour, defect)
         # An unsupported version comes before every body or digest fault, on any day, in either order.
         for fault in (bad_body, bad_digest, forged(later, body=None, digest=None),
                       with_body(make_day(DaySpec(date(2026, 11, 26), "missing")), body_of(1, 70, 70, 70))):
@@ -3549,7 +3760,7 @@ class R11FailureBoundary(Checks):
             (INVALID, lambda: {"period": WEEK, "days": [good, good]}, None),
             (UNSUPPORTED, lambda: {"period": WEEK, "days": [forged(good, derivation_version=MARKER_DERIVATION)]},
              None),
-            (VIOLATED, lambda: {"period": WEEK, "days": [good]}, raising(lambda: ValueError(MARKER_TEXT))),
+            (VIOLATED, lambda: {"period": WEEK, "days": [good]}, raising(ValueError(MARKER_TEXT))),
         ]
         for expected, arguments_factory, stand_in in cases:
             with self.subTest(expected=expected, stand_in=stand_in is not None):
