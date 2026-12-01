@@ -2,7 +2,7 @@
 
 **Status:** Draft approved by the Operator on 2026-12-01, including every decision below as recommended (Decision 2: colliding dates are all withheld); the executable pack adds the refinements its tests pin down. Freeze and later lifecycle state are recorded by Vouch (`python3 vouch.lock status --root .vouch`), not in this file.
 
-**Acceptance owner:** Operator, who approves the draft semantics. **Pack drafter:** Claude. **Implementer after freeze:** GPT 6.1 Sol through a T3 delegated task. **Approver for freeze, implementation review, merge, and publication:** GPT 6 Astra through a T3 delegated task, as a separate agent from the drafter and implementer.
+**Acceptance owner:** Operator, who approves the draft semantics. **Pack drafter:** Claude. **Implementer after freeze:** GPT 6.1 Sol through a T3 delegated task. **Approver for freeze, implementation review, merge, and publication:** GPT 6.2 Astra through a T3 delegated task, as a separate agent from the drafter and implementer.
 
 This unit carries the `compose-sleep-range` Governed Scope contract, version 1, in `governance/scopes/compose-sleep-range.1.json`. It is a leaf. It depends on the published `range-summary-contract@1`, `derive-sleep-summary@1`, and `summary-contract@1` (Decision 12). `portal-state-presentation` depends on it.
 
