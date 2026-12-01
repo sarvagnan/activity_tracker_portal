@@ -92,7 +92,12 @@ class ComposeSleepRangeContractTest(unittest.TestCase):
         self.assertIn(f"`FAILURES = ({failures})`", spec)
         self.assertIn('`COMPOSITION_VERSION = "compose-sleep-range@1"`', spec)
         self.assertIn("- `composition_version`: `COMPOSITION_VERSION`;", spec)
-        self.assertIn("`total`: the `SleepFigures` summed over `summed_days`, or `None`", spec)
+        self.assertIn("`total`: the `SleepFigures` summed over every entry whose `figures` is not `None`, or `None`",
+                      spec)
+        for name in ("SleepFigures", "SleepDay", "SleepRange", "SleepRangeFailure"):
+            self.assertIn(f"`{name}`", spec)
+        self.assertIn("- `days`: one `SleepDay` per given `RangeDay`, ascending by date.", spec)
+        self.assertIn("Processor versions are not checked.", spec)
         self.assertIn("`test_reprs_carry_no_dates_or_health_values`", spec)
         self.assertIn('`SUPPORTED_DERIVATION_VERSIONS = ("derive-sleep-summary@1",)`', spec)
         self.assertIn("`STAGE_CODES = (" + ", ".join(str(code) for code in STAGE_CODES) + ")`", spec)
@@ -124,7 +129,8 @@ class ComposeSleepRangeContractTest(unittest.TestCase):
         self.assertEqual(numbers, list(range(1, len(numbers) + 1)))
         items = re.split(r"^\d+\. \*\*", section, flags=re.MULTILINE)[1:]
         for item in items:
-            self.assertIn("**Recommended:**", item, item.splitlines()[0])
+            self.assertRegex(item, r"\*\*Recommended(, amended at Gate A on \d{4}-\d{2}-\d{2} after the "
+                                   r"recommendation reviewers' takes)?:\*\*", item.splitlines()[0])
             self.assertIn("Alternative", item, item.splitlines()[0])
         # A draft records recommendations only; the Operator's choices come at Gate A.
         for label in ("**Settled (", "Operator decision", "Operator's choice"):
@@ -159,6 +165,22 @@ class ComposeSleepRangeContractTest(unittest.TestCase):
                        'vars(failure) == {"failure": failure}', "__cause__", "__context__",
                        "never inspects", "capture_locals=True"):
             self.assertIn(phrase, section)
+
+    def test_gate_a_amendments_are_recorded(self) -> None:
+        spec = spec_text()
+        contract = load(CONTRACT_PATH)
+        # Every amendment note uses the one recorded wording.
+        for note in re.findall(r"amended at Gate A[^.;:]*", spec):
+            self.assertTrue(note.startswith("amended at Gate A on 2026-12-01 after the recommendation reviewers' takes"),
+                            note)
+        # No wall-clock limit is pinned, and no private summary_contract helper is relied on.
+        scale = spec.split("### R13 — ", 1)[1].split("\n### ", 1)[0]
+        self.assertIn("asserts no duration", scale)
+        self.assertNotIn("_load_object", spec)
+        # refresh-summary-state never calls a compose unit.
+        caller = next(item for item in contract["inputs"] if item["name"] == "daily_sleep_summaries")["description"]
+        self.assertIn("portal-state-presentation", caller)
+        self.assertIn("refresh-summary-state never calls this unit", caller)
 
     def test_scope_map_row_does_not_contradict_contract(self) -> None:
         contract = load(CONTRACT_PATH)

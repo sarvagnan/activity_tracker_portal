@@ -40,7 +40,7 @@ OUTPUTS = ["heart_rate_range", "heart_rate_range_failure"]
 CALL_SHAPE = "`compose_heart_rate_range(*, period, days) -> HeartRateRange`"
 CONSTANTS = (
     '`COMPOSITION_VERSION = "compose-heart-rate-range@1"`',
-    '`DERIVATION_VERSIONS = ("derive-heart-rate-summary@1",)`',
+    '`SUPPORTED_DERIVATION_VERSIONS = ("derive-heart-rate-summary@1",)`',
     '`FAILURES = ("heart-rate-range-input-invalid", "heart-rate-range-derivation-unsupported", '
     '"heart-rate-range-invariant-violated")`',
 )
@@ -53,7 +53,12 @@ BODY_KEYS = (
     "sample_count",
     "sum_beats_per_minute",
 )
-VALUES = ("SamplePopulation(", "DailyPopulation(", "HeartRateRange(", "HeartRateRangeFailure(")
+VALUES = (
+    "SamplePopulation(",
+    "HeartRateDay(local_date, primary_state, evidence_conditions, publication_conditions, population)",
+    "HeartRateRange(composition_version, range_summary, days, population)",
+    "HeartRateRangeFailure(",
+)
 
 
 def load(path: str) -> dict:
@@ -157,6 +162,8 @@ class ComposeHeartRateRangeContractTest(unittest.TestCase):
             self.assertIn(name, range_summary_contract.__all__)
             self.assertIn(f"`{name}", spec)
         self.assertIn("valued_dates", spec)
+        self.assertIn("body_sha256", spec)
+        self.assertIn("PUBLICATION_CONDITIONS", spec)
         for name in ("HealthSummary", "SummaryHeader", "Coverage", "DataWatermark", "DeliveryPosition"):
             self.assertTrue(hasattr(summary_contract, name), name)
             self.assertIn(f"`{name}`", spec)

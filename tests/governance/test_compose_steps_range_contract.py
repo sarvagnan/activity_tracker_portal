@@ -39,9 +39,11 @@ DEPENDENCIES = [
 INPUTS = ["range_period", "daily_steps_summaries", "publication_conditions"]
 OUTPUTS = ["steps_range", "steps_range_failure"]
 CALL_SHAPE = "compose_steps_range(*, period, days) -> StepsRange"
-STEPS_RANGE_FIELDS = ("composition_version", "range_summary", "total_steps", "daily_steps")
-DAILY_STEPS_FIELDS = ("local_date", "steps")
-SHARED_TESTS = ("test_reprs_carry_no_dates_or_health_values",)
+STEPS_RANGE_FIELDS = ("composition_version", "range_summary", "days", "total_steps")
+STEPS_DAY_FIELDS = ("local_date", "primary_state", "evidence_conditions", "publication_conditions", "steps")
+SHARED_TESTS = ("test_reprs_carry_no_dates_or_health_values", "test_failures_follow_the_shared_precedence")
+AMENDMENT_MARKER = "amended at Gate A on 2026-12-01 after the recommendation reviewers' takes"
+STALE_PHRASES = ("if the Operator agrees", "could also say", "for the Operator to apply", "For the drafter to apply")
 
 
 def load(path: str) -> dict:
@@ -98,7 +100,12 @@ class ComposeStepsRangeContractTest(unittest.TestCase):
         self.assertIn(CALL_SHAPE, spec)
         for field in STEPS_RANGE_FIELDS:
             self.assertIn(f"`{field}`", spec)
-        self.assertIn("`DailySteps(" + ", ".join(DAILY_STEPS_FIELDS) + ")`", spec)
+        self.assertIn("`StepsDay(" + ", ".join(STEPS_DAY_FIELDS) + ")`", spec)
+        self.assertNotIn("DailySteps(local_date, steps)`:", spec)
+        self.assertIn("Processor versions are not checked", spec)
+        self.assertIn("`datetime.timezone.utc`", spec)
+        for phrase in STALE_PHRASES:
+            self.assertNotIn(phrase, spec)
         for name in SHARED_TESTS:
             self.assertIn(f"`{name}`", spec)
         for heading in (
@@ -131,8 +138,10 @@ class ComposeStepsRangeContractTest(unittest.TestCase):
         self.assertEqual(numbers, list(range(1, len(numbers) + 1)))
         items = re.split(r"^\d+\. \*\*", section, flags=re.MULTILINE)[1:]
         for item in items:
-            self.assertIn("**Recommended:**", item, item.splitlines()[0])
+            self.assertRegex(item, r"\*\*Recommended( \([^)]*\))?:\*\*", item.splitlines()[0])
             self.assertIn("Alternative", item, item.splitlines()[0])
+        amended = [int(n) for n, body in zip(numbers, items) if AMENDMENT_MARKER in body]
+        self.assertEqual(amended, [1, 4, 7, 10, 12])
 
     def test_dependency_names_are_published_names(self) -> None:
         from activity_tracker_portal import derive_daily_steps, range_summary_contract, summary_contract

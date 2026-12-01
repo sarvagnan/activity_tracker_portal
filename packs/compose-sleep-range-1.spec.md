@@ -1,10 +1,10 @@
 # Draft acceptance pack — `compose-sleep-range@1`
 
-**Status:** Draft approved by the Operator on 2026-12-01, including every decision below as recommended (Decision 2: colliding dates are all withheld); the executable pack adds the refinements its tests pin down. Freeze and later lifecycle state are recorded by Vouch (`python3 vouch.lock status --root .vouch`), not in this file.
+**Status:** Draft approved by the Operator on 2026-12-01, including every decision below as recommended (Decision 2: colliding dates are all withheld); the executable pack adds the refinements its tests pin down. Amended at Gate A on 2026-12-01 after the recommendation reviewers' takes (GPT 6.2 Astra, Claude Fable, Gemini Neon): one entry for every given day with its state and conditions, stricter body readers, one input rule across the four compose units, and corrected failure wording. Freeze and later lifecycle state are recorded by Vouch (`python3 vouch.lock status --root .vouch`), not in this file.
 
 **Acceptance owner:** Operator, who approves the draft semantics. **Pack drafter:** Claude. **Implementer after freeze:** GPT 6.1 Sol through a T3 delegated task. **Approver for freeze, implementation review, merge, and publication:** GPT 6.2 Astra through a T3 delegated task, as a separate agent from the drafter and implementer.
 
-This unit carries the `compose-sleep-range` Governed Scope contract, version 1, in `governance/scopes/compose-sleep-range.1.json`. It is a leaf. It depends on the published `range-summary-contract@1`, `derive-sleep-summary@1`, and `summary-contract@1` (Decision 12). `portal-state-presentation` depends on it.
+This unit carries the `compose-sleep-range` Governed Scope contract, version 1, in `governance/scopes/compose-sleep-range.1.json`. It is a leaf. It depends on the published `range-summary-contract@1`, `derive-sleep-summary@1`, and `summary-contract@1` (Decision 12). `portal-state-presentation` depends on it and calls it with daily summaries it reads through `operational-store@9`. `refresh-summary-state` never calls it.
 
 ## What this unit does
 
@@ -15,21 +15,22 @@ A Sleep range view shows several wake dates together: a week, a month, the last 
 This unit is one pure function. It:
 1. checks the caller's input in two phases (R14) and hands the days to `summarize_range`, whose `RangeSummary` it carries unchanged (R5);
 2. refuses the whole range if any day was built by a derivation version it does not read, before it reads any body (R6);
-3. reads the body of every date with a usable value, strictly (R7);
-4. withholds from the sums every date whose sessions overlap or repeat a session of another date in the range (R9);
-5. keeps each remaining date's figures, sums them exactly (R10), and sets `complete` (R11).
+3. reads the body of every date with a usable value, strictly, and checks that every other day has none (R7);
+4. withholds every date whose sessions overlap or repeat a session of another date in the range (R9);
+5. gives one entry per given day, with its state, its conditions, and its figures when it has a value and is not withheld; sums those figures exactly into a total; and sets `complete` (R10, R11).
 
 Worked example. A `last-7-dates` period ends 2026-11-28. Three days are given:
 - 2026-11-24, `measured`: one session of 8 hours, 7 hours asleep, 30 minutes awake, and 30 minutes with no stage;
 - 2026-11-25, `partial`: one contributing session of 6 hours, all asleep, and one quarantined session;
 - 2026-11-26, `missing`.
 
-The four other dates are absent. The result carries the `RangeSummary` (2 valued dates, 4 absent, one `missing`, not complete), keeps the figures of the two valued dates, one entry each, and withholds none. Its total is 2 sessions, 13 hours asleep, 30 minutes awake, 30 minutes unclassified, and 14 hours covered, each as exact nanoseconds. `complete` is false. The quarantined session adds nothing to the sums. It is counted in the `RangeSummary`'s coverage.
+The four other dates are absent and have no entry; they are in the `RangeSummary`'s `absent_dates`. The result carries the `RangeSummary` (2 valued dates, 4 absent, one `missing`, not complete) and three entries. The entries for 2026-11-24 and 2026-11-25 carry their figures. The one for 2026-11-26 carries its state, `missing`, and no figures. Nothing is withheld. The total is 2 sessions, 13 hours asleep, 30 minutes awake, 30 minutes unclassified, and 14 hours covered, each as exact nanoseconds. `complete` is false. The quarantined session adds nothing to the figures. It is counted in the `RangeSummary`'s coverage.
 
 ## What it does not do
 
 - It does not define periods, check them, or count states, conditions, or coverage. `range-summary-contract@1` does, and this unit calls it.
 - It does not attribute sessions to dates, classify stages, union overlaps, or decide standings. `derive-sleep-summary@1` did that when it built each day.
+- It does not check processor versions. It checks only derivation versions (R6); the processor version is `derive-sleep-summary@1`'s to check.
 - It does not average, score, or judge. No mean per night, no sleep score, no target (ADR 0041; Decision 4).
 - It does not round. Durations stay whole nanoseconds; turning them into hours and minutes is presentation (Decision 3).
 - It reads no clock, store, or file, stores nothing, and has no encoder or decoder of its own result (`range-summary-contract@1` Decision 12).
@@ -37,7 +38,7 @@ The four other dates are absent. The result carries the `RangeSummary` (2 valued
 
 ## Interface
 
-The module `activity_tracker_portal.compose_sleep_range` provides three frozen dataclasses, one function, one exception, and constants. It reads no clock, store, file, or network. It imports only the standard library, `range_summary_contract`, `derive_sleep_summary`, and `summary_contract`.
+The module `activity_tracker_portal.compose_sleep_range` provides three frozen dataclasses, one function, one exception, and constants. It reads no clock, store, file, or network. It imports only the standard library, `range_summary_contract`, `derive_sleep_summary`, and `summary_contract`, and uses none of their private names.
 
 **Constants.**
 - `COMPOSITION_VERSION = "compose-sleep-range@1"`.
@@ -48,28 +49,32 @@ The module `activity_tracker_portal.compose_sleep_range` provides three frozen d
 - `FAILURES = ("sleep-range-input-invalid", "sleep-range-derivation-unsupported", "sleep-range-invariant-violated")`.
 
 **Values.** Each has exactly these fields, in this order.
-- `SleepFigures`, the figures of one day's body `totals` or of a range total:
+- `SleepFigures`, the figures of one day's body `totals` or of the range total:
   - `session_count` and `overlapping_session_count`: `int`s;
   - `covered_ns`, `asleep_ns`, `awake_ns`, `unclassified_ns`, `unstaged_ns`, `mixed_stage_ns`, and `overlap_ns`: `int` nanoseconds;
   - `stage_ns`: a tuple of `(code, nanoseconds)` pairs of `int`s, one per code of `STAGE_CODES`, in that order, 0 where the body lists no time.
-- `SleepDayFigures(local_date, figures)`: one summed date and its `SleepFigures`, decoded from its body, so presentation never parses a body.
+- `SleepDay`, one per given day (Decision 5):
+  - `local_date`: the summary's local date;
+  - `primary_state`: the header's primary state;
+  - `evidence_conditions`: the header's tuple, unchanged;
+  - `publication_conditions`: the day's publication conditions, each once, as a tuple in `summary_contract.PUBLICATION_CONDITIONS` order;
+  - `figures`: the day's `SleepFigures`, decoded from its body, or `None` when the day has no value or is withheld (R9). A valued day whose `figures` is `None` is withheld.
 - `SleepRange`:
   - `composition_version`: `COMPOSITION_VERSION`;
   - `range_summary`: the `RangeSummary` that `range_summary_contract.summarize_range` returned for the same period and days, unchanged;
-  - `summed_days`: one `SleepDayFigures` per valued date whose body is summed, ascending by date;
-  - `withheld_dates`: the valued dates withheld under R9, ascending;
-  - `total`: the `SleepFigures` summed over `summed_days`, or `None` when `summed_days` is empty;
+  - `days`: one `SleepDay` per given `RangeDay`, ascending by date. Absent dates have no entry;
+  - `total`: the `SleepFigures` summed over every entry whose `figures` is not `None`, or `None` when there is none;
   - `complete`: a `bool`.
 
-**Representations.** No value of this unit, or part of one, shows a date, instant, or health figure in its `repr`. `SleepRange`'s `repr` shows only its composition version, measure, record type, date count, and the numbers of summed and withheld days; it does not render `range_summary`. `SleepFigures` and `SleepDayFigures` show only their class name.
+**Representations.** The `repr` of every class this unit defines shows only its class name and, for `SleepRange`, its composition version, measure, record type, and counts: the date count, the number of entries, and the number of withheld days. It never shows a date, instant, duration, count of sessions, record identity, state, or condition text. `SleepRange`'s `repr` does not render `range_summary`. `SleepFigures` and `SleepDay` show only their class name. The promise covers this unit's own classes; the published `RangeSummary` keeps its own `repr` (Residuals).
 
 **Operations.**
-- `compose_sleep_range(*, period, days) -> SleepRange`. `period` is a `range_summary_contract.RangePeriod`. `days` is any iterable of `range_summary_contract.RangeDay` other than a string or bytes.
+- `compose_sleep_range(*, period, days) -> SleepRange`. `period` is a `range_summary_contract.RangePeriod`. `days` is an iterable of `range_summary_contract.RangeDay` (R14 says which iterables are refused).
 - `SleepRangeFailure(failure)`: its `args` are exactly `(failure,)`, and it keeps the name as `failure`.
 
 **How it uses its dependencies.**
 - It calls `range_summary_contract.summarize_range(measure=MEASURE, record_type=RECORD_TYPE, period=..., days=...)` once, through its module, with the checked days of R14. The measure and record type are fixed; the caller does not pass them.
-- It reads each valued date's `summary.body_bytes` as the `derive-sleep-summary@1` body layout. That unit publishes no decoder, so this unit reads the layout itself (Decision 7). The layout is:
+- It reads each valued date's `summary.body_bytes` as the `derive-sleep-summary@1` body layout. That unit publishes no decoder, so this unit reads the layout itself, with its own strict JSON reader and its own RFC 8785 encoder (Decision 7). The layout is:
 
 ```json
 {
@@ -102,7 +107,7 @@ The module `activity_tracker_portal.compose_sleep_range` provides three frozen d
 }
 ```
 
-- It uses `summary_contract`'s types to check each summary's exact shape (R14) and its canonical JSON rules to read the body (R7).
+- It uses `summary_contract`'s public types to check each summary's exact shape (R14). It uses no `summary_contract` function.
 
 ## Requirements
 
@@ -128,10 +133,10 @@ Proposed tests: `test_same_input_gives_equal_results`, `test_result_ignores_host
 
 Proposed tests: `test_constants_are_exact`, `test_constants_agree_with_derive_sleep_summary`.
 
-### R4 — The result value
+### R4 — The result values
 
-- `SleepFigures`, `SleepDayFigures`, and `SleepRange` have exactly the Interface's fields, in that order. `summed_days` is a tuple of `SleepDayFigures`, `withheld_dates` a tuple of `date`s, figures are `int`s (never `bool` or `float`), `stage_ns` has eight `(int, int)` pairs, `total` is a `SleepFigures` or `None`, and `complete` is exactly a `bool`.
-- Their `repr`s follow the Interface's representation rule. The test builds each value with marker dates, instants, and figures, including a real `RangeSummary`, and finds no marker in any `repr`.
+- `SleepFigures`, `SleepDay`, and `SleepRange` have exactly the Interface's fields, in that order. `days` is a tuple of `SleepDay`s, figures are `int`s (never `bool` or `float`), `stage_ns` has eight `(int, int)` pairs, `figures` and `total` are a `SleepFigures` or `None`, conditions are tuples of `str`, and `complete` is exactly a `bool`.
+- Their `repr`s follow the Interface's representation rule. The test builds each value with marker dates, instants, durations, record identities, and conditions, including a real `RangeSummary` inside a `SleepRange`, and finds no marker in any `repr` of this unit's classes.
 
 Proposed tests: `test_sleep_range_fields_are_exact`, `test_reprs_carry_no_dates_or_health_values`.
 
@@ -139,7 +144,8 @@ Proposed tests: `test_sleep_range_fields_are_exact`, `test_reprs_carry_no_dates_
 
 - `range_summary` equals what `summarize_range` returns for the same period and days, with this unit's `MEASURE` and `RECORD_TYPE`.
 - Every check `summarize_range` makes applies here. Whatever it refuses is `sleep-range-input-invalid`: a period no builder could give, and days of another measure, outside the period, out of order or repeated, or with an unknown publication condition.
-- No `RangeSummaryFailure` reaches the caller, and none is inspected: whichever name it carries, `range-period-invalid` or `range-input-invalid`, it becomes `sleep-range-input-invalid`. The suite checks this by replacing `range_summary_contract.summarize_range` with a stand-in that raises each of its two names, so the unit calls it through its module.
+- A refusal is recognized by its exact type: `type(exc) is RangeSummaryFailure`. It is never inspected: whichever name it carries, `range-period-invalid` or `range-input-invalid`, it becomes `sleep-range-input-invalid`. A subclass of `RangeSummaryFailure`, any other exception, or a result whose type is not exactly `RangeSummary` is `sleep-range-invariant-violated` (R14).
+- The suite replaces `range_summary_contract.summarize_range` with stand-ins, so the unit calls it through its module.
 
 Proposed tests: `test_range_summary_is_summarize_ranges_result`, `test_refused_period_is_input_invalid`, `test_invalid_days_are_input_invalid`, `test_range_summary_failures_are_input_invalid`.
 
@@ -148,15 +154,16 @@ Proposed tests: `test_range_summary_is_summarize_ranges_result`, `test_refused_p
 - Every given day's header `derivation_version` must be in `SUPPORTED_DERIVATION_VERSIONS`. Otherwise the whole range is `sleep-range-derivation-unsupported`, and nothing is returned (Decision 9).
 - This holds for every given day, including a day with no value, which has no body.
 - No body is read until every day's version has been checked. So a day of an unsupported version is `sleep-range-derivation-unsupported` even when its body, or another day's body, is malformed.
-- The version check comes after the R5 checks: a range that `summarize_range` refuses is refused with R5's name, even when a day's version is unsupported.
+- The version check comes after the R5 checks: a range that `summarize_range` refuses is `sleep-range-input-invalid`, even when a day's version is unsupported.
+- Processor versions are not checked. A day whose header names another processor version is composed like any other; `derive-sleep-summary@1` refuses unsupported processors when it builds the day.
 
-Proposed tests: `test_unsupported_derivation_version_is_refused`, `test_no_body_is_read_before_every_version_is_checked`, `test_range_checks_precede_the_version_check`.
+Proposed tests: `test_unsupported_derivation_version_is_refused`, `test_no_body_is_read_before_every_version_is_checked`, `test_range_checks_precede_the_version_check`, `test_processor_versions_are_not_checked`.
 
 ### R7 — Reading a body
 
-Each valued date's body is read strictly as the Interface's layout (Decision 7). Any fault is `sleep-range-input-invalid` for the whole range (Decision 8). A body is valid exactly when all of these hold:
+Each valued date's body is read strictly as the Interface's layout (Decision 7). Each check targets a summary the published `derive-sleep-summary@1` can never produce. Any fault is this module's own private refusal, `sleep-range-input-invalid`, for the whole range (Decision 8). The reader never relies on an exception from `int`, `json`, or a dictionary lookup to find a fault: it checks first. A body is valid exactly when all of these hold:
 
-- **Bytes.** `body_bytes` is present, and the header's `body_sha256` is its SHA-256. It is the RFC 8785 canonical bytes of one JSON object, with number tokens as `summary-contract@1` R11 allows.
+- **Bytes.** `body_bytes` is present, and `hashlib.sha256(body_bytes).hexdigest()` equals the header's `body_sha256`. The bytes are UTF-8 text of one JSON object that this unit parses strictly (no duplicate key, no fraction or exponent, no `NaN` or `Infinity`), re-encodes with its own RFC 8785 encoder, and finds byte for byte equal.
 - **Layout.** The object has exactly the keys `sessions` and `totals`. `sessions` is a non-empty array of objects with exactly the ten keys of the Interface's session. `totals` has exactly its ten keys.
 - **Forms.**
   - `record_id` is a positive decimal string with no leading zero. No two sessions share one.
@@ -164,27 +171,32 @@ Each valued date's body is read strictly as the Interface's layout (Decision 7).
   - Every `..._ns` value is a decimal string: `0`, or digits with no leading zero.
   - Each `stage_ns` is an object whose keys are codes of `STAGE_CODES` written as decimal strings and whose values are positive. A code with no time is omitted.
   - `session_count` and `overlapping_session_count` are non-negative JSON integers.
-- **Agreement**, for each session (where "covered" is `duration_ns`) and for `totals` (where it is `covered_ns`):
-  - a session's `duration_ns` is its end minus its start;
-  - `asleep_ns + awake_ns + unclassified_ns` equals the covered time;
-  - `unstaged_ns + mixed_stage_ns +` the sum of `stage_ns` equals the covered time;
-  - `unclassified_ns` equals `unstaged_ns` plus the time of code 0, because under `derive-sleep-summary@1` R13 time is unclassified only when no stage, or only the unknown stage, covers it.
+- **Class and stage identities.** These hold for each session, where "covered" is its `duration_ns`, and for `totals`, where it is `covered_ns`. Write `stage[c]` for code `c`'s time in `stage_ns`, 0 when omitted. They follow from how `derive_sleep_summary._figures` splits each stretch of time by the set of stage codes covering it: an empty set is unstaged, one code is that code's stage time, two or more is mixed; any asleep code makes it asleep, otherwise any awake code makes it awake, otherwise it is unclassified.
+  - (a) `asleep_ns + awake_ns + unclassified_ns` equals the covered time;
+  - (b) `unstaged_ns + mixed_stage_ns + stage[0] + … + stage[7]` equals the covered time;
+  - (c) `unclassified_ns == unstaged_ns + stage[0]`, because time is unclassified only when no stage, or only the unknown stage, covers it;
+  - (d) `asleep_ns >= stage[2] + stage[4] + stage[5] + stage[6]` and `awake_ns >= stage[1] + stage[3] + stage[7]`, because time one asleep or awake code alone covers is in that class.
+
+  Together, (a)–(c) give `asleep_ns + awake_ns == mixed_stage_ns + stage[1] + … + stage[7]`. So with (d), the two classes' time beyond their single-code time is never negative and adds up to the mixed-stage time. A one-second session of code 5 reported as one second awake and none asleep meets (a)–(c) and fails (d).
 - **Sessions and totals.**
+  - A session's `duration_ns` is its end minus its start.
   - Sessions are ordered by start, then end, then record identity as numbers.
   - `totals.session_count` is the number of sessions, and equals the header's `coverage.contributing`.
   - `totals.covered_ns` is the length of the union of the sessions. `totals.overlap_ns` is the sum of their durations minus `covered_ns`. `totals.overlapping_session_count` is the number of sessions that overlap another listed session. Intervals are half-open, so sessions that only touch do not overlap.
   - When no two sessions overlap, every figure of `totals`, including each stage code's, is the sum of the sessions' figures.
 
-A day without a value is never read, whatever its body.
+Every day without a value must have no body: its `body_bytes` and its header's `body_sha256` are both `None`. Otherwise the range is `sleep-range-input-invalid`.
 
-Proposed tests: `test_body_bytes_must_be_strict_canonical_json`, `test_body_layout_is_exact`, `test_body_figures_must_agree`, `test_body_must_agree_with_its_header`, `test_real_derived_bodies_are_read`.
+The reader is checked against real bodies. The suite derives bodies with the published `derive_sleep_summary` over `derive-sleep-summary@1`'s generated histories and its large day, and every one must be read. Before Gate A, the drafter's check read 638 such bodies, holding 1,256 sessions; 180 had mixed-stage time, and on the large day both classes took part of it. The suite also replaces `summary_contract`'s private helpers with functions that raise, and expects the same result, so the reader cannot depend on them.
+
+Proposed tests: `test_body_bytes_must_be_strict_canonical_json`, `test_body_layout_is_exact`, `test_body_figures_must_agree`, `test_class_durations_cover_their_stage_codes`, `test_body_must_agree_with_its_header`, `test_days_without_a_value_carry_no_body_or_digest`, `test_real_derived_bodies_are_read`, `test_body_reader_uses_no_summary_contract_helpers`.
 
 ### R8 — Which days contribute
 
 - The candidates are the `RangeSummary`'s `valued_dates`: the dates whose summary is `measured` or `partial` (`range-summary-contract@1` Decision 2).
 - A candidate contributes its whole body. A `partial` day's body lists only its contributing sessions and their figures; its unresolved, failed, quarantined, Policy-Pending, and in-conflict records are in the manifest, not the body. So the whole body is safe to sum (Decision 1).
-- A day with publication conditions, such as `refresh-failed`, `conflicted`, or `newer-evidence-pending`, contributes like any other. Its conditions are counted in the `RangeSummary`, and the range is not complete.
-- `missing`, `failed`, `quarantined`, `policy-pending`, and `unresolved` days add nothing. Neither do absent dates. No absent or no-value date becomes zero.
+- A day with publication conditions, such as `refresh-failed`, `conflicted`, or `newer-evidence-pending`, contributes like any other. Its entry shows its conditions, they are counted in the `RangeSummary`, and the range is not complete.
+- `missing`, `failed`, `quarantined`, `policy-pending`, and `unresolved` days have an entry with no figures. Absent dates have no entry. No absent or no-value date becomes zero.
 
 Proposed tests: `test_measured_and_partial_days_contribute_whole_bodies`, `test_days_with_publication_conditions_contribute`, `test_days_without_a_value_add_nothing`, `test_absent_dates_add_nothing`.
 
@@ -192,65 +204,71 @@ Proposed tests: `test_measured_and_partial_days_contribute_whole_bodies`, `test_
 
 `derive-sleep-summary@1` makes a session that overlaps a session of another wake date unresolved on both dates. So two current daily summaries never list colliding sessions. Two can collide when one date keeps a prior result, for example with `refresh-failed`, after a session moved to a neighbouring date, or when a neighbour's refresh was missed. This unit checks it anyway (Decision 2).
 - Two sessions listed in the bodies of two different valued dates **collide** when they have the same `record_id`, or when their half-open intervals overlap.
-- Every valued date that lists a colliding session is **withheld**: it is in `withheld_dates`, it has no entry in `summed_days`, and nothing of its body is summed. All the dates involved are withheld; none is preferred.
-- Collisions are found once, over the bodies of all valued dates. Withholding one date does not release another.
-- The dates of `summed_days` and `withheld_dates` are disjoint, ascending, and together are exactly `valued_dates`.
+- Every valued date that lists a colliding session is **withheld**: its entry's `figures` is `None`, and nothing of its body is summed. All the dates involved are withheld; none is preferred.
+- Collisions are found once, over the bodies of all valued dates in the range. Withholding one date does not release another.
+- A valued day is withheld exactly when its entry's `figures` is `None`.
 - Withholding does not change the `RangeSummary`.
+- Collisions are found only among dates in the range. So widening a range can withhold a night that a narrower range shows (Decision 2).
 
-Proposed tests: `test_cross_date_overlap_withholds_both_dates`, `test_repeated_session_withholds_both_dates`, `test_touching_sessions_do_not_collide`, `test_current_derivations_never_collide`, `test_summed_and_withheld_dates_partition_valued_dates`.
+Proposed tests: `test_cross_date_overlap_withholds_both_dates`, `test_repeated_session_withholds_both_dates`, `test_touching_sessions_do_not_collide`, `test_current_derivations_never_collide`, `test_withheld_days_are_valued_days_without_figures`.
 
-### R10 — Range figures
+### R10 — Day entries and the range total
 
-- Each entry of `summed_days` carries its date and its body's `totals`, decoded exactly: each duration as an `int`, and `stage_ns` with all eight codes, 0 where the body omits a code.
-- `total` is the exact sum, figure by figure, of the entries' figures, including each stage code's. It is `None` when no date is summed: no zero stands in for nothing.
+- `days` has one `SleepDay` per given `RangeDay`, in ascending date order, and nothing for an absent date. Each carries its date, the header's primary state and evidence conditions, and the day's publication conditions, each once, in `summary_contract.PUBLICATION_CONDITIONS` order.
+- A valued day that is not withheld carries its body's `totals`, decoded exactly: each duration as an `int`, and `stage_ns` with all eight codes, 0 where the body omits a code. Every other entry's `figures` is `None`.
+- `total` is the exact sum, figure by figure, of the entries' figures, including each stage code's. It is `None` when no entry has figures: no zero stands in for nothing.
 
-So, exactly, for each entry and for `total`:
+So, exactly, for each entry's figures and for `total`:
 - `asleep_ns + awake_ns + unclassified_ns == covered_ns`, and `unstaged_ns + mixed_stage_ns +` the sum of `stage_ns` `== covered_ns`;
 - `covered_ns` is the length of the union of every summed session, because no two summed sessions of different dates overlap (R9);
 - `overlap_ns` is same-date overlap only, counted once in `covered_ns`.
 
 Figures are Python `int`s with no cap. Nothing is rounded, scaled, or converted (Decision 3).
 
-Proposed tests: `test_figures_are_exact_sums`, `test_stage_breakdown_lists_every_code`, `test_figures_partition_covered_time`, `test_long_ranges_stay_exact`, `test_range_without_summed_days_has_no_total`, `test_generated_ranges_match_the_model`.
+Proposed tests: `test_day_entries_follow_the_given_days`, `test_figures_are_exact_sums`, `test_stage_breakdown_lists_every_code`, `test_figures_partition_covered_time`, `test_long_ranges_stay_exact`, `test_range_without_summed_days_has_no_total`, `test_generated_ranges_match_the_model`.
 
 ### R11 — Completeness
 
-`complete` is `True` exactly when `range_summary.complete` is `True` and `withheld_dates` is empty (Decision 10). It never claims more than `range_summary.complete`.
+`complete` is `True` exactly when `range_summary.complete` is `True` and no valued day is withheld (Decision 10). It never claims more than `range_summary.complete`.
 
 Proposed tests: `test_complete_requires_a_complete_range_and_nothing_withheld`.
 
 ### R12 — A plain value
 
-`SleepRange` carries no bytes, digest, watermark, mean, ratio, score, or per-session list (Decisions 4 and 5). Its per-day entries carry each date's totals only. This unit has no encoder or decoder of its own result.
+`SleepRange` carries no bytes, digest, watermark, mean, ratio, score, or per-session list (Decisions 4 and 5). Its entries carry each date's totals only. This unit has no encoder or decoder of its own result.
 
 Proposed tests: `test_no_public_name_offers_bytes_mean_or_score`.
 
 ### R13 — Scale
 
-A range has at most 366 dates (`range-summary-contract@1`), and a day has no session limit. The collision check sorts the sessions once. The suite composes a 366-date range of 40 sessions a day within a generous limit that the executable pack sets.
+A range has at most 366 dates (`range-summary-contract@1`), and a day has no session limit. The collision check sorts the sessions once. The suite composes a 366-date range of 40 sessions a day and checks its result against the model. It asserts no duration; only the subprocess timeout of the purity tests bounds a run.
 
 Proposed tests: `test_full_year_is_composed`.
 
 ### R14 — Failure boundary
 
-This is the design the four derive units settled on over four implementation-review rounds, carried here from the start.
+This is the boundary the four derive units settled on over four implementation-review rounds, with one deliberate change in phase two: in the derive units an unexpected exception after the checks is input-invalid; here it is `sleep-range-invariant-violated` (amended at Gate A on 2026-12-01 after the recommendation reviewers' takes).
 
 **Phase one: take and check the input.** Before anything compares, hashes, orders, or reads a value, the boundary:
-- consumes `days` into a tuple, once. A `str`, `bytes`, or `bytearray` is refused without being iterated;
-- consumes each day's `publication_conditions` into a tuple. It must be exactly a `list`, `tuple`, `set`, or `frozenset`;
+- refuses `days` before iterating it when it is a `str`, `bytes`, `bytearray`, any `collections.abc.Mapping` (even an empty one), `None`, or a bare `RangeDay`. Any other iterable is copied to a tuple, once;
+- copies each day's `publication_conditions` to a tuple. It must be exactly a `list`, `tuple`, `set`, or `frozenset` of exact `str`s;
 - checks exact types, recursively. `type(x) is T`, never `isinstance`, so a subclass is refused:
   - `period` is exactly a `RangePeriod`, with a `str` kind and two `date`s;
-  - each day is exactly a `RangeDay`; each condition exactly a `str`;
+  - each day is exactly a `RangeDay`;
   - each summary is exactly a `HealthSummary`, with `bytes` header and manifest, `bytes` or `None` body, and a `str` digest;
-  - its header is exactly a `SummaryHeader`: `str` text fields, a `date` local date, an `int` or `None` policy identity, tuples of `str`, a `str` or `None` body digest, a `Coverage` of `int`s, and a `DataWatermark` whose positions are a tuple of `DeliveryPosition`s with a `str` installation, an `int` sequence, and `datetime`s whose `tzinfo` is `datetime.timezone.utc`, as every summary `build_summary` and `decode_summary` return. `bool` is never an `int`, and `datetime` is never a `date`;
+  - its header is exactly a `SummaryHeader`: `str` text fields, a `date` local date, an `int` or `None` policy identity, tuples of `str`, a `str` or `None` body digest, a `Coverage` of `int`s, and a `DataWatermark` whose positions are a tuple of `DeliveryPosition`s with a `str` installation, an `int` sequence, and `datetime`s whose `tzinfo` is `datetime.timezone.utc` itself, checked by identity; `summary_contract` always emits UTC. `bool` is never an `int`, and `datetime` is never a `date`;
 - builds fresh `RangeDay`s from the checked summaries and condition tuples. Only these reach `summarize_range`.
 
 Any exception in phase one, whatever its type, name, or content, is `sleep-range-input-invalid`. The boundary never inspects it: not its type beyond the control classes below, its `args`, its attributes, or its `str`.
 
 **Phase two: compose.** After phase one no caller code can run. Exceptions are classed by where they arise, never by their content:
-- an exception whose type is exactly this module's private refusal class, raised by module code, carries its own name, one of `FAILURES`;
-- any `RangeSummaryFailure` from `summarize_range`, and any fault found while reading a valued day's body, is `sleep-range-input-invalid`;
-- any other exception from a dependency call made on checked input, including an exception group or another `BaseException`, is `sleep-range-invariant-violated`.
+- an exception whose type is exactly this module's private refusal class, raised by module code, carries its own name, one of `FAILURES`. Every body fault (R7) is raised this way, as `sleep-range-input-invalid`;
+- an exception whose type is exactly `RangeSummaryFailure`, from `summarize_range`, is `sleep-range-input-invalid`;
+- anything else is `sleep-range-invariant-violated`: an unexpected exception in this unit's own code, or an unexpected exception type or result from a dependency, including a subclass of `RangeSummaryFailure`, an exception group, another `BaseException`, or a `summarize_range` result whose type is not exactly `RangeSummary`.
+
+**What the names mean.** `sleep-range-input-invalid` means the input could not be composed. That includes any refusal a dependency gave, which may itself hide a defect in that dependency, because the published dependencies translate their own defects into their refusal. `sleep-range-invariant-violated` means an unexpected exception in this unit's own code, or an unexpected exception type or result from a dependency. Neither name claims more.
+
+**Precedence.** Phase-one faults come first, then `summarize_range`'s refusal, then an unsupported derivation version (R6), then body checks (R7).
 
 **Process control.** `KeyboardInterrupt`, `SystemExit`, and `GeneratorExit`, and their subclasses, propagate unchanged. Every other `BaseException`, including `ExceptionGroup` and `BaseExceptionGroup`, even one that wraps a `KeyboardInterrupt`, is `sleep-range-input-invalid` in phase one and `sleep-range-invariant-violated` in phase two.
 
@@ -260,34 +278,37 @@ Any exception in phase one, whatever its type, name, or content, is `sleep-range
 - `__cause__` and `__context__` are `None`, also when the call is made inside a caller's `except` block, a generator's `throw`, or a context manager's `__exit__`;
 - no traceback frame after the caller's own holds an input object, including the boundary's own frame, and its locals, formatted with `TracebackException(capture_locals=True)`, carry no marker.
 
-Proposed tests: `test_failures_carry_only_their_name`, `test_caller_raised_exceptions_are_input_invalid`, `test_forged_refusals_are_input_invalid`, `test_poisoned_exception_subclasses_are_never_inspected`, `test_non_control_base_exceptions_and_groups_are_input_invalid`, `test_process_control_propagates`, `test_subclassed_values_are_refused_before_their_hooks_run`, `test_active_handler_throw_and_exit_contexts_are_discarded`, `test_dependency_defects_are_invariant_violated`, `test_named_failures_are_the_module_constants`.
+Proposed tests: `test_failures_carry_only_their_name`, `test_days_containers_are_refused_before_iteration`, `test_caller_raised_exceptions_are_input_invalid`, `test_forged_refusals_are_input_invalid`, `test_poisoned_exception_subclasses_are_never_inspected`, `test_non_control_base_exceptions_and_groups_are_input_invalid`, `test_process_control_propagates`, `test_subclassed_values_are_refused_before_their_hooks_run`, `test_active_handler_throw_and_exit_contexts_are_discarded`, `test_dependency_defects_are_invariant_violated`, `test_failure_precedence_is_pinned`, `test_named_failures_are_the_module_constants`.
 
 What the R14 tests cover:
+- **Containers.** `days` given as `""`, `b""`, `bytearray()`, `{}`, a non-empty mapping, a mapping type that is not a `dict`, `None`, or a single `RangeDay`, each refused without being iterated.
 - **Caller-raised exceptions.** `days` raises from `__iter__` or `__next__`, with a payload that is a marker string, a dictionary holding one, or a `str` subclass equal to a failure name and carrying a marker.
 - **Forged refusals.** `days` raises a `SleepRangeFailure`, this module's private refusal, a `RangeSummaryFailure`, or a `SummaryContractFailure`, each carrying a valid name such as `sleep-range-derivation-unsupported` or `range-period-invalid`. Each is `sleep-range-input-invalid`.
 - **Poisoned subclasses.** Subclasses of the public failure and the private refusal whose `args`, `failure`, or `__str__` raise.
-- **Exotic exceptions.** A plain `BaseException` subclass, a `BaseExceptionGroup`, an `ExceptionGroup`, and a group wrapping a `KeyboardInterrupt`.
+- **Exotic exceptions.** A plain `BaseException` subclass, a `BaseExceptionGroup`, an `ExceptionGroup`, and a group wrapping a `KeyboardInterrupt`, raised by `days`.
 - **Process control.** Each of the three control classes and a subclass of each propagate as that exact type, in a normal call and inside a caller's handler.
-- **Subclassed values.** Subclasses of `str`, `int`, `date`, `datetime`, `tuple`, `list`, and `frozenset` whose `__eq__`, `__hash__`, `__len__`, `__bool__`, `__lt__`, or `__iter__` record the call and raise, placed in every field above; subclasses of `RangePeriod`, `RangeDay`, `HealthSummary`, and `SummaryHeader` whose `__getattribute__` records and raises; a `tzinfo` of another class. Each is `sleep-range-input-invalid`, and no hook is called.
-- **Dependency defects.** With checked input, `range_summary_contract.summarize_range` is replaced by a stand-in that raises a `ValueError`, an `ExceptionGroup`, or a plain `BaseException` subclass, each carrying a marker. Each is `sleep-range-invariant-violated`, with no marker reachable.
+- **Subclassed values.** Subclasses of `str`, `int`, `date`, `datetime`, `tuple`, `list`, and `frozenset` whose `__eq__`, `__hash__`, `__len__`, `__bool__`, `__lt__`, or `__iter__` record the call and raise, placed in every field above; subclasses of `RangePeriod`, `RangeDay`, `HealthSummary`, and `SummaryHeader` whose `__getattribute__` records and raises; a `tzinfo` of another class, and a `timezone` equal to UTC that is not `datetime.timezone.utc` itself. Each is `sleep-range-input-invalid`, and no hook is called.
+- **Dependency defects.** With checked input, `range_summary_contract.summarize_range` is replaced by a stand-in that raises a subclass of `RangeSummaryFailure`, a `ValueError`, an `ExceptionGroup`, or a plain `BaseException` subclass, each carrying a marker, or that returns `None` or an object of another type. Each is `sleep-range-invariant-violated`, with no marker reachable.
+- **Precedence.** One call per pair of faults: a phase-one fault with a range the stand-in refuses; a refused range with an unsupported derivation version; an unsupported version with a malformed body. The earlier fault's name wins each time.
 - **Module constants.** A real refusal of each name: `sleep-range-input-invalid` for a period no builder could give, a day of another measure, and a malformed body; `sleep-range-derivation-unsupported` for an unsupported version; `sleep-range-invariant-violated` through the stand-in above. Each failure's `failure` is the module's constant object.
 
 ## Decisions for the Operator
 
-Each item is a recommendation for the Operator to approve or change.
+Each item gives the recommendation. Where the Operator amended one at Gate A on 2026-12-01, the item says so and keeps the earlier recommendation as history.
 
-1. **Which days the Sleep sums use, and how much of each.**
-   - **Recommended:** every date with a usable value under `range-summary-contract@1` (`measured` or `partial`), whatever its publication conditions, contributes its whole body, unless R9 withholds it. A `partial` day's body already lists only its contributing sessions, so all of it is safe. A day kept with `refresh-failed` or `conflicted` is the prior trusted result that ADR 0030 allows when qualified; its condition is counted and the range is not complete.
-   - Alternative: `measured` days only. Every partial night would vanish from the sums, though its contributing sessions are sound.
-   - Alternative: give `partial` days' figures separately from `measured` days'. Twice as many numbers; the `RangeSummary` already says how many valued days were partial.
+1. **Which days the Sleep figures use, and how much of each.**
+   - **Recommended:** every date with a usable value under `range-summary-contract@1` (`measured` or `partial`), whatever its publication conditions, contributes its whole body, unless R9 withholds it. A `partial` day's body already lists only its contributing sessions, so all of it is safe. A day kept with `refresh-failed` or `conflicted` is the prior trusted result that ADR 0030 allows when qualified; its entry shows the condition, it is counted, and the range is not complete.
+   - Alternative: `measured` days only. Every partial night would vanish from the figures, though its contributing sessions are sound.
+   - Alternative: give `partial` days' totals separately from `measured` days'. Twice as many numbers; each entry already shows its day's state.
    - Alternative: leave out days with publication conditions. An ordinary refresh would empty the range, and this would contradict `range-summary-contract@1` Decision 2.
 
 2. **Sessions that collide across dates.**
-   - **Recommended:** withhold every date that lists a colliding session (same record, or overlapping time), and list it in `withheld_dates`. Current derivations never collide, so this only fires for a kept stale result or a missed refresh, and then it stops the same night being counted twice without choosing which date is right.
+   - **Recommended:** withhold every date that lists a colliding session (same record, or overlapping time): its entry has no figures. Current derivations never collide, so this only fires for a kept stale result or a missed refresh, and then it stops the same night being counted twice without choosing which date is right.
    - Alternative: withhold only the date that carries a publication condition, and keep the other. It usually picks the fresher result, but needs a further rule when both or neither carry one.
    - Alternative: refuse the whole range. Loud, but one stale night blanks a year.
    - Alternative: trust `derive-sleep-summary@1` and check nothing. A stale kept result could count a session twice, which the scope-map row forbids.
-   - Consequence: a withheld date's sessions add nothing, so the sums are lower than the valued dates would give. `complete` is false (Decision 10), and the view can show why from `withheld_dates`.
+   - Consequence: a withheld date's sessions add nothing, so the total is lower than the valued dates would give. `complete` is false (Decision 10), and the view can show which days are withheld from their entries.
+   - Consequence, accepted at Gate A on 2026-12-01 after the recommendation reviewers' takes, and recorded so presentation can label it: collisions are found only inside the range, so widening a range can withhold a night that a narrower range shows.
 
 3. **How durations are represented.**
    - **Recommended:** exact whole nanoseconds as Python `int`s, summed with no cap, as the derive body writes them. Hours and minutes are for the presentation to show, and never feed back.
@@ -299,61 +320,66 @@ Each item is a recommendation for the Operator to approve or change.
    - Alternative: an exact mean per summed date, as a fraction (numerator and denominator in nanoseconds and dates). Easy to add, but the view would then show an average that silently ignores absent, missing, failed, and withheld nights.
    - Consequence: a later version can add a mean once the Operator chooses its denominator.
 
-5. **Per-day figures, but no per-session list.**
-   - **Recommended:** the result carries one entry per summed date with that date's decoded totals, and a range `total` that is `None` when no date is summed. It carries no list of sessions: each night's sessions stay inspectable in its daily summary, which the view already has. The per-day entries and the `None` total were aligned across the four compose units before Gate A, so presentation never parses a body and never shows a zero for nothing. Leaving out the session list is this unit's own recommendation.
+5. **Per-day entries, but no per-session list.**
+   - **Recommended, amended at Gate A on 2026-12-01 after the recommendation reviewers' takes:** one `SleepDay` for every given day, ascending, with its date, primary state, evidence conditions, publication conditions, and its figures, which are `None` when the day has no value or is withheld. Absent dates have no entry. The range `total` is `None` when no entry has figures. A chart can then mark the particular day that is partial, stale, missing, failed, or withheld from the result alone, which range-wide counts cannot do. The entries replace the earlier `summed_days` and `withheld_dates`. The four compose units share this shape. No list of individual sessions is carried: each night's sessions stay inspectable in its daily summary.
+   - The earlier recommendation, kept as history: one entry per summed date with its totals only, and the withheld dates listed separately. A chart could not tell a `partial` or `refresh-failed` day from the result.
    - Alternative: carry every summed session (record, start, end, and figures). Up to 366 days of sessions repeated from the inputs, for a list no range view needs yet.
    - Alternative: totals only, with no per-day entries. Smaller, but presentation would have to parse each body to draw daily points, which ADR 0019 says range views show first.
    - Alternative: a zero `total` when no date is summed. A chart could not tell "no sleep recorded" from "nothing to sum".
 
 6. **Awake and out-of-bed time.**
-   - **Recommended:** keep `awake_ns` as the one awake or out-of-bed class that ADR 0041 and `derive-sleep-summary@1` Decision 7 define, and also carry `stage_ns` for each of the eight stage codes, as the body does. Awake (1), out of bed (3), and awake in bed (7) then stay visible separately, and so do light, deep, and REM, without this unit choosing anything where codes overlap (`mixed_stage_ns`).
+   - **Recommended:** keep `awake_ns` as the one awake or out-of-bed class that ADR 0041 and `derive-sleep-summary@1` Decision 7 define, and also carry `stage_ns` for each of the eight stage codes, as the body does. Awake (1), out of bed (3), and awake in bed (7) then stay visible separately, and so do light, deep, and REM, without this unit choosing anything where codes overlap (`mixed_stage_ns`). The class and stage breakdowns are two views of the same time and are never added together.
    - Alternative: class totals only. Simpler, but out-of-bed and deep or REM time are lost from the range.
    - Alternative: split the awake class into awake and out of bed. This reverses the derive unit's class rule for ranges only.
 
 7. **How this unit reads a body.**
-   - **Recommended:** a strict reader in this unit, as R7 sets out: exact layout, exact number forms, and the figures checked against each other and the header. `derive-sleep-summary@1` publishes no decoder, and its R13 already pins the layout.
+   - **Recommended, amended at Gate A on 2026-12-01 after the recommendation reviewers' takes:** a strict reader in this unit, as R7 sets out, tightened in three ways. It parses and re-encodes canonical JSON itself, with no `summary_contract` private helper. Each class must cover at least its single-code stage time, identity (d), so a session of deep sleep cannot be reported as awake. And every day without a value must carry no body and no body digest. It is proven against real `derive-sleep-summary@1` bodies, not only hand-built ones.
+   - The earlier recommendation, kept as history: the same reader with identities (a)–(c) only, canonical JSON "under `summary-contract@1`'s rules", and no-value days not read at all. A one-second deep-sleep session reported as awake passed it.
    - Alternative: ask for `derive-sleep-summary@2` with a public body decoder first, and use it here. The layout would be known in one place, but this unit would wait for a new derive version.
    - Alternative: a lenient reader of the `totals` only. Less code, but a wrong or tampered body could be summed.
-   - Consequence: the layout is known in two places. A change to it needs a new derivation version, which R6 refuses until this unit is updated.
+   - Consequence: the layout is known in two places. A change to it needs a new derivation version, which R6 refuses until this unit is updated. Anywhere the reader is stricter than the writer, every range containing that night is refused, so the suite runs it over real derived bodies (R7).
 
 8. **A malformed body.**
-   - **Recommended:** refuse the whole range with `sleep-range-input-invalid`. A summary built or decoded by `summary-contract@1` has its body digest bound to its header, so a bad body is a defect upstream, not a state of the evidence. Hiding it as one "unusable" night would make the defect easy to miss.
+   - **Recommended:** refuse the whole range with `sleep-range-input-invalid`. A summary built or decoded by `summary-contract@1` has its body digest bound to its header, so a bad body is a defect upstream, not a state of the evidence. Hiding it as one "unusable" night would make the defect easy to miss. Withholding is kept for two readable dates that collide, so the two outcomes stay apart.
    - Alternative: count the day as unusable, list it, and sum the rest. The view stays up, but a defect looks like data.
    - Alternative: a separate failure name, such as `sleep-range-body-invalid`. Clearer in diagnostics, at the cost of one more name; the defect is the same kind as other bad input.
+   - Consequence: the failure carries no date, so it does not say which day is bad. Presentation can find it by composing shorter ranges.
 
 9. **A day from a derivation version this unit does not read.**
-   - **Recommended:** refuse the whole range with `sleep-range-derivation-unsupported`, checking every given day before any body is read. Only `derive-sleep-summary@1` is supported. A new derivation version needs a new version of this unit, which must publish before the new summaries do.
+   - **Recommended:** refuse the whole range with `sleep-range-derivation-unsupported`, checking every given day before any body is read. Only `derive-sleep-summary@1` is supported. Processor versions are not checked here.
    - Alternative: check only valued days, whose bodies are read. A no-value day of an unknown version would still be counted by state, but its states might mean something new.
-   - Alternative: count the day as unusable and sum the rest. The range stays up during a mixed-version period, but its sums quietly leave out nights.
+   - Alternative: count the day as unusable and sum the rest. The range stays up during a mixed-version period, but its figures quietly leave out nights.
    - Alternative: read any version whose body looks the same. A derivation whose rules changed but whose layout did not would be summed as if nothing had changed.
+   - Consequence: from the first `derive-sleep-summary@2` summary, every Sleep range is refused until a `compose-sleep-range@2` that reads it is published, and that version must still read `@1` days, because a prior result kept with `conflicted` may come from `@1` (Residuals).
 
 10. **The `complete` flag.**
-    - **Recommended:** `complete` is true exactly when the `RangeSummary` is complete and no date is withheld. It never claims more than `range-summary-contract@1`'s flag, and it does not stay true when the sums leave out a night.
-    - Alternative: no flag of its own; the view reads `range_summary.complete` and `withheld_dates`. A view that reads only the first could call a range complete while a night is left out.
+    - **Recommended:** `complete` is true exactly when the `RangeSummary` is complete and no valued day is withheld. It never claims more than `range-summary-contract@1`'s flag, and it does not stay true when the total leaves out a night. Of the four compose units only Sleep has this flag, and `range_summary.complete` stays readable beside it and can differ; presentation reads this one for Sleep.
+    - Alternative: no flag of its own; the view reads `range_summary.complete` and the entries. A view that reads only the first could call a range complete while a night is left out.
 
 11. **What the caller gives this unit.**
-    - **Recommended:** a `RangePeriod` from a `range-summary-contract@1` builder and an iterable of `RangeDay`s, as `summarize_range` takes them. The measure and record type are fixed here. All the range checks are `summarize_range`'s, called once, not repeated.
+    - **Recommended:** a `RangePeriod` from a `range-summary-contract@1` builder and an iterable of `RangeDay`s, as `summarize_range` takes them. `portal-state-presentation` gives them, from daily summaries it reads through `operational-store@9`; `refresh-summary-state` never calls this unit. The measure and record type are fixed here. All the range checks are `summarize_range`'s, called once, not repeated.
     - Alternative: decoded stored bytes, decoded here. Every range would decode up to 366 headers and manifests; whether presentation reads decode stored summaries is for `operational-store@9` and the presentation units.
     - Alternative: the caller passes a `RangeSummary` it already computed, with the days. It could pass one that does not match the days.
 
 12. **A direct dependency on `summary-contract@1`.**
-    - **Recommended:** depend on `summary-contract` at version 1, as well as `range-summary-contract` and `derive-sleep-summary`. R14 checks the exact types `HealthSummary`, `SummaryHeader`, `Coverage`, `DataWatermark`, and `DeliveryPosition`, and R7 reads the body under `summary-contract@1`'s canonical JSON rules, so the module imports `summary_contract`. Every published unit declares the units it imports.
-    - Alternative: the two dependencies the scope-map row lists, reaching `summary_contract` through the other two modules. The import would be real but undeclared.
-    - Consequence: the scope-map row's "Depends on" cell lists `summary-contract`. It was added ahead of Gate A for all four compose units; the Operator approves it here.
+    - **Recommended:** depend on `summary-contract` at version 1, as well as `range-summary-contract` and `derive-sleep-summary`. R14 checks the exact public types `HealthSummary`, `SummaryHeader`, `Coverage`, `DataWatermark`, and `DeliveryPosition`, so the module imports `summary_contract`. Every published unit declares the units it imports. At Gate A on 2026-12-01, after the recommendation reviewers' takes, the reason was narrowed: the draft also cited `summary-contract@1`'s canonical JSON rules, but this unit now reads JSON itself (Decision 7) and uses no `summary_contract` function.
+    - Alternative: the two dependencies the scope-map row first listed, reaching `summary_contract` through the other two modules. The import would be real but undeclared.
+    - Consequence: the scope-map row's "Depends on" cell lists `summary-contract`. It was added ahead of Gate A for all four compose units.
 
 13. **Three failure names.**
-    - **Recommended:** the three names all four compose units share, aligned across them before Gate A: `sleep-range-input-invalid`, an invariant refusal, for any fault in the caller's input, including a period `range-summary-contract@1` refuses and a malformed body (Decision 8); `sleep-range-derivation-unsupported`, a refusal, because a version upgrade is not a caller defect (Decision 9); and `sleep-range-invariant-violated`, an invariant refusal, for any other exception from a dependency called on checked input (R14). None carries a date or value.
-    - The draft first recommended `sleep-range-period-invalid`, a refusal, for a refused period, and no invariant name. That was replaced to match the other three units. A bad custom range is still refused, as `range-period-invalid`, by the `range-summary-contract@1` builder before this unit is called; reaching this unit with such a period is a caller defect.
+    - **Recommended:** the three names all four compose units share, aligned across them before Gate A: `sleep-range-input-invalid`, an invariant refusal; `sleep-range-derivation-unsupported`, a refusal, because a version upgrade is not a caller defect (Decision 9); and `sleep-range-invariant-violated`, an invariant refusal. None carries a date or value. At Gate A on 2026-12-01, after the recommendation reviewers' takes, their meaning was amended to claim no more than a compose unit can see (R14). `sleep-range-input-invalid` means the input could not be composed, including any refusal a dependency gave, which may hide a defect in that dependency. `sleep-range-invariant-violated` means an unexpected exception in this unit's own code, or an unexpected exception type or result from a dependency. A dependency's refusal is recognized by its exact type and never inspected.
+    - The earlier wording, kept as history: input-invalid for "any fault in the caller's input", and invariant-violated for "any other exception from a dependency called on checked input". The published dependencies turn their own defects into their refusals, so input-invalid could not prove a caller fault.
+    - The first draft recommended `sleep-range-period-invalid`, a refusal, for a refused period, and no invariant name. It was replaced before Gate A to match the other three units. A bad custom range is still refused, as `range-period-invalid`, by the `range-summary-contract@1` builder before this unit is called.
     - Alternative: keep `sleep-range-period-invalid` as well. A view could tell a refused period from other bad input at this unit, at the cost of a name the other compose units do not have.
     - Alternative: pass `range-summary-contract@1`'s two names through. The caller would need to catch two exception classes, and the names would not say which unit refused.
-    - Alternative: no invariant name; any unexpected dependency exception is `sleep-range-input-invalid`. A defect in a published dependency would then look like a caller fault.
+    - Alternative: no invariant name; any unexpected exception is `sleep-range-input-invalid`, as in the derive units. A defect in this unit would then look like bad input.
 
 ## Ground rules
 
-- **Data.** Python only. Tests build daily summaries with the published `derive_sleep_summary.derive_sleep_summary`, from Canonical Revisions built by the published `interpret_source_projection.interpret` and `interpret_sleep_session.PROCESSOR` from synthetic `projection/v1` Sleep Session projections. Malformed bodies and unsupported versions are built with `summary_contract.build_summary`, which accepts any canonical body. All identities, origins, instants, and dates are synthetic. No store is opened.
-- **Model.** The suite has its own model. For each fixture day it computes the day's figures from the session and stage instants with an integer sweep, checks that the derive unit's body agrees, and computes the range from those figures, never from the bodies. It runs on generated histories with sessions across midnight, same-date overlaps, collisions across dates, and every primary state.
+- **Data.** Python only. Tests build daily summaries with the published `derive_sleep_summary.derive_sleep_summary`, from Canonical Revisions built by the published `interpret_source_projection.interpret` and `interpret_sleep_session.PROCESSOR` from synthetic `projection/v1` Sleep Session projections. Malformed bodies, stray bodies on no-value days, other processor versions, and unsupported derivation versions are built with `summary_contract.build_summary`, which accepts any canonical body, or by replacing fields of a built summary. All identities, origins, instants, and dates are synthetic. No store is opened.
+- **Model.** The suite has its own model. For each fixture day it computes the day's figures from the session and stage instants with an integer sweep, checks that the derive unit's body agrees, and computes the entries and the total from those figures, never from the bodies. It runs on generated histories with sessions across midnight, same-date overlaps, mixed-stage time, collisions across dates, and every primary state.
 - **Dates.** Fixed `today` values, never the clock.
-- **Markers.** Synthetic markers in record identities, instants, origins, and dates show that no failure carries them.
+- **Markers.** Synthetic markers in record identities, instants, origins, durations, conditions, and dates show that no failure or `repr` of this unit's classes carries them.
 - **Unbound inputs, reviewed rather than frozen.** The binding is the contract, this spec, the suite, the runner, and the effects declaration. These stay outside it:
   - `docs/governance/scope-map.md`, read by R1's scope-map test;
   - the published code, contracts, and packs of `range-summary-contract@1`, `derive-sleep-summary@1`, `summary-contract@1`, `interpret-sleep-session@1`, and `interpret-source-projection@1`, which their own bindings freeze;
@@ -363,19 +389,32 @@ Each item is a recommendation for the Operator to approve or change.
 ## Freeze prerequisites
 
 After Gate A, the executable pack adds:
-- the suite `tests/acceptance/test_compose_sleep_range_1.py`: 53 tests, one per proposed name in R1–R14, grouped by requirement;
+- the suite `tests/acceptance/test_compose_sleep_range_1.py`: 60 tests, one per proposed name in R1–R14, grouped by requirement;
 - the runner `tests/acceptance/run_compose_sleep_range_1.sh`, which runs only this suite;
 - no fixture files. The suite builds every revision and daily summary as it runs;
 - the Interface stub `src/activity_tracker_portal/compose_sleep_range.py`:
   - the real constants, with the three code tuples imported from `derive_sleep_summary`;
-  - the real frozen dataclasses `SleepFigures`, `SleepDayFigures`, and `SleepRange`, with the Interface's fields in its order and the Interface's representations;
+  - the real frozen dataclasses `SleepFigures`, `SleepDay`, and `SleepRange`, with the Interface's fields in its order and the Interface's representations;
   - the real `SleepRangeFailure`, which also keeps its name as `failure`;
   - `compose_sleep_range`, with the Interface's keyword-only signature, raising `NotImplementedError("compose-sleep-range@1")`.
 
 **RED, against the stub.**
 - 9 tests pass, because they read only the contract, the effects declaration, the scope map, the constants, or the dataclasses, which they build directly: the three R1 tests, the two R3 tests, `test_values_are_frozen`, `test_sleep_range_fields_are_exact`, `test_reprs_carry_no_dates_or_health_values`, and `test_no_public_name_offers_bytes_mean_or_score`.
-- The other 44 fail, and every failure is the stub's `NotImplementedError`. Tests that expect a `SleepRangeFailure`, or process control to propagate, find the `NotImplementedError` instead. The executable pack states the exact count of failing entries, counting subtests.
+- The other 51 fail, and every failure is the stub's `NotImplementedError`. Tests that expect a `SleepRangeFailure`, or process control to propagate, find the `NotImplementedError` instead. The executable pack states the exact count of failing entries, counting subtests.
 - `tests/unit`, `tests/governance`, and the bound runners of `range-summary-contract@1`, `derive-sleep-summary@1`, and `summary-contract@1` still pass.
+
+**Passability.** Before freeze, a throwaway reference implementation, kept outside the repository, passes all 60 tests, including R7's reader over every real derived body. A set of incorrect implementations each fails at least one test. They include at least:
+- a reader without identity (d), or with (c) or the disjoint-sum check dropped;
+- a reader that uses `summary_contract`'s private helpers;
+- a stray body or digest on a no-value day accepted;
+- withholding only one of two colliding dates, or releasing a date when another is withheld;
+- `total` as zeros with nothing summed;
+- entries for absent dates, or no entry for a no-value day;
+- publication conditions left in the caller's order;
+- a `RangeSummaryFailure` subclass, or a non-`RangeSummary` result, treated as input-invalid;
+- `days` given as `{}` or `""` accepted as an empty range;
+- an equal-to-UTC `timezone` that is not `datetime.timezone.utc` accepted;
+- a processor-version check.
 
 **Purity and failure tests.** As in `range-summary-contract@1` and `derive-sleep-summary@1`, and copied from them: a subprocess with an audit hook, `os.stat`, `os.lstat`, `os.fstat`, and `os.access` wrapped directly, file-system activity and environment reads allowed only during module loading, clock guards that record each read before they raise, and no log record or stderr output. The traceback walker is the one in `duplicate-observation-contract@1`. It checks every frame after the caller's, walks the failure's `args` and `vars`, and cannot open itertools iterators.
 
@@ -385,16 +424,26 @@ The implementer reviews the pack read-only for tests that a correct implementati
 
 Not mechanically provable here; the approver confirms these in implementation review:
 - no clock, I/O, environment, or logging. A C-level clock read cannot be intercepted;
-- the module imports only the standard library, `range_summary_contract`, `derive_sleep_summary`, and `summary_contract`, and never opens a store;
-- summaries are trusted as `build_summary` or `decode_summary` returned them, except for what R7 checks: the body, its digest, and the contributing count. A hand-built header with a forged state is not caught (`range-summary-contract@1` Decision 8);
+- the module imports only the standard library, `range_summary_contract`, `derive_sleep_summary`, and `summary_contract`, uses none of their private names, and never opens a store;
+- an unexpected exception in this unit's own code is `sleep-range-invariant-violated`. The suite provokes unexpected exceptions only through its dependency stand-ins;
+- summaries are trusted as `build_summary` or `decode_summary` returned them, except for what R7 checks: the body, its digest, the absence of a body without a value, and the contributing count. A hand-built header with a forged state is not caught (`range-summary-contract@1` Decision 8);
+- processor versions are not checked; only derivation versions are (R6);
 - `range-summary-contract@1`'s own failure boundary is the earlier single-phase design: it catches `Exception` but lets other `BaseException`s through. This unit never hands it a caller iterable or a caller-typed object, so that gap cannot reach this unit's callers;
+- the published `RangeSummary` and `RangePeriod` keep their dataclass `repr`s, which show dates. `SleepRange`'s `repr` does not render them, but a caller that prints `result.range_summary` directly sees them; changing that is for a later `range-summary-contract` version;
 - the collision check sees only dates in the range. It cannot tell a stale kept result from a missed refresh; it only stops the double count;
-- no failure's traceback keeps input inside an object the walker cannot open, such as an itertools iterator;
-- `SleepRange`'s `repr` does not render `range_summary`, but the published `RangeSummary` and `RangePeriod` keep their own dataclass `repr`s, which show dates. A caller that prints `result.range_summary` directly sees them; changing that is for a later `range-summary-contract` version.
+- no failure's traceback keeps input inside an object the walker cannot open, such as an itertools iterator.
+
+Effects the Operator accepted at Gate A on 2026-12-01, recorded so presentation can label them:
+- widening a range can withhold a night that a narrower range shows, because collisions are found only inside the range (Decision 2);
+- `complete` can be false while `range_summary.complete` is true, when a night is withheld (Decision 10).
+
+Upgrades:
+- a `derive-sleep-summary@2` summary makes every Sleep range that holds it refuse with `sleep-range-derivation-unsupported` until a `compose-sleep-range@2` that reads it is published. That version must keep reading `@1` days, because a prior result kept with `conflicted` may come from `@1` (`range-summary-contract@1` Decision 9). This is a flag for `activate-processor-generation` and `refresh-summary-state`, which own when a new derivation's summaries publish.
 
 Left to other units:
-- reading daily summaries for a range and attaching their publication conditions: `operational-store@9` and the units that use its presentation reads;
+- reading daily summaries for a range, attaching their publication conditions, and calling this unit: `portal-state-presentation`, through `operational-store@9`'s presentation reads;
 - refreshing the wake dates of every session a changed session overlaps, which keeps current results from colliding: `refresh-summary-state` (`derive-sleep-summary@1` Residuals);
-- turning nanoseconds into hours and minutes, and showing withheld dates, absent dates, states, and conditions: `render-portal-view` and `portal-state-presentation`;
+- turning nanoseconds into hours and minutes, and showing withheld days, absent dates, states, and conditions: `render-portal-view` and `portal-state-presentation`;
+- finding which day's body is malformed when a range is refused: presentation, for example by composing shorter ranges (Decision 8);
 - any average or score: a later version, once the Operator chooses its denominator (Decision 4);
-- nothing further for the scope map: its row lists `summary-contract` since the pre-Gate A alignment (Decision 12).
+- nothing further for the scope map: its row lists `summary-contract` (Decision 12).

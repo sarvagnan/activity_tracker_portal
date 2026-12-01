@@ -3,7 +3,7 @@
   "scope": "compose-steps-range",
   "version": "1",
   "kind": "leaf",
-  "purpose": "Compose a Steps range from daily Steps Health Summaries as a pure, deterministic calculation, without projecting uncovered time: take a range-summary-contract@1 period and the daily summaries the caller read for it, let range-summary-contract@1 check them and count their dates, states, conditions, and coverage, then read the derive-daily-steps@1 body of each date that has a value and add the safe known steps exactly; a date with no value adds nothing and is never zero, a range with no such date has no total, a summary from a derivation version this unit cannot read is refused rather than read, and the result claims completeness only through range-summary-contract@1's complete flag.",
+  "purpose": "Compose a Steps range from daily Steps Health Summaries as a pure, deterministic calculation, without projecting uncovered time: take a range-summary-contract@1 period and the daily summaries the caller read for it, let range-summary-contract@1 check them and count their dates, states, conditions, and coverage, then read the derive-daily-steps@1 body of each date that has a value and add the safe known steps exactly, and return one entry per given day with its state, conditions, and total; a date with no value adds nothing and is never zero, a range with no such date has no total, a summary from a derivation version this unit cannot read is refused rather than read, and the result claims completeness only through range-summary-contract@1's complete flag.",
   "inputs": [
     {
       "name": "range_period",
@@ -13,7 +13,7 @@
     {
       "name": "daily_steps_summaries",
       "mode": "pure",
-      "description": "The daily Health Summaries for measure daily-steps and record type steps that the caller read for dates in the period, each in a range-summary-contract@1 RangeDay, in strictly ascending local-date order, each date at most once, with dates that have no summary left out. Each summary is a summary-contract@1 HealthSummary as build_summary or decode_summary returned it."
+      "description": "The daily Health Summaries for measure daily-steps and record type steps that the caller read for dates in the period, each in a range-summary-contract@1 RangeDay, in strictly ascending local-date order, each date at most once, with dates that have no summary left out; given as any iterable other than a str, bytes, bytearray, mapping, None, or bare RangeDay, which are refused before iteration. Each summary is a summary-contract@1 HealthSummary as build_summary or decode_summary returned it."
     },
     {
       "name": "publication_conditions",
@@ -24,11 +24,11 @@
   "outputs": [
     {
       "name": "steps_range",
-      "description": "One frozen value holding the composition version; the range-summary-contract@1 RangeSummary for the period and days, unchanged; the exact integer sum of the step totals in the bodies of the dates that have a value, which are the measured and partial dates whatever their publication conditions, or no total when no date has a value; and one entry per such date with its step total, in date order. It adds no count, state, or completeness claim of its own, and holds no mean, projection, or rounded display value. Its printed form shows no date or step value."
+      "description": "One frozen value holding, in order, the composition version; the range-summary-contract@1 RangeSummary for the period and days, unchanged; one entry per given day, in ascending date order, with its local date, primary state, evidence conditions, publication conditions, and its body's step total when the day is measured or partial, otherwise none; and the exact integer sum of those step totals, or no total when no day has a value. It adds no count, state, or completeness claim of its own, and holds no mean, projection, or rounded display value. The printed form of every class this unit defines shows no date, instant, step total, record identity, or condition text."
     },
     {
       "name": "steps_range_failure",
-      "description": "A named failure raised instead of a result, carrying only its name: no date, step count, identity, or bytes. It is a fresh failure with no cause or context, raised from a frame that holds no input. A range-summary-contract@1 failure never reaches the caller: it becomes steps-range-input-invalid, including a period that unit refuses."
+      "description": "A named failure raised instead of a result, carrying only its name: no date, step count, identity, or bytes. It is a fresh failure with no cause or context, raised from a frame that holds no input. steps-range-input-invalid means the input could not be composed, including any refusal a dependency gave, which may itself hide a defect in that dependency; a range-summary-contract@1 failure never reaches the caller and becomes steps-range-input-invalid. steps-range-derivation-unsupported means a given day was built by a derivation version this unit does not read. steps-range-invariant-violated means an unexpected exception in this unit's own code, or an unexpected exception type or result from a dependency."
     }
   ],
   "named_failures": [
@@ -50,8 +50,8 @@
     "owns": [
       "the Steps range total: the exact integer sum of the derive-daily-steps@1 body totals of the measured and partial dates, with no cap, mean, projection, or rounding",
       "the rule that a date without a value adds nothing and that a range with no such date has no total rather than a total of zero",
-      "reading the derive-daily-steps@1 daily Steps body for a range, strictly, and refusing a summary from a derivation version this unit does not read",
-      "the per-date step totals returned beside the range total, and a printed form of the result that shows no date or step value",
+      "reading the derive-daily-steps@1 daily Steps body for a range strictly, with its own canonical check and digest check, and refusing a summary from a derivation version this unit does not read; processor versions are not checked",
+      "the per-day entries returned beside the range total, one per given day, and a printed form of the result that shows no date, step value, or condition text",
       "the exact input types accepted before any caller value is compared, hashed, or ordered, and which failure content is free of health data"
     ],
     "does_not_own": [

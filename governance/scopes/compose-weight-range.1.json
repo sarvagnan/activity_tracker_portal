@@ -3,7 +3,7 @@
   "scope": "compose-weight-range",
   "version": "1",
   "kind": "leaf",
-  "purpose": "Compose a local-date range of weight-series Health Summaries into a daily point series and the latest point in the range, as a pure, deterministic calculation: reuse range-summary-contract@1 for the period, the input checks, and every coverage and condition count; read each valued day's body only through derive-weight-series@1's own decoder; take each valued day's latest point exactly as that derivation gave it, listing a day whose latest point is withheld rather than plotting an earlier weighing; and add no average, interpolation, trend, BMI, change judgment, display unit, or rounding, and no claim of completeness beyond the range result's own flag.",
+  "purpose": "Compose a local-date range of weight-series Health Summaries into one entry per given day and the latest plotted point in the range, as a pure, deterministic calculation: reuse range-summary-contract@1 for the period, the input checks, and every coverage and condition count; check each day's body against its header and read each valued day's body only through derive-weight-series@1's own decoder; take each valued day's latest point exactly as that derivation gave it, giving a day whose latest point is withheld an entry without a point rather than plotting an earlier weighing; and add no average, interpolation, trend, BMI, change judgment, display unit, or rounding, and no claim of completeness beyond the range result's own flag. Its caller is portal-state-presentation, through operational-store@9's presentation reads.",
   "inputs": [
     {
       "name": "range_period",
@@ -13,22 +13,22 @@
     {
       "name": "daily_weight_summaries",
       "mode": "pure",
-      "description": "The weight-series Health Summaries for dates in the period, built or decoded by summary-contract@1 and derived by derive-weight-series@1, each wrapped in a range-summary-contract@1 RangeDay, in strictly ascending local-date order, each date at most once, with dates that have no summary left out. Only exact published classes are accepted, never subclasses."
+      "description": "The weight-series Health Summaries for dates in the period, built or decoded by summary-contract@1 and derived by derive-weight-series@1, each wrapped in a range-summary-contract@1 RangeDay, in strictly ascending local-date order, each date at most once, with dates that have no summary left out; any iterable except a str, bytes, bytearray, mapping, None, or a bare RangeDay. Only exact published classes are accepted, never subclasses, and watermark times carry exactly UTC."
     },
     {
       "name": "publication_conditions",
       "mode": "pure",
-      "description": "For each given daily summary, the publication conditions from the summary-contract@1 vocabulary that the caller attached when it read the summary, as a list, tuple, set, or frozenset of names."
+      "description": "For each given daily summary, the publication conditions from the summary-contract@1 vocabulary that the caller attached when it read the summary, as an exact list, tuple, set, or frozenset of exact str names."
     }
   ],
   "outputs": [
     {
-      "name": "weight_range_summary",
-      "description": "One frozen value holding the range-summary-contract@1 RangeSummary for the same days, unchanged; the daily point series, one point per date whose summary is measured or partial and whose latest point is present, ascending by local date, each with its date, the day's primary state, evidence conditions, and publication conditions, and the day's latest point exactly as derive-weight-series@1 decoded it (integer nanosecond instant, binary64 mass in grams, and the day's record identities); the dates whose summary has a value but whose latest point is withheld because the day's last instant is an unresolved tie; and the latest point in the range, which is the last daily point by local date, or none. No average, interpolation, trend, BMI, change judgment, display unit, rounding, bytes, or digest."
+      "name": "weight_range",
+      "description": "One frozen WeightRange holding the range-summary-contract@1 RangeSummary for the same days, unchanged; one entry per given day, ascending by local date, each with its date, primary state, evidence conditions, publication conditions, and the day's latest point exactly as derive-weight-series@1 decoded it (integer nanosecond instant, binary64 mass in grams, and the day's record identities) or none, none both for a day without a value and for a valued day whose latest point is withheld because its last instant is an unresolved tie; and the latest entry in the range, which is the last entry with a point by local date, or none. Its representations show only constants and counts. No average, interpolation, trend, BMI, change judgment, display unit, rounding, bytes, or digest."
     },
     {
       "name": "weight_range_failure",
-      "description": "A named failure raised instead of a result, carrying only its name: no date, instant, mass, identity, or bytes. A failure from range-summary-contract@1 or derive-weight-series@1 never reaches the caller: anything raised while the inputs are copied and type-checked, any range-summary-contract@1 refusal, and any refusal of a valued day's body is weight-range-input-invalid; any other exception from a dependency call on already-checked input is weight-range-invariant-violated. Each is raised as a fresh failure from a frame that holds no input, with no cause or context."
+      "description": "A named failure raised instead of a result, carrying only its name: no date, instant, mass, identity, or bytes. weight-range-input-invalid means the input could not be composed, including anything raised while the inputs are copied and type-checked, any refusal a dependency gave (an exact RangeSummaryFailure or WeightSeriesFailure, never inspected, which may itself hide a defect in that dependency), and any body that does not fit its header; weight-range-derivation-unsupported means a day names a derivation version this unit does not read; weight-range-invariant-violated means an unexpected exception in this unit's own code, or an unexpected exception type or result from a dependency. Each is raised as a fresh failure from a frame that holds no input, with no cause or context; process control propagates."
     }
   ],
   "named_failures": [
@@ -48,10 +48,11 @@
   "observable_effects": [],
   "authority": {
     "owns": [
-      "what a Weight range's daily point is: the latest point of a measured or partial day, read through derive-weight-series@1's decoder and carried with the day's state and conditions",
-      "how a valued day whose latest point is withheld appears in a range: listed, not plotted, and never replaced by an earlier weighing",
-      "which point is the latest observation in a range",
+      "what a Weight range's day entry is: one per given day, with the day's state and conditions and the latest point of a measured or partial day, read through derive-weight-series@1's decoder",
+      "how a valued day whose latest point is withheld appears in a range: an entry without a point, never replaced by an earlier weighing",
+      "which entry is the latest observation in a range",
       "which derivation versions this composition reads, and the refusal of any other",
+      "the checks that each day's body fits its header: the body digest, no body on a day without a value, and a withheld latest only on a partial day",
       "the accepted input types, checked exactly before any input value is compared, hashed, or ordered",
       "which failure and representation content is free of dates, instants, masses, and identities"
     ],
@@ -60,8 +61,9 @@
       "the daily weight-series summary, its body layout and decoder, its latest-point rule, its standings, and its Duplicate Groups and ties, which derive-weight-series@1 owns",
       "the Health Summary header, primary states, evidence conditions, and the publication-condition vocabulary, which summary-contract@1 owns",
       "when a publication condition applies, which operational-store, refresh-summary-state, and the completion units decide",
-      "reading the store, choosing today or the default range, and how points, gaps, withheld dates, states, conditions, and masses are drawn or converted to display units, which the presentation units own",
-      "any average, interpolation, trend, BMI, or change judgment, which no unit computes in version 1"
+      "reading the store, choosing today or the default range, and how entries, gaps, withheld days, states, conditions, and masses are drawn, labelled, or converted to display units, which portal-state-presentation and render-portal-view own",
+      "any average, interpolation, trend, BMI, or change judgment, which no unit computes in version 1",
+      "processor versions, which this unit does not check"
     ]
   },
   "dependencies": [

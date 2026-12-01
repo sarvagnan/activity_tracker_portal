@@ -36,10 +36,15 @@ DEPENDENCIES = [
     {"scope": "summary-contract", "version": "1"},
 ]
 INPUTS = ["range_period", "daily_weight_summaries", "publication_conditions"]
-OUTPUTS = ["weight_range_summary", "weight_range_failure"]
+OUTPUTS = ["weight_range", "weight_range_failure"]
 CALL_SHAPE = "compose_weight_range(*, period, days) -> WeightRange"
-DAY_POINT_FIELDS = "WeightDayPoint(local_date, primary_state, evidence_conditions, publication_conditions, point)"
-RESULT_FIELDS = "WeightRange(composition_version, range_summary, points, latest_withheld_dates, latest)"
+DAY_FIELDS = "WeightDay(local_date, primary_state, evidence_conditions, publication_conditions, point)"
+RESULT_FIELDS = "WeightRange(composition_version, range_summary, days, latest)"
+AMENDED = "amended at Gate A on 2026-12-01 after the recommendation reviewers' takes"
+# Decisions the Operator amended at Gate A.
+AMENDED_DECISIONS = (1, 2, 3, 5, 6, 7, 8, 10)
+# Conditional wording that no longer fits a decided draft.
+STALE_PHRASES = ("if the Operator agrees", "could also say", "for the Operator to apply", "still asks the Operator")
 # The derive unit's reported conditions that a Weight range shows on its points.
 REPORTED_CONDITIONS = ("duplicate-grouped", "equal-time-conflict")
 # Nothing in a Weight range may claim any of these (scope-map row, ADR 0041).
@@ -90,7 +95,7 @@ class ComposeWeightRangeContractTest(unittest.TestCase):
 
     def test_contract_claims_no_aggregate_or_judgement(self) -> None:
         contract = load(CONTRACT_PATH)
-        result = next(item for item in contract["outputs"] if item["name"] == "weight_range_summary")["description"]
+        result = next(item for item in contract["outputs"] if item["name"] == "weight_range")["description"]
         self.assertIn("No average, interpolation, trend, BMI, change judgment", result)
         does_not_own = " ".join(contract["authority"]["does_not_own"])
         for word in NO_JUDGEMENT:
@@ -106,10 +111,12 @@ class ComposeWeightRangeContractTest(unittest.TestCase):
         self.assertIn('`COMPOSITION_VERSION = "compose-weight-range@1"`', spec)
         self.assertIn('`MEASURE = "weight-series"`', spec)
         self.assertIn('`RECORD_TYPE = "weight"`', spec)
-        self.assertIn('`DERIVATION_VERSIONS = ("derive-weight-series@1",)`', spec)
+        self.assertIn('`SUPPORTED_DERIVATION_VERSIONS = ("derive-weight-series@1",)`', spec)
+        self.assertNotIn("WeightDayPoint(", spec.split("## Decisions for the Operator", 1)[0])
+        self.assertNotIn("latest_withheld_dates", spec.split("## Decisions for the Operator", 1)[0])
         failures = ", ".join(f'"{name}"' for name, _ in NAMED_FAILURES)
         self.assertIn(f"`FAILURES = ({failures})`", spec)
-        for text in (CALL_SHAPE, DAY_POINT_FIELDS, RESULT_FIELDS, "decode_weight_series_body", "summarize_range"):
+        for text in (CALL_SHAPE, DAY_FIELDS, RESULT_FIELDS, "decode_weight_series_body", "summarize_range"):
             self.assertIn(text, spec)
         for heading in ("## Decisions for the Operator", "## Freeze prerequisites", "## Residuals"):
             self.assertIn(heading, spec)
@@ -136,8 +143,12 @@ class ComposeWeightRangeContractTest(unittest.TestCase):
         self.assertEqual(numbers, list(range(1, len(numbers) + 1)))
         items = re.split(r"^\d+\. \*\*", section, flags=re.MULTILINE)[1:]
         for item in items:
-            self.assertIn("**Recommended:**", item, item.splitlines()[0])
+            self.assertRegex(item, r"\*\*Recommended(?: \([^)]*\))?:\*\*", item.splitlines()[0])
             self.assertIn("Alternative", item, item.splitlines()[0])
+        for number in AMENDED_DECISIONS:
+            self.assertIn(AMENDED, items[number - 1], items[number - 1].splitlines()[0])
+        for phrase in STALE_PHRASES:
+            self.assertNotIn(phrase, spec)
 
     def test_failure_boundary_design_is_required(self) -> None:
         spec = (PROJECT_ROOT / SPEC_PATH).read_text(encoding="utf-8")
@@ -149,6 +160,14 @@ class ComposeWeightRangeContractTest(unittest.TestCase):
             "test_reprs_carry_no_dates_or_health_values",
             "test_process_control_propagates",
             "test_dependency_failures_are_translated",
+            "test_unexpected_dependency_results_are_invariant_violated",
+            "test_failure_precedence_is_types_range_derivation_then_body",
+            "test_valued_body_must_match_its_digest",
+            "test_day_without_value_must_have_no_body",
+            "test_measured_day_with_withheld_latest_is_input_invalid",
+            "test_days_that_are_not_a_list_of_days_are_refused",
+            "test_watermark_times_must_be_exactly_utc",
+            "test_processor_versions_are_not_checked",
             "test_active_handler_contexts_are_discarded",
         ):
             self.assertIn(f"`{name}`", spec)
