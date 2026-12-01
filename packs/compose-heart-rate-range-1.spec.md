@@ -1,6 +1,6 @@
 # Draft acceptance pack — `compose-heart-rate-range@1`
 
-**Status:** Draft for the Operator's Gate A review. Freeze and later lifecycle state are recorded by Vouch (`python3 vouch.lock status --root .vouch`), not in this file.
+**Status:** Draft approved by the Operator on 2026-12-01, including every decision below as recommended (Decision 7: the exact mean as a reduced fraction); the executable pack adds the refinements its tests pin down. Freeze and later lifecycle state are recorded by Vouch (`python3 vouch.lock status --root .vouch`), not in this file.
 
 **Acceptance owner:** Operator, who approves the draft semantics. **Pack drafter:** Claude. **Implementer after freeze:** GPT 6.1 Sol through a T3 delegated task. **Approver for freeze, implementation review, merge, and publication:** GPT 6 Astra through a T3 delegated task, as a separate agent from the drafter and implementer.
 
@@ -250,6 +250,8 @@ Proposed tests: `test_failures_carry_only_their_name`, `test_caller_iterable_fai
     - Alternative: two names, with unexpected errors reported as input-invalid. That is what the derive units do for an error outside their own refusals, but it blames the caller for a defect here.
 
 ## Proposed scope-map change
+
+Applied with the Operator's approval on 2026-12-01.
 
 For the Operator to apply with this approval, if Decisions 3 and 10 are approved as recommended:
 - **Depends on:** `summary-contract` is already in the row, as in all four compose rows, giving `range-summary-contract`, `derive-heart-rate-summary`, `summary-contract`. It comes out again if the Operator declines Decision 3.

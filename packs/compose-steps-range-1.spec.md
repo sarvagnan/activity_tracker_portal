@@ -1,6 +1,6 @@
 # Draft acceptance pack — `compose-steps-range@1`
 
-**Status:** Draft for the Operator's Gate A review. Freeze and later lifecycle state are recorded by Vouch (`python3 vouch.lock status --root .vouch`), not in this file.
+**Status:** Draft approved by the Operator on 2026-12-01, including every decision below as recommended; the executable pack adds the refinements its tests pin down. Freeze and later lifecycle state are recorded by Vouch (`python3 vouch.lock status --root .vouch`), not in this file.
 
 **Acceptance owner:** Operator, who approves the draft semantics. **Pack drafter:** Claude. **Implementer after freeze:** GPT 6.1 Sol through a T3 delegated task. **Approver for freeze, implementation review, merge, and publication:** GPT 6 Astra through a T3 delegated task, as a separate agent from the drafter and implementer.
 
@@ -257,6 +257,8 @@ Each item is the drafter's recommendation for the Operator to approve or change.
     - Consequence: the `RangeSummary` object itself, printed on its own, still shows its dates; its `repr` belongs to `range-summary-contract@1` (Residuals).
 
 ## Proposed scope-map change
+
+Applied with the Operator's approval on 2026-12-01.
 
 The dependencies cell already lists `summary-contract`, added for all four compose rows before Gate A; it stays if the Operator approves Decision 11. For the drafter to apply after the Operator's approval, in the `compose-steps-range` row, the outputs cell reads: "Exact integer sum of the safe known Steps in the bodies of the measured and partial dates, with no total when no date has a value, and each such date's total, beside the unchanged range-summary-contract result: absent dates, counts of dates by every primary state, evidence condition, and publication condition, summed coverage, and its complete flag; no mean, projection, or rounding."
 
