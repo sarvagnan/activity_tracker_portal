@@ -734,6 +734,33 @@ def forged_classes() -> list[type]:
     return own_exception_classes() + [RangeSummaryFailure, WeightSeriesFailure]
 
 
+DEPENDENCY_MODULES = ("range_summary_contract", "derive_weight_series", "summary_contract")
+
+
+def private_summary_helpers() -> list[str]:
+    """summary-contract@1's private functions, apart from those summarize_range itself calls while it runs."""
+    names = [name for name, value in vars(summary_contract).items()
+             if name.startswith("_") and not name.startswith("__") and isinstance(value, types.FunctionType)
+             and value.__module__ == summary_contract.__name__]
+    days = range_days(week_fixtures(), [["refresh-failed", "conflicted"]] * 7)
+    unused = []
+    for name in names:
+        with replaced(summary_contract, name, forbidden_helper(name, [])):
+            try:
+                summarize_range(measure="weight-series", record_type="weight", period=WEEK, days=days)
+            except RangeSummaryFailure:
+                continue
+        unused.append(name)
+    return unused
+
+
+def forbidden_helper(name: str, calls: list):
+    def helper(*args, **kwargs):
+        calls.append(name)
+        raise AssertionError(f"summary_contract.{name} was called")
+    return helper
+
+
 FORGED_NAMES = FAILURES + range_summary_contract.FAILURES + derive_weight_series.FAILURES
 
 
@@ -853,6 +880,8 @@ def put_path(value, path, new):
 
 # Every field R4 lists, as a path from the period or from one day, with the class whose subclass is placed there.
 HEADER = ("summary", "header")
+# All six Coverage counts, written out independently of summary-contract@1.
+COVERAGE_FIELDS = ("contributing", "unresolved", "in_conflict", "policy_pending", "failed", "quarantined")
 POSITION = HEADER + ("watermark", "positions", 0)
 PLACEMENTS = [
     ("period", (), RangePeriod), ("period", ("kind",), str), ("period", ("first_date",), date),
@@ -866,8 +895,8 @@ PLACEMENTS = [
     ("day", HEADER + ("fallback_timezone_identities",), tuple),
     ("day", HEADER + ("fallback_timezone_identities", 0), str),
     ("day", HEADER + ("evidence_conditions",), tuple), ("day", HEADER + ("evidence_conditions", 0), str),
-    ("day", HEADER + ("coverage",), Coverage), ("day", HEADER + ("coverage", "contributing"), int),
-    ("day", HEADER + ("coverage", "quarantined"), int),
+    ("day", HEADER + ("coverage",), Coverage),
+    *(("day", HEADER + ("coverage", name), int) for name in COVERAGE_FIELDS),
     ("day", HEADER + ("watermark",), DataWatermark), ("day", HEADER + ("watermark", "evidence_set_sha256"), str),
     ("day", HEADER + ("watermark", "positions"), tuple), ("day", POSITION, DeliveryPosition),
     ("day", POSITION + ("installation_id",), str), ("day", POSITION + ("sequence",), int),
@@ -1524,18 +1553,44 @@ class R3Constants(unittest.TestCase):
         self.assertIn(RECORD_TYPE, summary_contract.MEASURES[MEASURE])
         self.assertEqual(SUPPORTED_DERIVATION_VERSIONS, (derive_weight_series.DERIVATION_VERSION,))
         self.assertIs(SUPPORTED_DERIVATION_VERSIONS[0], derive_weight_series.DERIVATION_VERSION)
-        # The Interface: it imports these three published modules from the package, and nothing else from it.
-        imported = set()
-        for node in ast.walk(ast.parse(MODULE_SOURCE)):
-            if isinstance(node, ast.ImportFrom) and (node.level or (node.module or "").startswith("activity_tracker")):
-                if node.level and node.module:
-                    imported.add(node.module.split(".")[0])
+        # The Interface: it imports these three published modules from the package, and nothing else from it. A
+        # relative or an absolute spelling of the same import names the same module.
+        tree = ast.parse(MODULE_SOURCE)
+        imported, aliases, private_imports = set(), set(DEPENDENCY_MODULES), []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom):
+                module = node.module or ""
+                if node.level:
+                    package = module.split(".")[0] if module else None
+                elif module == "activity_tracker_portal" or module.startswith("activity_tracker_portal."):
+                    package = module.split(".")[1] if "." in module else None
                 else:
-                    imported.update(alias.name.split(".")[0] for alias in node.names)
+                    continue
+                if package is None:
+                    imported.update(alias.name for alias in node.names)
+                    aliases.update(alias.asname or alias.name for alias in node.names)
+                else:
+                    imported.add(package)
+                    private_imports += [alias.name for alias in node.names if alias.name.startswith("_")]
             elif isinstance(node, ast.Import):
-                imported.update(alias.name.split(".")[1] for alias in node.names
-                                if alias.name.startswith("activity_tracker_portal."))
-        self.assertEqual(imported, {"range_summary_contract", "derive_weight_series", "summary_contract"})
+                for alias in node.names:
+                    if alias.name.startswith("activity_tracker_portal."):
+                        imported.add(alias.name.split(".")[1])
+                        if alias.asname:
+                            aliases.add(alias.asname)
+        self.assertEqual(imported, set(DEPENDENCY_MODULES))
+        # It uses no private name of its dependencies: none imported, none read as a module attribute, and none
+        # bound in the module.
+        self.assertEqual(private_imports, [])
+        private_reads = [node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)
+                         and isinstance(node.value, ast.Name) and node.value.id in aliases
+                         and node.attr.startswith("_") and not node.attr.startswith("__")]
+        self.assertEqual(private_reads, [])
+        bound = {id(value) for value in vars(unit).values()}
+        for module in (range_summary_contract, derive_weight_series, summary_contract):
+            for name, value in vars(module).items():
+                if name.startswith("_") and not name.startswith("__") and callable(value):
+                    self.assertNotIn(id(value), bound, f"{module.__name__}.{name}")
 
 
 # ---- R4 ----
@@ -1704,7 +1759,7 @@ class R4AcceptedInputs(Checks):
             ("day", HEADER + ("evidence_conditions",), ["duplicate-grouped"]),
             ("day", HEADER + ("evidence_conditions",), (None,)), ("day", HEADER + ("evidence_conditions",), "x"),
             ("day", HEADER + ("coverage",), None), ("day", HEADER + ("coverage",), (3, 0, 0, 0, 0, 0)),
-            *(("day", HEADER + ("coverage", name), value) for name in ("contributing", "in_conflict", "quarantined")
+            *(("day", HEADER + ("coverage", name), value) for name in COVERAGE_FIELDS
               for value in (True, 3.0, "3", None)),
             ("day", HEADER + ("watermark",), None), ("day", HEADER + ("watermark",), (POSITIONS, "digest")),
             ("day", HEADER + ("watermark", "evidence_set_sha256"), None),
@@ -2114,6 +2169,22 @@ class R7Bodies(Checks):
                 self.assertIs(entry.point, other)
         self.assertEqual(sum(1 for entry in result.days if entry.point is not None),
                          sum(1 for f in week if f.point is not None))
+        # The unit itself uses no private summary-contract@1 helper: with each one that summarize_range does not
+        # need replaced by a raising stand-in, and the decoder answering from bodies decoded beforehand, the range
+        # composes as before.
+        bodies = {id(f.summary): decode_weight_series_body(f.summary) for f in week if f.state in VALUED}
+        helpers = private_summary_helpers()
+        self.assertIn("_load_object", helpers)
+        self.assertIn("_encode", helpers)
+        calls: list[str] = []
+        decoder = decoder_spy(lambda spy, args, kwargs: bodies[id(args[0])])
+        with contextlib.ExitStack() as stack:
+            for name in helpers:
+                stack.enter_context(replaced(summary_contract, name, forbidden_helper(name, calls)))
+            stack.enter_context(replaced(*decoder))
+            result = compose(WEEK, range_days(week))
+        self.assertEqual(calls, [])
+        self.assertEqual(result, expected_range(WEEK, week))
 
     def test_malformed_or_noncanonical_body_is_input_invalid(self) -> None:
         week = week_fixtures()
@@ -2562,6 +2633,30 @@ class R14HealthDataFreeFailures(Checks):
             for spy, at in ((range_spy, 1), (decoder_spy, 1), (decoder_spy, 2)):
                 with self.subTest(name, phase=2, stand_in=spy.__name__, at=at):
                     self.refused(INVARIANT, MARKER_PERIOD, good, [spy(raising(factory, at=at))])
+        # An unexpected exception in the unit's own phase-2 code. R7 names hashlib.sha256; while it raises, a unit
+        # that calls it must refuse with weight-range-invariant-violated and leak nothing. A unit that bound the
+        # function before the call never sees the stand-in, and must compose as usual.
+        fixtures = marker_fixtures()
+        for name, factory in [("ValueError", lambda: ValueError(MARKER_TEXT, MARKER_GRAMS))] + factories[:3]:
+            with self.subTest(name, phase=2, own_code="hashlib.sha256"):
+                raised = []
+
+                def failing_digest(*args, **kwargs):
+                    exception = factory()
+                    raised.append(exception)
+                    raise exception
+                with replaced(hashlib, "sha256", failing_digest):
+                    try:
+                        result = compose(MARKER_PERIOD, good)
+                    except Exception as failure:
+                        outcome = failure
+                    else:
+                        outcome = result
+                if isinstance(outcome, BaseException):
+                    self.check_failure(outcome, INVARIANT, [MARKER_PERIOD, good], raised)
+                else:
+                    self.assertEqual(raised, [])
+                    self.assertEqual(outcome, expected_range(MARKER_PERIOD, fixtures, list(MARKER_PUBLICATIONS)))
 
     def test_process_control_propagates(self) -> None:
         good = marker_days()

@@ -309,7 +309,7 @@ After Gate A, the executable pack adds:
 
 **RED, against the stub.**
 - 8 tests pass, because they read only the contract, the effects declaration, the scope map, and the constants, or build `StepsRange` and `StepsDay` directly: the three R1 tests, the two R3 tests, `test_values_are_frozen`, `test_steps_range_fields_are_exact`, and `test_reprs_carry_no_dates_or_health_values`.
-- The other 41 fail, with 937 failing entries, counting subtests. Every one is an error whose cause is the stub's `NotImplementedError("compose-steps-range@1")`; none is an assertion failure. That includes the refusal tests, which expect a `StepsRangeFailure`, `test_process_control_propagates`, which catches only the control exception it expects, and the cross-process tests, which run the scenario in the test process first.
+- The other 41 fail, with 951 failing entries, counting subtests. Every one is an error whose cause is the stub's `NotImplementedError("compose-steps-range@1")`; none is an assertion failure. That includes the refusal tests, which expect a `StepsRangeFailure`, `test_process_control_propagates`, which catches only the control exception it expects, and the cross-process tests, which run the scenario in the test process first.
 - `tests/unit`, `tests/governance`, and the bound runners of `range-summary-contract@1`, `derive-daily-steps@1`, and `summary-contract@1` still pass.
 
 **How the suite checks results.** Every composed result is compared field by field with a model written in the suite, including value types. The model works from each fixture's own facts: its date, the state, evidence conditions, coverage, processor and derivation versions, and step total it asked for, and the publication conditions the test attaches. It computes the `RangeSummary` of `range-summary-contract@1` R10–R13, one entry per given day, and the total, and never reads the unit's output. Seeded generated ranges of 7 to 90 dates mix every primary state, condition, publication condition, three processor versions, absent dates, decoded days, derived days, and daily totals up to 2^53 − 1.
@@ -325,6 +325,12 @@ After Gate A, the executable pack adds:
 - **What `summarize_range` receives** (*settles*): one call, through the module, with exactly the keywords `measure`, `record_type`, `period`, and `days`. `period` is the caller's object. `days` is a tuple of new `RangeDay`s, each holding the very summary given. A list or tuple of conditions is copied as it is, without removing repeats or sorting; a set or frozenset is copied in its iteration order.
 - **`RangeSummary` unchanged** (*settles*): `range_summary` is the very object `summarize_range` returned, also when a stand-in returns an equal copy.
 - **Upstream misbehaviour** (*settles*): R13's "another exception from `summarize_range`" includes a `StepsRangeFailure` or `_Refusal` it raises, with any name, and a `SummaryContractFailure`, `KeyError`, `TypeError`, or `ValueError`. Each is `steps-range-invariant-violated`, as are the results `None`, a `dict`, a tuple, a namespace, and a `RangeSummary` subclass. An exactly typed `RangeSummaryFailure` is `steps-range-input-invalid`, also with another name, a marker, a failure name of this unit, or its `args` and `failure` replaced.
+- **Unexpected exceptions in this unit's own code** (*settles*, after the implementer's review):
+  - while the unit composes a valid range, `hashlib.sha256`, which R7 names, is replaced on the `hashlib` module by a function that raises. The summaries are built first;
+  - the probe is conditional, so it fixes no internal layout. A unit that never calls the replaced function, for example because it bound the digest at import, must compose the range normally;
+  - a unit that does call it must give `steps-range-invariant-violated`, with R14's hygiene, for a `ValueError`, a `TypeError`, a forged `StepsRangeFailure`, a direct `BaseException` subclass, a `BaseExceptionGroup`, an `ExceptionGroup`, and groups holding `KeyboardInterrupt` or `SystemExit`. `KeyboardInterrupt`, `SystemExit`, and `GeneratorExit`, and a subclass of each, must propagate as the very object raised;
+  - each case is checked normally, inside handlers, inside a generator's `throw`, and inside a context manager's `__exit__`;
+  - not pinned: a `_Refusal` raised from inside a standard-library call. Requiring it to be invariant-violated would force the unit to wrap every such call.
 - **Process control** (*settles*): `KeyboardInterrupt`, `SystemExit`, and `GeneratorExit`, and a subclass of each, propagate as the very object raised, from the caller's `iter` and `next` and from `summarize_range`, normally and inside a handler. A `BaseExceptionGroup` holding `KeyboardInterrupt` or `SystemExit` is not process control.
 - **`days`** (*settles*):
   - accepted: a list, tuple, iterator, generator, `dict` values view, deque, a set or frozenset of one day, and a caller iterable, which is opened exactly once. Empty ones give an all-absent range with no total;
@@ -343,6 +349,7 @@ After Gate A, the executable pack adds:
   - these bodies pass `build_summary` and `decode_summary` but are refused here: `{"steps":1.5}`, `{"steps":1e+21}`, `{"steps":"5"}`, `{"steps":true}`, `{"steps":-5}`, `{"count":5}`, `{"steps":5,"x":1}`, `{"steps":[5]}`, `{}`, `{"steps":null}`, `{"steps":0}`, and `{"steps":9007199254740992}`;
   - a fault a JSON parser or `int()` would raise on is `steps-range-input-invalid`, never `steps-range-invariant-violated`.
 - **Bounds:** 1, 2, 9, 10, 99, 100,000, 10^15, 10^15 + 1, 2^53 − 2, and 2^53 − 1 are read. 0, 2^53, 2^53 + 1, 10^16 − 1, 10^16, a 20-digit number, and a 4,301-digit number are refused.
+- **This unit's own reader** (*settles*, after the implementer's review): while the unit composes days from the real derivation, decoded days, and every accepted bound, every private function of `summary_contract`, including the private helpers it imports, is replaced through the module with a stand-in that records its call and raises. `summarize_range` needs two of them at call time, through `check_publication_conditions`, so those two stay real: `_condition_names` and `_require`. The unit must compose normally, with no stand-in called. No module-level name of this unit may be one of those private functions.
 - **Digest** (*settles*): compared as exact lower-case hex text. Upper case, a trailing space, a short or empty digest, `None`, a SHA-1 digest, and another body's digest are refused, as are a missing or empty body under a valued state.
 - **A day without a value** (*settles*): for each of the five states without a value, refused are a body with its digest, a body alone, a digest alone, an empty body, the digest of an empty body, and an empty digest.
 - **Entries:** `local_date`, `primary_state`, and `evidence_conditions` equal the header's (*settles*: equal, not necessarily the same objects). Publication conditions are given with repeats, in reverse order, and as sets, and come back once each, in `PUBLICATION_CONDITIONS` order.
@@ -370,7 +377,7 @@ After Gate A, the executable pack adds:
   It preloads the three dependencies, `interpret_steps`, `interpret_source_projection`, and `unittest.mock`, and builds every summary before the guarded calls. It runs the 12-call scenario twice and checks both runs: five results, refusals with all three names, and two `summarize_range` stand-ins. The scenario's publication conditions are sets, so the cross-process test also varies their order.
 - **Timing:** no test asserts a duration. Subprocesses have a 600 s timeout only so a hung run ends.
 
-**Passability.** A throwaway reference implementation, kept outside the repository, passes all 49 tests; the runner takes about 3 s. Of 62 incorrect implementations, 61 fail at least one test. They cover:
+**Passability.** A throwaway reference implementation, kept outside the repository, passes all 49 tests; the runner takes about 3 s. The implementer's independent implementation also passes all 49, and so does a variant of the reference that binds `sha256` at import. Of 73 incorrect implementations, 70 fail at least one test. They cover:
 - the phase mapping, trusting forged names, and a copied `RangeSummary`;
 - unknown derivations refused only on valued days, and a derivation-family check;
 - lenient, trailing-newline, Unicode-digit, and uncapped body readers;
@@ -384,9 +391,18 @@ After Gate A, the executable pack adds:
 - reading `days` twice, sorted conditions, collection subclasses, and `summarize_range` bound at import;
 - kept context, kept locals, and kept cause;
 - a refusal-path clock read, an `os.environb` read, a `getenv` read, and logging;
-- `isinstance` checks, `bool` as `int`, wrapped process control, caught `Exception` only, propagated groups, and an unchecked period.
+- `isinstance` checks, `bool` as `int`, wrapped process control, caught `Exception` only, propagated groups, and an unchecked period;
+- two of the implementer's three surviving review mutants, which now fail:
+  - own-code exceptions defaulting to `steps-range-input-invalid`;
+  - a reader using `summary_contract._load_object` and `_encode`;
+- own-code exceptions caught locally as `steps-range-input-invalid`, own-code process control wrapped, and own-code groups propagated;
+- a private encoder or parser used at call time, and one bound at import.
 
-The one that passes keeps the input in an `itertools.chain` in the raising frame, which the walker cannot open: a residual, below.
+Three pass, each a residual below:
+- one keeps the input in an `itertools.chain` in the raising frame, which the walker cannot open;
+- two convert an over-long digit run with `int()` before applying the 16-digit cap, and turn the conversion's `ValueError` into the private refusal: the implementer's `digit_cap_after_int`, and one of the drafter's.
+
+Every over-long body is still refused. Only the order of the check and the conversion differs, and no test observes it without a wall-clock limit, which this pack does not use.
 
 The implementer reviews the pack read-only for tests a correct implementation could not pass, and those findings are resolved before freeze. The approver then confirms at Gate B that the pack carries this draft, that RED is genuine, that the effects declaration is empty as the contract says, and that the residuals below are complete.
 
@@ -395,6 +411,8 @@ The implementer reviews the pack read-only for tests a correct implementation co
 Not mechanically provable here; the approver confirms these in implementation review:
 - no clock, I/O, environment, or logging. A C-level clock read such as `date.today()` cannot be intercepted;
 - no input held in a raising frame through an itertools iterator or another C-level object the suite's walker cannot open;
+- the digit cap is applied before `int()` conversion: R7 requires a run of more than 16 digits to be refused before any conversion to an `int`. The suite proves only that such runs are refused, as `steps-range-input-invalid`, at 17, 20, 4,301, 5,000, and 100,000 digits;
+- no private `summary_contract` helper bound under another name or reached through another module. The suite replaces the helpers on `summary_contract` during the call, and checks only this module's top-level names;
 - the module opens no store and reads only the body bytes and header fields R6 and R7 name;
 - summaries are trusted as `build_summary` or `decode_summary` returned them, as in `range-summary-contract@1` Decision 8. This unit checks the body against the header's digest and its canonical form, but a hand-built summary whose header and body agree with each other but not with its evidence is not caught. A matching digest proves only that the body and header agree.
 

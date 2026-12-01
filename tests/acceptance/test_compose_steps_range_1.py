@@ -519,6 +519,36 @@ def returning(factory):
     return behaviour
 
 
+# Private summary_contract helpers this unit may not use to read a body (Interface; Decision 1). summarize_range calls
+# the published check_publication_conditions, which needs these two at call time, so they stay real.
+SUMMARY_PRIVATE_NEEDED = frozenset({"_condition_names", "_require"})
+
+
+def summary_private_helpers() -> dict:
+    """summary_contract's private functions, including the private helpers it imports."""
+    return {name: value for name, value in vars(summary_contract).items()
+            if name.startswith("_") and not name.startswith("__") and callable(value) and not isinstance(value, type)}
+
+
+@contextlib.contextmanager
+def private_helpers_forbidden():
+    """Replace every private summary_contract function, except those summarize_range needs, with a stand-in that
+    records its call and raises. The list of calls is yielded."""
+    used = []
+
+    def forbidden(name):
+        def guard(*args, **kwargs):
+            used.append(name)
+            raise AssertionError(f"summary_contract.{name} was used")
+        return guard
+
+    with contextlib.ExitStack() as stack:
+        for name in summary_private_helpers():
+            if name not in SUMMARY_PRIVATE_NEEDED:
+                stack.enter_context(mock.patch.object(summary_contract, name, forbidden(name)))
+        yield used
+
+
 class CallerFailure(BaseException):
     """A caller's exception that derives directly from BaseException."""
 
@@ -923,6 +953,36 @@ class Checks(unittest.TestCase):
 
         with ExitCheck():
             raise ValueError(MARKER_TEXT)
+
+    def own_code_probe(self, factory, control: bool = False) -> None:
+        """An unexpected exception in the unit's own phase-2 code (R13), without fixing its internal layout: while the
+        unit composes a valid range, `hashlib.sha256`, which R7 names, raises `factory()`. Summaries are built first.
+        If the unit calls it, a control exception propagates as the very object raised, and anything else is
+        steps-range-invariant-violated with R14's hygiene. A unit that bound the digest elsewhere composes normally."""
+        period, givens = base_range()
+        days = [g.day() for g in givens]
+        forbidden = input_objects(period, days)
+        raised = []
+
+        def failing(*args, **kwargs):
+            raised.append(factory())
+            raise raised[-1]
+
+        with mock.patch.object(hashlib, "sha256", failing):
+            try:
+                outcome = compose_steps_range(period=period, days=days)
+            except StepsRangeFailure as failure:
+                outcome = failure
+            except (KeyboardInterrupt, SystemExit, GeneratorExit) as stopped:
+                if not control:
+                    raise
+                outcome = stopped
+        if not raised:
+            self.check_result(outcome, period, givens)
+        elif control:
+            self.assertIs(outcome, raised[-1])
+        else:
+            self.check_failure(outcome, INVARIANT, forbidden | {id(item) for item in raised})
 
 
 def base_range() -> tuple[RangePeriod, list[Given]]:
@@ -1707,6 +1767,15 @@ class R7ReadingBodies(Checks):
         givens = [derived(kind, day, (1000 + k, 7 + k, 3)) for k, (kind, day) in enumerate(zip(DERIVED_KINDS, dates))]
         self.composed(period, givens)
         self.composed(period, [decoded(g) for g in givens])
+        # The unit reads bodies with its own code: summary_contract's private helpers are neither bound nor used.
+        private = summary_private_helpers()
+        for name, value in vars(module).items():
+            self.assertFalse(any(value is helper for helper in private.values()), name)
+        decoded_givens = [decoded(g) for g in givens]
+        with private_helpers_forbidden() as used:
+            self.composed(period, givens)
+            self.composed(period, decoded_givens)
+        self.assertEqual(used, [])
         # Single-record days at the processor's count bounds, and sums near the top of its range.
         for counts in ((1, 1, 1), (interpret_steps.COUNT_MAX, interpret_steps.COUNT_MAX, 1),
                        (interpret_steps.COUNT_MIN, interpret_steps.COUNT_MAX, 1), (999_983, 1, 1)):
@@ -1769,6 +1838,9 @@ class R7ReadingBodies(Checks):
                 given = built(DaySpec(D0, steps=total, first_id=11))
                 self.composed(period, [given])
                 self.composed(period, [decoded(given)])
+                with private_helpers_forbidden() as used:
+                    self.composed(period, [given])
+                self.assertEqual(used, [])
         refused = {
             "zero": steps_body(0),
             "2^53": steps_body(SAFE + 1),
@@ -2150,6 +2222,12 @@ class R13FailureBoundary(Checks):
                     self.in_contexts(lambda: self.assert_safe_failure(INVALID, period, iterable))
             with self.subTest(label, phase=2):
                 self.in_contexts(lambda: self.assert_safe_failure(INVARIANT, period, days, behaviour=raising(factory)))
+            with self.subTest(label, phase=2, code="own"):
+                self.in_contexts(lambda: self.own_code_probe(factory))
+        for label, factory in (("ValueError", lambda: ValueError(MARKER_TEXT)), ("TypeError", lambda: TypeError(MARKER_TEXT)),
+                               ("StepsRangeFailure", lambda: StepsRangeFailure(FAILURES[1]))):
+            with self.subTest(label, phase=2, code="own"):
+                self.in_contexts(lambda: self.own_code_probe(factory))
 
     def test_process_control_propagates(self) -> None:
         period, givens = base_range()
@@ -2178,6 +2256,8 @@ class R13FailureBoundary(Checks):
                             raise ValueError(MARKER_TEXT)
                         except ValueError:
                             check()
+                with self.subTest(control=subtype.__name__, stage="own code"):
+                    self.in_contexts(lambda: self.own_code_probe(lambda: subtype(MARKER_TEXT), control=True))
 
     def test_subclasses_are_refused_before_their_hooks_run(self) -> None:
         period, givens = base_range()

@@ -532,20 +532,56 @@ def as_subclass(result: RangeSummary) -> RangeSummary:
 
 
 @contextlib.contextmanager
-def own_name_raising(name: str, factory):
-    """Replace one of the unit's own module-level value classes with a callable that raises (R11)."""
-    original = getattr(unit, name)
+def attribute_raising(owner, name: str, factory):
+    """Replace `owner.name` with a callable that records its call and raises, for one block (R11's probes)."""
+    original = getattr(owner, name)
     calls = []
 
     def stand_in(*args, **kwargs):
         calls.append(name)
         raise factory()
 
-    setattr(unit, name, stand_in)
+    setattr(owner, name, stand_in)
     try:
         yield calls
     finally:
-        setattr(unit, name, original)
+        setattr(owner, name, original)
+
+
+def own_name_raising(name: str, factory):
+    """Replace one of the unit's own module-level value classes with a callable that raises (R11)."""
+    return attribute_raising(unit, name, factory)
+
+
+# summary_contract's private functions that range_summary_contract@1 itself reaches at call time, through
+# check_publication_conditions; every other one is replaced while the unit composes (R6).
+RANGE_CONTRACT_PRIVATE_NEEDS = frozenset({"_condition_names", "_require", "_failure_boundary"})
+
+
+@contextlib.contextmanager
+def private_helpers_raising():
+    """Replace every private function of summary_contract that the range contract does not need with a stand-in
+    that records its name and raises (R6: the reader never uses summary-contract's private helpers)."""
+    names = sorted(name for name, value in vars(summary_contract).items()
+                   if name.startswith("_") and isinstance(value, types.FunctionType)
+                   and name not in RANGE_CONTRACT_PRIVATE_NEEDS)
+    assert {"_load_object", "_encode", "_canonical", "_digest", "_number"} <= set(names), names
+    originals = {name: getattr(summary_contract, name) for name in names}
+    used = []
+
+    def stand_in(name):
+        def raising_helper(*args, **kwargs):
+            used.append(name)
+            raise AssertionError(f"summary_contract.{name} was used")
+        return raising_helper
+
+    for name in names:
+        setattr(summary_contract, name, stand_in(name))
+    try:
+        yield used
+    finally:
+        for name, original in originals.items():
+            setattr(summary_contract, name, original)
 
 
 # ---- Caller code that raises (R11) ----
@@ -944,6 +980,86 @@ def hostile_variants(day: RangeDay, period: RangePeriod, calls: list):
         add(f"position.{name}", getattr(position, name),
             lambda v, n=name: in_header(watermark=dataclasses.replace(
                 watermark, positions=(dataclasses.replace(position, **{n: v}),))))
+    return out
+
+
+COVERAGE_FIELDS = ("contributing", "unresolved", "in_conflict", "policy_pending", "failed", "quarantined")
+
+
+def wrong_type_variants(day: RangeDay, period: RangePeriod) -> list:
+    """(label, period, days) for one value of a wrong exact type at every field the arguments reach (R11).
+
+    Each value is a built-in or a stand-in that compares and hashes like an ordinary value, so only a check of the
+    field's own type refuses it: `str` where `bytes` belongs and back, `int` where `str` belongs, `bool` where `int`
+    belongs, a list where a tuple belongs, a duck-typed namespace where a class belongs, and `None` where a field
+    does not allow it."""
+    summary, header = day.summary, day.summary.header
+    coverage, watermark = header.coverage, header.watermark
+    position = watermark.positions[0]
+    out = []
+
+    def head(label, **changes):
+        out.append((label, period, [forged(day, **changes)]))
+
+    def body(label, **changes):
+        out.append((label, period, [RangeDay(dataclasses.replace(summary, **changes), day.publication_conditions)]))
+
+    def at_position(label, **changes):
+        head(label, watermark=dataclasses.replace(watermark, positions=(dataclasses.replace(position, **changes),)))
+
+    for name, value in (("kind", b"custom"), ("kind", None), ("kind", 7), ("first_date", datetime(2026, 11, 22)),
+                        ("first_date", "2026-11-22"), ("first_date", None), ("last_date", datetime(2026, 11, 28)),
+                        ("last_date", TODAY.toordinal()), ("last_date", None)):
+        out.append((f"period.{name} = {value!r}", dataclasses.replace(period, **{name: value}), [day]))
+    for value in (None, types.SimpleNamespace(**vars(period)), (period.kind, period.first_date, period.last_date)):
+        out.append((f"period = {type(value).__name__}", value, [day]))
+    for value in (None, types.SimpleNamespace(**vars(summary)), dataclasses.astuple(summary)):
+        out.append((f"summary = {type(value).__name__}", period, [RangeDay(value, day.publication_conditions)]))
+    for name in ("header_bytes", "evidence_bytes", "body_bytes"):
+        original = getattr(summary, name)
+        for value in (original.decode(), bytearray(original), memoryview(original), 5):
+            body(f"summary.{name} = {type(value).__name__}", **{name: value})
+    for name in ("header_bytes", "evidence_bytes"):
+        body(f"summary.{name} = None", **{name: None})
+    for value in (summary.summary_sha256.encode(), int(summary.summary_sha256, 16), None):
+        body(f"summary.summary_sha256 = {type(value).__name__}", summary_sha256=value)
+    for value in (None, types.SimpleNamespace(**vars(header))):
+        body(f"header = {type(value).__name__}", header=value)
+    for name in ("contract_version", "derivation_version", "measure", "record_type", "processor_version",
+                 "primary_state"):
+        for value in (getattr(header, name).encode(), 1, None):
+            head(f"header.{name} = {type(value).__name__}", **{name: value})
+    for value in (datetime(2026, 11, 23), "2026-11-23", header.local_date.toordinal(), None):
+        head(f"header.local_date = {type(value).__name__}", local_date=value)
+    for value in (True, False, 7.0, "7"):
+        head(f"header.source_selection_policy = {value!r}", source_selection_policy=value)
+    for name, good in (("fallback_timezone_identities", "policy-synthetic"), ("evidence_conditions",
+                                                                               "equal-time-conflict")):
+        for value in ([good], None, (good, 5), (good.encode(),), (None,), good):
+            head(f"header.{name} = {value!r}", **{name: value})
+    for value in (None, dataclasses.astuple(coverage), types.SimpleNamespace(**vars(coverage))):
+        head(f"header.coverage = {type(value).__name__}", coverage=value)
+    for name in COVERAGE_FIELDS:
+        for value in (True, False, float(getattr(coverage, name)), str(getattr(coverage, name)), None):
+            head(f"coverage.{name} = {value!r}", coverage=dataclasses.replace(coverage, **{name: value}))
+    for value in (None, dataclasses.astuple(watermark), types.SimpleNamespace(**vars(watermark))):
+        head(f"header.watermark = {type(value).__name__}", watermark=value)
+    for value in (list(watermark.positions), None, (dataclasses.astuple(position),), (None,),
+                  (types.SimpleNamespace(**vars(position)),)):
+        head(f"watermark.positions = {value!r}"[:80], watermark=dataclasses.replace(watermark, positions=value))
+    for value in (watermark.evidence_set_sha256.encode(), int(watermark.evidence_set_sha256, 16), None):
+        head(f"watermark.evidence_set_sha256 = {type(value).__name__}",
+             watermark=dataclasses.replace(watermark, evidence_set_sha256=value))
+    for value in (position.installation_id.encode(), 1, None):
+        at_position(f"position.installation_id = {type(value).__name__}", installation_id=value)
+    for value in (True, float(position.sequence), str(position.sequence), None):
+        at_position(f"position.sequence = {value!r}", sequence=value)
+    for name in ("receipt_time", "processed_at"):
+        moment = getattr(position, name)
+        for value in (moment.date(), moment.isoformat(), int(moment.timestamp()), None):
+            at_position(f"position.{name} = {type(value).__name__}", **{name: value})
+    for value in (header.body_sha256.encode(), int(header.body_sha256, 16)):
+        head(f"header.body_sha256 = {type(value).__name__}", body_sha256=value)
     return out
 
 
@@ -1637,6 +1753,20 @@ class R6BodiesAndDigests(Checks):
                                  [figures[0], figures[1], Fraction(figures[1], figures[0]), figures[2], figures[3],
                                   figures[4], figures[5]])
                 self.assertEqual(result.population, population)
+        # The reader is the unit's own: with summary-contract@1's private helpers replaced by raising stand-ins, a
+        # range of hand-written and derived bodies still composes, and no helper is used. The days are built first.
+        specs = [DaySpec(date(2026, 11, 22), "measured", (3, 200, 60, 80, 1, 2), publication=("conflicted",)),
+                 DaySpec(date(2026, 11, 24), "missing"), DaySpec(TODAY, "partial", (1, 90, 90, 90, 0, 0))]
+        days = [make_day(spec) for spec in specs]
+        derived = [derived_day(date(2026, 11, 23), "group"), derived_day(date(2026, 11, 25), "tie")]
+        expected = expected_range(WEEK, specs)
+        with private_helpers_raising() as used:
+            result = compose(WEEK, days)
+            from_derived = compose(WEEK, derived)
+        self.assertEqual(used, [])
+        self.assertEqual(result, expected)
+        self.assertEqual(from_derived.population, population_of([DERIVED_WINDOWS["group"][4],
+                                                                 DERIVED_WINDOWS["tie"][4]]))
 
     def test_real_derived_bodies_are_accepted(self) -> None:
         names = list(DERIVED_WINDOWS)
@@ -2305,29 +2435,24 @@ class R11FailureBoundary(Checks):
                         self.assertEqual(calls, [], label)
                         cases += 1
         self.assertGreater(cases, 400)
-        # A bool where an int is required is refused too, though it compares equal to one.
-        coverage, watermark = day.summary.header.coverage, day.summary.header.watermark
-        for label, bad in (
-            ("coverage", forged(day, coverage=dataclasses.replace(coverage, contributing=True))),
-            ("coverage zero", forged(day, coverage=dataclasses.replace(coverage, failed=False))),
-            ("sequence", forged(day, watermark=dataclasses.replace(watermark, positions=(
-                dataclasses.replace(watermark.positions[0], sequence=True),)))),
-            ("selection policy", forged(day, source_selection_policy=True)),
-            ("evidence conditions as a list", forged(day, evidence_conditions=["equal-time-conflict"])),
-            ("fallback identities as a list", forged(day, fallback_timezone_identities=[])),
-            ("positions as a list", forged(day, watermark=dataclasses.replace(watermark,
-                                                                             positions=list(watermark.positions)))),
-            ("body as bytearray", forged(day, body=bytearray(day.summary.body_bytes))),
-            ("body as memoryview", forged(day, body=memoryview(day.summary.body_bytes))),
-            ("digest as bytes", forged(day, digest=day.summary.header.body_sha256.encode())),
-            ("local date as datetime", forged(day, local_date=datetime(2026, 11, 23))),
-            ("derivation version as bytes", forged(day, derivation_version=DERIVE_V1.encode())),
-            ("derivation version as None", forged(day, derivation_version=None)),
-            ("primary state as None", forged(day, primary_state=None)),
-            ("summary as a namespace", RangeDay(types.SimpleNamespace(**vars(day.summary)), ())),
-        ):
-            with self.subTest(exact=label):
-                self.refused(INVALID, WEEK, [bad])
+        # A value of a wrong exact type at every field, including a bool where an int is required, is refused in
+        # phase 1: before summarize_range is called, and before an unsupported version on the same summary.
+        unsupported = forged(day, derivation_version="derive-heart-rate-summary@2")
+        self.refused(UNSUPPORTED, WEEK, [unsupported])
+        checked = 0
+        for base, version in ((day, "supported"), (unsupported, "unsupported")):
+            variants = wrong_type_variants(base, WEEK)
+            fields = {label.split(" = ")[0] for label, _, _ in variants}
+            for field in COVERAGE_FIELDS:
+                self.assertIn(f"coverage.{field}", fields)
+            for label, period, days in variants:
+                with self.subTest(exact=label, version=version):
+                    self.refused(INVALID, period, days)
+                    with summarize_stand_in(raising(lambda: ValueError(MARKER_TEXT))) as stand_in_calls:
+                        self.refused(INVALID, period, days)
+                    self.assertEqual(stand_in_calls, [], "refused only after summarize_range was called")
+                    checked += 1
+        self.assertGreater(checked, 200)
 
     def test_watermark_times_must_be_utc(self) -> None:
         class UtcLike(tzinfo):
@@ -2449,28 +2574,52 @@ class R11FailureBoundary(Checks):
                      lambda: BaseExceptionGroup(MARKER_TEXT, [KeyboardInterrupt()]),
                      lambda: HeartRateRangeFailure(INVALID), lambda: RangeSummaryFailure("range-input-invalid"),
                      lambda: ZeroDivisionError(MARKER_TEXT)]
-        # The unit builds its values through its module's own names: an exception there is its own code's (settles).
-        for name, days in (("SamplePopulation", [good]), ("HeartRateDay", [missing]), ("HeartRateRange", [missing]),
-                           ("HeartRateRange", [])):
+        expected = {
+            "good": expected_range(WEEK, [DaySpec(date(2026, 11, 23))]),
+            "missing": expected_range(WEEK, [DaySpec(date(2026, 11, 24), "missing")]),
+            "both": expected_range(WEEK, [DaySpec(date(2026, 11, 23)), DaySpec(date(2026, 11, 24), "missing")]),
+            "none": expected_range(WEEK, []),
+        }
+        given = {"good": [good], "missing": [missing], "both": [good, missing], "none": []}
+        # Conditional probes: hashlib.sha256, which R6 names for the digest, and the unit's own value classes are
+        # replaced with raising callables during the call. If the unit reaches the replacement, the exception is its
+        # own code's, and the failure must be exactly invariant-violated and carry no input. A unit that bound the
+        # name at import never reaches it, and must compose normally.
+        probes = [(hashlib, "sha256", "good"), (hashlib, "sha256", "both"), (unit, "SamplePopulation", "good"),
+                  (unit, "HeartRateDay", "missing"), (unit, "HeartRateRange", "missing"),
+                  (unit, "HeartRateRange", "none")]
+        for owner, name, key in probes:
             for number, factory in enumerate(factories):
-                with self.subTest(name=name, raised=number, days=len(days)):
-                    arguments = {"period": WEEK, "days": days}
-                    with own_name_raising(name, factory) as calls:
+                with self.subTest(name=name, raised=number, days=key):
+                    arguments = {"period": WEEK, "days": list(given[key])}
+                    outcome = None
+                    with attribute_raising(owner, name, factory) as calls:
                         try:
-                            compose_heart_rate_range(**arguments)
+                            outcome = compose_heart_rate_range(**arguments)
                         except HeartRateRangeFailure as failure:
-                            self.assertTrue(calls, f"{name} was not built through the module")
-                            self.check_failure(failure, VIOLATED, arguments, (payload,))
-                        else:
-                            self.fail("no failure")
-        # Process control from the unit's own code still propagates.
-        for control in (KeyboardInterrupt, SystemExit, GeneratorExit):
-            raised = control(MARKER_TEXT)
-            with self.subTest(control=control.__name__):
-                with own_name_raising("HeartRateRange", lambda: raised):
-                    with self.assertRaises(control) as caught:
-                        compose(WEEK, [good])
-                self.assertIs(caught.exception, raised)
+                            outcome = failure
+                    if calls:
+                        self.assertIsInstance(outcome, HeartRateRangeFailure, f"{name} raised, yet the call composed")
+                        self.check_failure(outcome, VIOLATED, arguments, (payload,))
+                    else:
+                        self.assertNotIsInstance(outcome, HeartRateRangeFailure, f"{name} was never reached")
+                        self.assert_types(outcome)
+                        self.assertEqual(outcome, expected[key])
+        # Process control from the unit's own code still propagates, as the very object raised, when it is reached.
+        for owner, name in ((hashlib, "sha256"), (unit, "HeartRateRange")):
+            for control in (KeyboardInterrupt, SystemExit, GeneratorExit):
+                raised = control(MARKER_TEXT)
+                with self.subTest(control=control.__name__, name=name):
+                    outcome = None
+                    with attribute_raising(owner, name, lambda: raised) as calls:
+                        try:
+                            outcome = compose(WEEK, [good])
+                        except control as caught:
+                            outcome = caught
+                    if calls:
+                        self.assertIs(outcome, raised)
+                    else:
+                        self.assertEqual(outcome, expected["good"])
 
     def test_failure_precedence_is_fixed(self) -> None:
         good = make_day(DaySpec(date(2026, 11, 23)))

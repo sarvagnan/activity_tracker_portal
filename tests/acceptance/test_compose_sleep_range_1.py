@@ -165,6 +165,18 @@ def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def decimal(value: int) -> str:
+    """Decimal text of a positive identity of any size, without Python's integer-string conversion limit."""
+    chunks = []
+    while value >= 10**9:
+        value, rest = divmod(value, 10**9)
+        chunks.append(f"{rest:09d}")
+    return str(value) + "".join(reversed(chunks))
+
+
+HUGE_ID = 10**4999  # a positive identity of 5000 digits: summary-contract@1 and derive-sleep-summary@1 write it
+
+
 # ---- The model: each day's figures by an integer sweep over session and stage instants ----
 
 def sweep(sessions) -> dict:
@@ -232,7 +244,7 @@ def body_value(sessions) -> dict:
     for item in items:
         own = sweep([item])
         assert own["covered"] == item.end - item.start
-        listed.append({"record_id": str(item.record_id), "start_time": item.start_text, "end_time": item.end_text,
+        listed.append({"record_id": decimal(item.record_id), "start_time": item.start_text, "end_time": item.end_text,
                        "duration_ns": str(item.end - item.start), **figures_text(own)})
     total = sweep(items)
     totals = {"session_count": len(items), "overlapping_session_count": overlapping_count(items),
@@ -1838,7 +1850,14 @@ class R7ReadingABody(Checks):
         huge = "1" + "0" * 4999
         refused["a duration of 5000 digits"] = changed(lambda v: both(v, asleep_ns=huge))
         refused["a stage time of 5000 digits"] = changed(lambda v: both(v, stage_ns={"1": three, "5": huge}))
-        refused["an identity of 5000 digits"] = changed(lambda v: session(v, record_id=huge))
+        # A record identity has no size limit: summary-contract@1 and derive-sleep-summary@1 write any positive one.
+        accepted["an identity of 5000 digits"] = changed(lambda v: session(v, record_id=decimal(HUGE_ID)))
+        small, large = simple(9, T0, T0 + 10 * NS), simple(HUGE_ID, T0, T0 + 10 * NS)
+        self.assertEqual([item["record_id"][:2] for item in body_dict([large, small])["sessions"]], ["9", "10"])
+        accepted["a short identity before a 5000-digit one"] = changed(lambda v: None, (small, large))
+        refused["a 5000-digit identity before a short one"] = changed(lambda v: v["sessions"].reverse(), (small, large))
+        refused["a repeated 5000-digit identity"] = changed(lambda v: None, (
+            simple(HUGE_ID, T0, T0 + 10 * NS), simple(HUGE_ID, T0 + 20 * NS, T0 + 30 * NS)))
         refused["covered as a number"] = changed(lambda v: v["totals"].update(covered_ns=10 * NS))
         # Stage maps: keys are codes 0-7 as decimal text; values are positive.
         four, ten = text_of_seconds(4), text_of_seconds(10)
@@ -2006,6 +2025,22 @@ class R7ReadingABody(Checks):
             fixture = derived(DAY, [night])
             self.assertIn(night.start_text.encode(), fixture.summary.body_bytes)
             self.composed(custom(DAY, DAY), [fixture])
+        # A real derived summary whose record identity has 5000 digits is read, and collides by that identity.
+        night = dataclasses.replace(D.night(1), record_id=HUGE_ID, identity="synthetic-large-identity")
+        summary = derive_sleep_summary.derive_sleep_summary(
+            local_date=DAY, processor_version=PROCESSOR, evidence=[D.evidence_of(night)], policies=[],
+            positions=POSITIONS)
+        self.assertEqual(summary.header.primary_state, "measured")
+        self.assertEqual(json.loads(summary.body_bytes), body_value([night]))
+        self.assertEqual(summary_contract.decode_summary(summary.header_bytes, summary.evidence_bytes,
+                                                         summary.body_bytes), summary)
+        huge = Fixture(summary, (night,))
+        result = self.composed(custom(DAY, DAY), [huge])
+        self.assertEqual(result.days[0].figures, figures_model([night]))
+        moved = dataclasses.replace(night, start=night.start + 2 * D.DAY_NS, end=night.end + 2 * D.DAY_NS,
+                                    stages=tuple((a + 2 * D.DAY_NS, b + 2 * D.DAY_NS, c) for a, b, c in night.stages))
+        result = self.composed(custom(DAY, DAY + 2 * ONE), [huge, built(DAY + 2 * ONE, [moved])])
+        self.assertEqual([day.figures for day in result.days], [None, None])
         # The large day: 200 overlapping sessions of 500 stages, where both classes take part of the mixed time.
         large = large_fixture()
         result = self.composed(custom(DAY, DAY), [large])
@@ -2467,7 +2502,9 @@ class R12APlainValue(unittest.TestCase):
             names += [name for name in vars(cls) if not name.startswith("_")]
             for name in names:
                 self.assertIsNone(forbidden.search(name), f"{cls.__name__}.{name}")
-            self.assertEqual([name for name in vars(cls) if not name.startswith("_")], [])
+            fields = {item.name for item in dataclasses.fields(cls)}
+            # A slotted dataclass keeps its fields' descriptors here; nothing beyond them is public.
+            self.assertEqual([name for name in vars(cls) if not name.startswith("_") and name not in fields], [])
 
 
 # ---- R13 ----
@@ -2857,7 +2894,28 @@ class R14FailureBoundary(Checks):
             for name in ("receipt_time", "processed_at"):
                 placements.append((f"{name} {label}", period, with_position(**{name: moment.replace(tzinfo=zone)})))
         exact = [("bool sequence", period, with_position(sequence=True)),
-                 ("bool coverage", period, with_header(coverage=dataclasses.replace(header.coverage, unresolved=False))),
+                 *[(f"bool coverage.{item.name}", period, with_header(coverage=dataclasses.replace(
+                     header.coverage, **{item.name: bool(getattr(header.coverage, item.name))})))
+                   for item in dataclasses.fields(Coverage)],
+                 *[(f"float coverage.{item.name}", period, with_header(coverage=dataclasses.replace(
+                     header.coverage, **{item.name: float(getattr(header.coverage, item.name))})))
+                   for item in dataclasses.fields(Coverage)],
+                 *[(f"None {name}", period, day_with(dataclasses.replace(summary, **{name: None})))
+                   for name in ("header_bytes", "evidence_bytes", "summary_sha256")],
+                 ("text body", period, day_with(dataclasses.replace(summary, body_bytes=summary.body_bytes.decode()))),
+                 ("bytes digest", period, day_with(dataclasses.replace(summary, summary_sha256=b"0" * 64))),
+                 *[(f"None header.{name}", period, with_header(**{name: None})) for name in (
+                     "contract_version", "derivation_version", "measure", "record_type", "local_date",
+                     "processor_version", "fallback_timezone_identities", "primary_state", "evidence_conditions",
+                     "coverage", "watermark")],
+                 ("bytes body digest", period, with_header(body_sha256=header.body_sha256.encode())),
+                 ("None evidence digest", period, with_header(watermark=DataWatermark(header.watermark.positions, None))),
+                 *[(f"None position.{name}", period, with_position(**{name: None}))
+                   for name in ("installation_id", "sequence", "receipt_time", "processed_at")],
+                 ("None period kind", RangePeriod(None, period.first_date, period.last_date), day_with()),
+                 ("text period date", RangePeriod("custom", "2026-03-13", period.last_date), day_with()),
+                 ("ordinal period date", RangePeriod("custom", period.first_date, period.last_date.toordinal()),
+                  day_with()),
                  ("bool policy", period, with_header(source_selection_policy=True)),
                  ("datetime local date", period, with_header(local_date=datetime(2026, 3, 14))),
                  ("date receipt time", period, with_position(receipt_time=date(2026, 3, 14))),
