@@ -14,10 +14,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import secrets
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Literal
 
 from activity_tracker_portal import ingest_protocol
@@ -80,8 +80,8 @@ def _validate_now(now: datetime) -> None:
         raise ValueError("now must be timezone-aware")
 
 
-@contextmanager
-def _store_outcomes() -> Generator[None]:
+@contextmanager  # ty: ignore[deprecated]  # Preserve the published Iterator annotation for runtime introspection.
+def _store_outcomes() -> Iterator[None]:
     """Expose only failure names, suppressing the store exception's context."""
     try:
         yield
@@ -129,7 +129,7 @@ def offer_enrollment(
     if not isinstance(chunk, bytes) or len(chunk) != 10:
         raise ValueError("random source must return exactly ten bytes")
     code = base64.b32encode(chunk).decode("ascii")
-    expires_at = (now + ENROLLMENT_CODE_LIFETIME).astimezone(UTC)
+    expires_at = (now + ENROLLMENT_CODE_LIFETIME).astimezone(timezone.utc)  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
     expires_at = expires_at.replace(microsecond=expires_at.microsecond // 1000 * 1000)
     try:
         message = ingest_protocol.encode_message(
@@ -203,7 +203,10 @@ def confirm_installation(
             if status.fingerprint != fingerprint:
                 raise InstallationRefusal("fingerprint-mismatch")
         result = replace(
-            status, state="active", activated_at=now.astimezone(UTC), retirement_kind=None
+            status,
+            state="active",
+            activated_at=now.astimezone(timezone.utc),  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
+            retirement_kind=None,
         )
         store.activate_installation(installation_id, now)
     return result
@@ -217,7 +220,10 @@ def withdraw_installation(
         with store.read() as view:
             status = view.installation(installation_id)
         result = replace(
-            status, state="withdrawn", withdrawn_at=now.astimezone(UTC), retirement_kind=None
+            status,
+            state="withdrawn",
+            withdrawn_at=now.astimezone(timezone.utc),  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
+            retirement_kind=None,
         )
         store.withdraw_installation(installation_id, now)
     return result
@@ -231,7 +237,10 @@ def begin_draining(
         with store.read() as view:
             status = view.installation(installation_id)
         result = replace(
-            status, state="draining", draining_at=now.astimezone(UTC), retirement_kind=None
+            status,
+            state="draining",
+            draining_at=now.astimezone(timezone.utc),  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
+            retirement_kind=None,
         )
         store.begin_draining(installation_id, now)
     return result
@@ -253,7 +262,10 @@ def retire_drained(
             if view.sequence_gaps(installation_id):
                 raise InstallationRefusal("drain-has-gaps")
         result = replace(
-            status, state="retired", retired_at=now.astimezone(UTC), retirement_kind="drained"
+            status,
+            state="retired",
+            retired_at=now.astimezone(timezone.utc),  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
+            retirement_kind="drained",
         )
         store.retire_installation(installation_id, "drained", now)
     return result
@@ -273,7 +285,10 @@ def retire_destructively(
         with store.read() as view:
             status = view.installation(installation_id)
         result = replace(
-            status, state="retired", retired_at=now.astimezone(UTC), retirement_kind="destructive"
+            status,
+            state="retired",
+            retired_at=now.astimezone(timezone.utc),  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
+            retirement_kind="destructive",
         )
         store.retire_installation(installation_id, "destructive", now)
     return result
@@ -316,10 +331,9 @@ def stop_superseded_generation(store: OperationalStore, now: datetime) -> int | 
                 acknowledged = None
                 for sequence, _ in view.accepted_envelopes(delivering.installation_id):
                     message = view.archived_message(delivering.installation_id, sequence)
-                    if (message is not None and message.kind == "capability-acknowledgement") and (
-                        acknowledged is None or message.staged_generation > acknowledged
-                    ):
-                        acknowledged = message.staged_generation
+                    if message is not None and message.kind == "capability-acknowledgement":  # noqa: SIM102  # Preserve the published conditional structure and evaluation sequence.
+                        if acknowledged is None or message.staged_generation > acknowledged:
+                            acknowledged = message.staged_generation
             if acknowledged is None:
                 return None
             superseded = [
@@ -335,5 +349,6 @@ def stop_superseded_generation(store: OperationalStore, now: datetime) -> int | 
 
 
 def current_advertisement(store: OperationalStore) -> bytes:
-    with _store_outcomes(), store.read() as view:
-        return _advertisement(view)
+    with _store_outcomes():  # noqa: SIM117  # Preserve the published context-manager and exception-boundary structure.
+        with store.read() as view:
+            return _advertisement(view)

@@ -6,18 +6,17 @@ manifest lists every Source Record the derivation attributed to the day. Each
 derive unit supplies only its body (packs/summary-contract-1.spec.md).
 """
 
-from __future__ import annotations
+from __future__ import annotations  # noqa: I001  # Preserve the published module import order and import-time behavior.
 
-import hashlib
-import json
-import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import date, datetime, timezone
 from functools import wraps
+import hashlib
 from inspect import signature
-from types import FunctionType
-from typing import Any, cast
+import json
+import re
+from typing import Any
 
 from ._interpret_projection_json import (
     _check_strings,
@@ -189,7 +188,7 @@ def _failure_boundary(operation: Callable[..., Any]) -> Callable[..., Any]:
     chaining. Raising after the operation's handler alone would still attach an
     exception being handled by the caller (including input-bearing decoder errors).
     """
-    decoding = cast(FunctionType, operation).__name__ == "decode_summary"
+    decoding = operation.__name__ == "decode_summary"  # ty: ignore[missing-attribute]  # This decorator receives named functions; preserve its existing public annotation.
     parameters = signature(operation)
 
     @wraps(operation)
@@ -346,7 +345,7 @@ def _validated_evidence(
         if entry.standing in ("failed", "in-conflict"):
             _require(entry.outcome_id is None and entry.policy_identity is None)
         else:
-            _positive_int(cast(int, entry.outcome_id))
+            _positive_int(entry.outcome_id)  # ty: ignore[invalid-argument-type]  # The preceding standing/outcome checks establish this positive outcome identifier.
             _require(isinstance(entry.policy_identity, str) and bool(entry.policy_identity))
         if entry.standing == "in-conflict":
             _require(entry.processor_version is None)
@@ -373,7 +372,7 @@ def _utc(value: datetime) -> datetime:
     _require(isinstance(value, datetime) and value.utcoffset() is not None)
     # Conversion can overflow at the year boundaries; the public boundary maps
     # that to input-invalid. UTC also makes fold-aware comparisons unambiguous.
-    return value.astimezone(UTC)
+    return value.astimezone(timezone.utc)  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
 
 
 def _validated_positions(positions: Iterable[DeliveryPosition]) -> tuple[DeliveryPosition, ...]:

@@ -1,6 +1,6 @@
 """Accept one delivered Sync Checkpoint and report polling state (accept-sync-checkpoint@1)."""
 
-from __future__ import annotations
+from __future__ import annotations  # noqa: I001  # Preserve the published module import order and import-time behavior.
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -11,8 +11,8 @@ from activity_tracker_portal.accept_ingest_batch import DeliveryResponse
 from activity_tracker_portal.operational_store import (
     ArchivedCheckpoint,
     MessageHeader,
-    OperationalStore,
     RecordTypeOutcome,
+    OperationalStore,
     StoreRefusal,
     StoreRetryable,
     SyncCheckpointRecord,

@@ -18,11 +18,10 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from io import BufferedRandom
+from datetime import datetime, timezone
 from os import PathLike
 from pathlib import Path
-from typing import TypeVar, cast
+from typing import TypeVar
 
 import uvicorn
 from fastapi import FastAPI, Request, Response
@@ -220,14 +219,14 @@ class PortalWriter:
         self._closed = False
         path = Path(store_path).resolve()
         suffix = "writer-lock" if role == "ingress" else "worker-lock"
-        self._lock_file = Path(f"{path}.{suffix}").open("a+b")  # noqa: SIM115 - Owned by PortalWriter and closed by close() or initialization cleanup.
+        self._lock_file = Path(f"{path}.{suffix}").open("a+b")  # noqa: SIM115  # The writer owns this lock file until teardown or initialization cleanup.
         self._write_lock_file = None
         try:
             try:
                 fcntl.flock(self._lock_file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise PortalWriterBusy() from None
-            self._write_lock_file = Path(f"{path}.store-write-lock").open("a+b")  # noqa: SIM115 - Owned by PortalWriter and closed by close() or initialization cleanup.
+            self._write_lock_file = Path(f"{path}.store-write-lock").open("a+b")  # noqa: SIM115  # The writer owns this lock file until teardown or initialization cleanup.
             self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="portal-writer")
             try:
 
@@ -251,9 +250,7 @@ class PortalWriter:
         with self._lock:
             if self._closed:
                 raise RuntimeError("portal-writer-closed")
-            return self._executor.submit(
-                operation, cast(OperationalStore, self._serialized_store)
-            ).result()
+            return self._executor.submit(operation, self._serialized_store).result()  # ty: ignore[invalid-argument-type]  # The serialized proxy delegates the OperationalStore interface without changing ownership.
 
     def close(self) -> None:
         """Wait for any active operation, close on its owning thread, and release flock."""
@@ -267,12 +264,12 @@ class PortalWriter:
                 try:
                     self._executor.shutdown(wait=True)
                 finally:
-                    cast(BufferedRandom, self._write_lock_file).close()
+                    self._write_lock_file.close()  # ty: ignore[missing-union-attribute]  # Successful writer initialization owns both lock files until teardown.
                     self._lock_file.close()
 
 
 def _utc_now() -> datetime:
-    return datetime.now(UTC)
+    return datetime.now(timezone.utc)  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
 
 
 def create_app(

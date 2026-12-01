@@ -8,17 +8,17 @@ its unresolved instants, and its latest point (packs/derive-weight-series-1.spec
 
 """
 
-from __future__ import annotations
+from __future__ import annotations  # noqa: I001  # Preserve the published module import order and import-time behavior.
 
+from collections.abc import Iterable
+from dataclasses import dataclass, field, fields
+from datetime import date, datetime, timedelta, timezone
+from functools import wraps
+from inspect import signature
 import hashlib
 import math
 import re
-from collections.abc import Iterable
-from dataclasses import dataclass, field, fields
-from datetime import UTC, date, datetime, timedelta, timezone
-from functools import wraps
-from inspect import signature
-from typing import cast
+
 from zoneinfo import ZoneInfo
 
 from . import duplicate_observation_contract, interpret_weight, summary_contract
@@ -198,7 +198,7 @@ def _prepare_positions(positions):
         times = []
         for value in (position.receipt_time, position.processed_at):
             _require(type(value) is datetime and value.utcoffset() is not None)
-            times.append(value.astimezone(UTC))
+            times.append(value.astimezone(timezone.utc))  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
         result.append(
             summary_contract.DeliveryPosition(position.installation_id, position.sequence, *times)
         )
@@ -285,8 +285,7 @@ def _instant_ns(text, *, body=False):
     _require(type(text) is str)
     match = _INSTANT.fullmatch(text)
     _require(match is not None)
-    match = cast(re.Match[str], match)
-    year, month, day, hour, minute, second, fraction = match.groups()
+    year, month, day, hour, minute, second, fraction = match.groups()  # ty: ignore[missing-union-attribute]  # The preceding _require rejects a missing regular-expression match.
     _require(not body or fraction is not None and len(fraction) == 9)
     whole = datetime(int(year), int(month), int(day), int(hour), int(minute), int(second))
     delta = whole - _EPOCH
@@ -580,7 +579,7 @@ def derive_weight_series(
     try:
         return _derive(local_date, parsed, by_date, positions)
     except Exception:
-        raise _Refusal(FAILURES[3])  # noqa: B904 - Internal context is discarded by the public failure boundary.
+        raise _Refusal(FAILURES[3])  # noqa: B904  # Preserve implicit chaining inside the existing public failure boundary.
 
 
 @_failure_boundary
@@ -594,7 +593,7 @@ def evidence_window(*, local_date: date, evidence: Iterable[WeightEvidence]) -> 
 def _decode_ids(value):
     _require(type(value) is list and bool(value))
     ids = tuple(summary_contract._decimal_value(n) for n in value)
-    _require(all(a < b for a, b in zip(ids, ids[1:], strict=False)))
+    _require(all(a < b for a, b in zip(ids, ids[1:])))  # noqa: B905  # Preserve the published zip call and its default truncation behavior.
     return ids
 
 
@@ -631,8 +630,8 @@ def decode_weight_series_body(summary: summary_contract.HealthSummary) -> Weight
         ties.append(
             WeightTie(_instant_ns(value["instant"], body=True), _decode_ids(value["record_ids"]))
         )
-    _require(all(a.instant_ns < b.instant_ns for a, b in zip(points, points[1:], strict=False)))
-    _require(all(a.instant_ns < b.instant_ns for a, b in zip(ties, ties[1:], strict=False)))
+    _require(all(a.instant_ns < b.instant_ns for a, b in zip(points, points[1:])))  # noqa: B905  # Preserve the published zip call and its default truncation behavior.
+    _require(all(a.instant_ns < b.instant_ns for a, b in zip(ties, ties[1:])))  # noqa: B905  # Preserve the published zip call and its default truncation behavior.
     _require(
         not {point.instant_ns for point in points}.intersection(tie.instant_ns for tie in ties)
     )

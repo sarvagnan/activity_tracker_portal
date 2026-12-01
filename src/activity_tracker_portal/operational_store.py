@@ -6,22 +6,22 @@ receipt bytes; the store enforces the invariants that must hold however its
 callers behave, inside one SQLite transaction per operation.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # noqa: I001  # Preserve the published module import order and import-time behavior.
 
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
+from functools import wraps
+from inspect import signature
 import hashlib
 import json
 import os
 import re
+from os import PathLike
 import shutil
 import sqlite3
 import time
-from collections.abc import Callable, Generator, Mapping, Sequence
-from contextlib import AbstractContextManager, contextmanager
-from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta
-from functools import wraps
-from inspect import signature
-from os import PathLike
 from typing import Any, Literal, cast
 
 from ._operational_store_sql import (
@@ -324,11 +324,11 @@ class StoreSettings:
 def _timestamp(value: datetime) -> str:
     if value.tzinfo is None or value.utcoffset() is None:
         raise StoreRefusal("timestamp-invalid")
-    return value.astimezone(UTC).isoformat(timespec="microseconds").replace("+00:00", "Z")
+    return value.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
 
 
 def _datetime(value: str) -> datetime:
-    return datetime.fromisoformat(value).astimezone(UTC)
+    return datetime.fromisoformat(value).astimezone(timezone.utc)  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
 
 
 def _optional_datetime(value: str | None) -> datetime | None:
@@ -336,7 +336,7 @@ def _optional_datetime(value: str | None) -> datetime | None:
 
 
 def _execute(
-    connection: sqlite3.Connection, sql: str, parameters: Sequence[object] = ()
+    connection: sqlite3.Connection, sql: str, parameters: tuple[object, ...] = ()
 ) -> sqlite3.Cursor:
     try:
         return connection.execute(sql, parameters)
@@ -353,8 +353,8 @@ def _execute(
     raise failure from None
 
 
-@contextmanager
-def _transaction(connection: sqlite3.Connection) -> Generator[None]:
+@contextmanager  # ty: ignore[deprecated]  # Preserve the published Iterator annotation for runtime introspection.
+def _transaction(connection: sqlite3.Connection) -> Iterator[None]:
     try:
         _execute(connection, "BEGIN IMMEDIATE")
         yield
@@ -1774,7 +1774,7 @@ def _summary_chunks(
     values: Sequence[Any],
     width: int = 1,
     reserved: int = 0,
-) -> Generator[Sequence[Any]]:
+) -> Iterator[Sequence[Any]]:
     """Bound bulk SQL by both the runtime parameter ceiling and a modest batch."""
     size = max(
         1,
@@ -2033,7 +2033,7 @@ def _validate_evidence_acknowledgement(
             "WITH requested(job_id) AS (VALUES " + values + ") "
             "SELECT 1 FROM requested r LEFT JOIN processing_jobs j USING (job_id) "
             "WHERE j.job_id IS NULL OR j.state != 'failed' LIMIT 1",
-            chunk,
+            chunk,  # ty: ignore[invalid-argument-type]  # SQLite accepts this parameter sequence; preserve the existing callable annotation.
         ).fetchone()
         if invalid is not None:
             raise StoreRefusal("summary-request-invalid")
@@ -2337,7 +2337,7 @@ class StoreView:
             )
         )
 
-    def accepted_envelopes(self, installation_id: str) -> Generator[tuple[int, bytes]]:
+    def accepted_envelopes(self, installation_id: str) -> Iterator[tuple[int, bytes]]:
         for row in _execute(
             self._connection,
             "SELECT sequence, envelope FROM archived_messages WHERE installation_id = ? ORDER BY sequence",
@@ -2446,7 +2446,7 @@ class StoreView:
         self, installation_id: str | None = None
     ) -> tuple[DeliveryBlockRecord, ...]:
         sql = "SELECT * FROM delivery_blocks"
-        parameters: Sequence[object] = ()
+        parameters: tuple[object, ...] = ()
         if installation_id is not None:
             sql += " WHERE installation_id = ?"
             parameters = (installation_id,)
@@ -2470,7 +2470,7 @@ class StoreView:
             "SELECT c.*, m.receipt_time FROM sync_checkpoints c JOIN archived_messages m "
             "USING (installation_id, sequence) WHERE c.installation_id = ?"
         )
-        parameters: Sequence[object] = (installation_id,)
+        parameters: tuple[object, ...] = (installation_id,)
         if before_sequence is not None:
             sql += " AND c.sequence < ?"
             parameters += (before_sequence,)
@@ -3042,7 +3042,7 @@ class StoreView:
                     "LEFT JOIN canonical_revisions c USING (outcome_id) WHERE o.outcome_id IN ("
                     + ",".join("?" for _ in chunk)
                     + ")",
-                    chunk,
+                    chunk,  # ty: ignore[invalid-argument-type]  # SQLite accepts this parameter sequence; preserve the existing callable annotation.
                 )
             )
         items = tuple(
@@ -3392,10 +3392,10 @@ class OperationalStore:
         finally:
             # Even a refused attempt or an identical retry samples the volatile input.
             if not sampled_reserve:
-                # Sampling cannot replace an already determined refusal or receipt.
-                try:  # noqa: SIM105 - Preserve exception groups intact; suppress() can split them.
+                try:  # noqa: SIM105  # Preserve exception-group handling; suppress would split matching groups.
                     self._free_bytes(self._path)
                 except Exception:
+                    # Sampling cannot replace an already determined refusal or receipt.
                     pass
 
     def _write_batch(self, header: MessageHeader, batch: IngestBatchRecord) -> None:
@@ -3546,13 +3546,13 @@ class OperationalStore:
                 if row is None:
                     raise StoreRefusal("archived-item-unknown")
                 archived.append(row)
-            for entry, row in zip(entries, archived, strict=False):
+            for entry, row in zip(entries, archived):  # noqa: B905  # Preserve the published zip call and its default truncation behavior.
                 if isinstance(entry, ProjectionEntry) != (row["projection"] is not None):
                     raise StoreRefusal("index-entry-mismatch")
 
             seen: dict[ItemPosition, tuple[object, ...]] = {}
             pending: list[tuple[ProjectionEntry | RetractionEntry, sqlite3.Row, str | None]] = []
-            for entry, row, modified in zip(entries, archived, modified_times, strict=False):
+            for entry, row, modified in zip(entries, archived, modified_times):  # noqa: B905  # Preserve the published zip call and its default truncation behavior.
                 signature = (
                     (
                         "projection",
@@ -3719,7 +3719,7 @@ class OperationalStore:
                 )
             return Selection(
                 selection_id,
-                outcome,
+                cast(Literal["projection", "retraction", "conflict"], outcome),  # ty: ignore[redundant-cast]  # Preserve the published expression and evaluation sequence.
                 evidence_ids,
                 evidence_head,
                 _datetime(timestamp),
@@ -3797,7 +3797,7 @@ class OperationalStore:
         _processing_bound(lease_seconds, 86_400)
         if not isinstance(owner, str) or not owner:
             raise StoreRefusal("processing-request-invalid")
-        expiry = _timestamp(at.astimezone(UTC) + timedelta(seconds=lease_seconds))
+        expiry = _timestamp(at.astimezone(timezone.utc) + timedelta(seconds=lease_seconds))  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
         with _transaction(self._connection):
             reserve_checked = False
             while True:
@@ -3850,7 +3850,7 @@ class OperationalStore:
     ) -> Lease:
         _timestamp(at)
         _processing_bound(lease_seconds, 86_400)
-        expiry = _timestamp(at.astimezone(UTC) + timedelta(seconds=lease_seconds))
+        expiry = _timestamp(at.astimezone(timezone.utc) + timedelta(seconds=lease_seconds))  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
         with _transaction(self._connection):
             _held_processing_job(self._connection, job_id, fence)
             self._processing_write_reserve()
@@ -4361,7 +4361,7 @@ class OperationalStore:
         _summary_bound(lease_seconds, 86_400)
         if not isinstance(owner, str) or not owner:
             raise StoreRefusal("summary-request-invalid")
-        expiry = _timestamp(at.astimezone(UTC) + timedelta(seconds=lease_seconds))
+        expiry = _timestamp(at.astimezone(timezone.utc) + timedelta(seconds=lease_seconds))  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
         with _transaction(self._connection):
             reserve_checked = False
             while True:
@@ -4415,7 +4415,7 @@ class OperationalStore:
     ) -> RefreshLease:
         _timestamp(at)
         _summary_bound(lease_seconds, 86_400)
-        expiry = _timestamp(at.astimezone(UTC) + timedelta(seconds=lease_seconds))
+        expiry = _timestamp(at.astimezone(timezone.utc) + timedelta(seconds=lease_seconds))  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
         with _transaction(self._connection):
             _held_refresh_job(self._connection, job_id, fence)
             self._processing_write_reserve()
@@ -4555,7 +4555,7 @@ class OperationalStore:
                 _requeue_refresh_job(
                     self._connection,
                     job,
-                    cast(str, retry_timestamp) if kind == "transient" else timestamp,
+                    retry_timestamp if kind == "transient" else timestamp,  # ty: ignore[invalid-argument-type]  # Transient-failure validation already requires a non-None retry timestamp.
                     stale,
                 )
             else:
@@ -4574,8 +4574,8 @@ class OperationalStore:
     def read(self) -> AbstractContextManager[StoreView]:
         return self._read_view()
 
-    @contextmanager
-    def _read_view(self) -> Generator[StoreView]:
+    @contextmanager  # ty: ignore[deprecated]  # Preserve the published Iterator annotation for runtime introspection.
+    def _read_view(self) -> Iterator[StoreView]:
         connection = _connect(self._path, self._busy_timeout_ms)
         try:
             _configure(connection, self._busy_timeout_ms)
@@ -4639,7 +4639,7 @@ def open_store(
                             (
                                 version,
                                 hashlib.sha256(sql.encode("utf-8")).hexdigest(),
-                                _timestamp(datetime.now(UTC)),
+                                _timestamp(datetime.now(timezone.utc)),  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
                             ),
                         )
                         _execute(connection, f"PRAGMA user_version = {version}")

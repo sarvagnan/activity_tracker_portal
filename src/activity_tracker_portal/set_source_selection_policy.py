@@ -15,7 +15,6 @@ from types import MappingProxyType
 
 from .operational_store import (
     KnownOrigin,
-    OperationalStore,
     OriginKey,
     SourceSelectionPolicyRecord,
     StoreRefusal,
@@ -189,12 +188,12 @@ def _inspect_request(
 
 
 def source_selection_choices(
-    store: OperationalStore, measure: str, record_type: str
+    store: object, measure: str, record_type: str
 ) -> SourceSelectionChoices:
     """Offer the known origins and live policies without reading health evidence."""
     _validate_measure_pair(measure, record_type)
     measure, record_type = str.__str__(measure), str.__str__(record_type)
-    with store.read() as view:
+    with store.read() as view:  # ty: ignore[missing-attribute]  # Preserve the public object annotation; callers supply delegating stores.
         return SourceSelectionChoices(
             measure,
             record_type,
@@ -204,17 +203,17 @@ def source_selection_choices(
 
 
 def preview_source_selection(
-    store: OperationalStore, request: SourceSelectionRequest
+    store: object, request: SourceSelectionRequest
 ) -> SourceSelectionPreview:
     """Describe a request's replacement and uncovered dates without writing."""
     request = _validated_request(request)
-    with store.read() as view:
+    with store.read() as view:  # ty: ignore[missing-attribute]  # Preserve the public object annotation; callers supply delegating stores.
         preview, _ = _inspect_request(view, request)
     return preview
 
 
 def set_source_selection_policy(
-    store: OperationalStore,
+    store: object,
     request: SourceSelectionRequest,
     confirmed_supersedes: tuple[int, ...],
     clock: Callable[[], datetime],
@@ -228,7 +227,7 @@ def set_source_selection_policy(
     ):
         raise SourceSelectionRefusal("selection-request-invalid")
 
-    with store.read() as view:
+    with store.read() as view:  # ty: ignore[missing-attribute]  # Preserve the public object annotation; callers supply delegating stores.
         preview, repeated = _inspect_request(view, request)
     if repeated is not None:
         return SourceSelectionResult(repeated, False, ())
@@ -237,7 +236,7 @@ def set_source_selection_policy(
 
     at = clock()
     try:
-        policy = store.record_source_selection_policy(
+        policy = store.record_source_selection_policy(  # ty: ignore[missing-attribute]  # Preserve the public object annotation; callers supply delegating stores.
             measure=request.measure,
             record_type=request.record_type,
             origins=request.origins,

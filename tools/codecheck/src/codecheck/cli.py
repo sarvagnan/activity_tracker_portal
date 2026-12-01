@@ -49,7 +49,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
         for report_path in (json_path, junit_path):
             if report_path is not None and not report_path_is_safe(root, report_path):
                 raise ConfigError(
-                    f"Report path {report_path} is inside the repository but is not Git-ignored"
+                    f"Report path {report_path} must be untracked and Git-ignored inside the repository"
                 )
 
         result = run_pipeline(
@@ -70,7 +70,7 @@ def main(arguments: Sequence[str] | None = None) -> int:
 
 
 def _report_path(path: Path, root: Path) -> Path:
-    return path.resolve() if path.is_absolute() else (root / path).resolve()
+    return path.absolute() if path.is_absolute() else (root / path).absolute()
 
 
 if __name__ == "__main__":

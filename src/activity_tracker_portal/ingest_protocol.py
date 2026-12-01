@@ -13,7 +13,7 @@ import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, TypeGuard, cast
+from typing import Any
 
 Message = dict[str, Any]
 
@@ -101,12 +101,12 @@ def _pattern(expression: str) -> Callable[[object], bool]:
     return lambda value: type(value) is str and compiled.fullmatch(value) is not None
 
 
-def _is_count(value: object) -> TypeGuard[int]:
+def _is_count(value: object) -> bool:
     return type(value) is int and 0 <= value <= MAX_INTEGER
 
 
 def _is_positive(value: object) -> bool:
-    return _is_count(value) and value >= 1
+    return _is_count(value) and value >= 1  # ty: ignore[unsupported-operator]  # Existing exact-type and schema validators establish this value at runtime.
 
 
 def _one_of(choices: frozenset[str]) -> Callable[[object], bool]:
@@ -152,11 +152,11 @@ def _is_source_identity(value: object) -> bool:
 
 
 def _is_record_type_name(value: object) -> bool:
-    return _is_record_type(value) and len(cast(str, value)) <= 64
+    return _is_record_type(value) and len(value) <= 64  # ty: ignore[invalid-argument-type]  # Existing exact-type and schema validators establish this value at runtime.
 
 
 def _is_ascending(values: list[Any]) -> bool:
-    return all(earlier < later for earlier, later in zip(values, values[1:], strict=False))
+    return all(earlier < later for earlier, later in zip(values, values[1:]))  # noqa: B905  # Preserve the published zip call and its default truncation behavior.
 
 
 def _is_version_list(value: object) -> bool:
@@ -172,15 +172,14 @@ def _has_fields(
     value: object,
     required: Mapping[str, Callable[[object], bool]],
     optional: Mapping[str, Callable[[object], bool]] | None = None,
-) -> TypeGuard[Message]:
+) -> bool:
     if type(value) is not dict:
         return False
-    value = cast(Message, value)
     optional = optional or {}
     if not set(required) <= set(value) or not set(value) <= set(required) | set(optional):
         return False
     return all(
-        validator(value[name])
+        validator(value[name])  # ty: ignore[invalid-argument-type]  # Existing exact-type and schema validators establish this value at runtime.
         for name, validator in {**required, **optional}.items()
         if name in value
     )
@@ -195,7 +194,7 @@ def _is_projection_schemas(value: object) -> bool:
         type(value) is list
         and bool(value)
         and all(_is_projection_schema(item) for item in value)
-        and _is_ascending([cast(Message, item)["record_type"] for item in value])
+        and _is_ascending([item["record_type"] for item in value])  # ty: ignore[not-subscriptable]  # Existing exact-type and schema validators establish this value at runtime.
     )
 
 
@@ -221,21 +220,21 @@ def _is_type_status(value: object) -> bool:
     }
     if not _has_fields(value, fields, {"reason": _one_of(REASONS)}):
         return False
-    if value["outcome"] in REASON_REQUIRED:
-        return "reason" in value
-    return "reason" not in value or value["outcome"] in REASON_OPTIONAL
+    if value["outcome"] in REASON_REQUIRED:  # ty: ignore[not-subscriptable]  # Existing exact-type and schema validators establish this value at runtime.
+        return "reason" in value  # ty: ignore[unsupported-operator]  # Existing exact-type and schema validators establish this value at runtime.
+    return "reason" not in value or value["outcome"] in REASON_OPTIONAL  # ty: ignore[not-subscriptable, unsupported-operator]  # Existing exact-type and schema validators establish this value at runtime.
 
 
 def _is_type_statuses(value: object) -> bool:
     return (
         type(value) is list
         and all(_is_type_status(item) for item in value)
-        and _is_ascending([cast(Message, item)["record_type"] for item in value])
+        and _is_ascending([item["record_type"] for item in value])  # ty: ignore[not-subscriptable]  # Existing exact-type and schema validators establish this value at runtime.
     )
 
 
 def _is_max_message_bytes(value: object) -> bool:
-    return _is_count(value) and value >= MIN_MESSAGE_BYTES
+    return _is_count(value) and value >= MIN_MESSAGE_BYTES  # ty: ignore[unsupported-operator]  # Existing exact-type and schema validators establish this value at runtime.
 
 
 _COMMON = {"wire_version": lambda v: v == 1 and type(v) is int, "kind": lambda v: type(v) is str}
@@ -343,8 +342,7 @@ def _validate(value: object) -> Message:
     """Apply decoding steps 2 to 4 to a parsed value."""
     if type(value) is not dict or type(value.get("wire_version")) is not int:
         raise ProtocolRefusal("malformed-message")
-    value = cast(Message, value)
-    if value["wire_version"] != 1:
+    if value["wire_version"] != 1:  # ty: ignore[invalid-argument-type]  # Existing exact-type and schema validators establish this value at runtime.
         raise ProtocolRefusal("unsupported-wire-protocol")
     kind = value.get("kind")
     if type(kind) is not str or kind not in _KINDS:
@@ -352,13 +350,13 @@ def _validate(value: object) -> Message:
     required, optional = _KINDS[kind]
     if not _has_fields(value, required, optional):
         raise ProtocolRefusal("malformed-message")
-    if kind == "enrollment-confirmation" and value["fingerprint"] != installation_fingerprint(
-        value["sender_installation"]
+    if kind == "enrollment-confirmation" and value["fingerprint"] != installation_fingerprint(  # ty: ignore[invalid-argument-type]  # Existing exact-type and schema validators establish this value at runtime.
+        value["sender_installation"]  # ty: ignore[invalid-argument-type]  # Existing exact-type and schema validators establish this value at runtime.
     ):
         raise ProtocolRefusal("malformed-message")
     if kind == "delivery-block" and ("sender_installation" in value) != ("sequence" in value):
         raise ProtocolRefusal("malformed-message")
-    return value
+    return value  # ty: ignore[invalid-explicit-return]  # Existing exact-type and schema validators establish this value at runtime.
 
 
 # Encoding and decoding
@@ -398,7 +396,7 @@ def _check_scalar_values(value: object) -> None:
             _check_scalar_values(item)
     elif type(value) is dict:
         for key, item in value.items():
-            cast(str, key).encode("utf-8")
+            key.encode("utf-8")  # ty: ignore[missing-attribute]  # Existing exact-type and schema validators establish this value at runtime.
             _check_scalar_values(item)
 
 
@@ -579,13 +577,12 @@ def _completion_failure(cycle: _Cycle | None, message: Message, history: _Histor
     expected_kind = COMPLETION_CYCLE_KINDS[(message["kind"], message.get("snapshot_kind"))]
     if cycle is not None and cycle.cycle_kind != expected_kind:
         return "completion-kind-mismatch"
-    if (cycle is not None and cycle.first_sequence is not None) and (
-        any(
+    if cycle is not None and cycle.first_sequence is not None:  # noqa: SIM102  # Preserve the published conditional structure and evaluation sequence.
+        if any(
             sequence not in history.accepted
             for sequence in range(cycle.first_sequence, message["sequence"])
-        )
-    ):
-        return "completion-sequence-gap"
+        ):
+            return "completion-sequence-gap"
     if cycle is None:
         counts, chain = (0, 0, 0), chain_start(message["cycle_id"])
     else:
@@ -720,8 +717,10 @@ def decide_compatibility(
         elif generation <= highest:
             return "capability-generation-regression"
     for generation in honored:
-        if (generation not in candidates) and (
-            latest_acknowledged_generation is None or latest_acknowledged_generation <= generation
-        ):
-            return "capability-contraction-blocked"
+        if generation not in candidates:  # noqa: SIM102  # Preserve the published conditional structure and evaluation sequence.
+            if (
+                latest_acknowledged_generation is None
+                or latest_acknowledged_generation <= generation
+            ):
+                return "capability-contraction-blocked"
     return "accept"

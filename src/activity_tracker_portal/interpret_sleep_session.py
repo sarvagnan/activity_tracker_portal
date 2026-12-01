@@ -19,16 +19,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import Any
 
 from ._interpret_nested_time import parse_instant_ns
-from .interpret_source_projection import (
-    BodySchema,
-    Endpoint,
-    NumericField,
-    Quarantine,
-    TemporalHeader,
-)
+from .interpret_source_projection import BodySchema, NumericField, Quarantine, TemporalHeader
 
 
 @dataclass(frozen=True)
@@ -56,7 +50,7 @@ class _SleepSessionProcessor:
         self, record: Mapping[str, Any], temporal: TemporalHeader
     ) -> Mapping[str, Any] | Quarantine:
         start_ns = temporal.start.instant.epoch_ns
-        end_ns = cast(Endpoint, temporal.end).instant.epoch_ns
+        end_ns = temporal.end.instant.epoch_ns  # ty: ignore[missing-union-attribute]  # Interval processors receive the end endpoint established by the shared interpreter.
         if start_ns == end_ns:
             return Quarantine("sleep-session-empty", "/record/end_time")
         stages: list[dict[str, Any]] = []

@@ -16,7 +16,10 @@ def main(arguments: list[str] | None = None) -> int:
     with (ROOT / "pyproject.toml").open("rb") as handle:
         exclusions = tomllib.load(handle)["tool"]["codecheck-python"]["bound-exclusions"]
     if tool == "ruff":
-        arguments.extend(["--force-exclude", "--extend-exclude", ",".join(exclusions), "."])
+        arguments.append("--force-exclude")
+        if exclusions:
+            arguments.extend(["--extend-exclude", ",".join(exclusions)])
+        arguments.append(".")
     elif tool == "ty":
         for path in exclusions:
             arguments.extend(["--exclude", path])

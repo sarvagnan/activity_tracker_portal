@@ -5,9 +5,9 @@ binary64 values use Python's shortest round-trip digits with ECMAScript's decima
 and exponent layout. Object keys sort by UTF-16 code units, not code points.
 """
 
+from collections.abc import Mapping  # noqa: I001  # Preserve the published module import order and import-time behavior.
 import json
 import math
-from collections.abc import Mapping
 from typing import Any
 
 

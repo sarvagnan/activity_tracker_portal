@@ -19,16 +19,10 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, cast
+from typing import Any
 
 from ._interpret_nested_time import local_date, offset_seconds, parse_instant_ns
-from .interpret_source_projection import (
-    BodySchema,
-    Endpoint,
-    NumericField,
-    Quarantine,
-    TemporalHeader,
-)
+from .interpret_source_projection import BodySchema, NumericField, Quarantine, TemporalHeader
 
 BPM_MIN = 1
 BPM_MAX = 300
@@ -54,9 +48,9 @@ class _HeartRateProcessor:
         self, record: Mapping[str, Any], temporal: TemporalHeader
     ) -> Mapping[str, Any] | Quarantine:
         start_ns = temporal.start.instant.epoch_ns
-        end_ns = cast(Endpoint, temporal.end).instant.epoch_ns
+        end_ns = temporal.end.instant.epoch_ns  # ty: ignore[missing-union-attribute]  # Interval processors receive the end endpoint established by the shared interpreter.
         start_offset = offset_seconds(temporal.start.applied_offset)
-        end_offset = offset_seconds(cast(Endpoint, temporal.end).applied_offset)
+        end_offset = offset_seconds(temporal.end.applied_offset)  # ty: ignore[missing-union-attribute]  # Interval processors receive the end endpoint established by the shared interpreter.
         samples: list[dict[str, Any]] = []
         for index, sample in enumerate(record["samples"]):
             time_text = sample["time"]

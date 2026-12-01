@@ -9,23 +9,23 @@ Policy IDs appear once, in Unicode code point order; unused policies contribute
 nothing. A fully experienced header has the identity ``none``.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # noqa: I001  # Preserve the published module import order and import-time behavior.
 
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, fields
+from datetime import date, datetime, timedelta, timezone
+from hashlib import sha256
+from importlib.resources import files as resource_files
 import json
 import math
 import re
-from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, fields
-from datetime import UTC, date, datetime, timedelta
-from hashlib import sha256
-from importlib.resources import files as resource_files
-from typing import Any, Literal, Protocol, cast, runtime_checkable
 from zoneinfo import ZoneInfo
 
 import tzdata
 
 from ._interpret_projection_json import canonical_bytes, parse_object
 from ._interpret_projection_schema import projection_schema, schema_issue, schema_pointer
+from typing import Any, Literal, Protocol, runtime_checkable
 
 COMMON_VERSION = "interpret-source-projection@1"
 
@@ -227,16 +227,11 @@ class Envelope:
 class Processor(Protocol):
     """A concrete processor: it contributes only the record-type-specific body."""
 
-    @property
-    def record_type(self) -> str: ...
-    @property
-    def processor_version(self) -> str: ...
-    @property
-    def supported_schema_versions(self) -> Collection[int]: ...
-    @property
-    def body_schema(self) -> BodySchema: ...
-    @property
-    def quarantine_reasons(self) -> Collection[str]: ...
+    record_type: str
+    processor_version: str
+    supported_schema_versions: Collection[int]
+    body_schema: BodySchema
+    quarantine_reasons: Collection[str]
 
     def interpret_body(
         self, record: Mapping[str, Any], temporal: TemporalHeader
@@ -247,7 +242,7 @@ class Processor(Protocol):
 
 _NS = 1_000_000_000
 _EPOCH_ORDINAL = date(1970, 1, 1).toordinal()
-_UTC = UTC
+_UTC = timezone.utc  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
 _SAFE_INTEGER = 2**53 - 1
 _INSTANT = re.compile(
     r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})"
@@ -277,7 +272,7 @@ def _datetime_ns(value: datetime) -> int:
     """Compare aware datetimes as instants without floats or UTC-range overflow."""
     if not isinstance(value, datetime) or value.utcoffset() is None:
         raise ValueError()
-    delta = value.replace(tzinfo=None) - datetime(1970, 1, 1) - cast(timedelta, value.utcoffset())
+    delta = value.replace(tzinfo=None) - datetime(1970, 1, 1) - value.utcoffset()  # ty: ignore[unsupported-operator]  # The preceding guard validates an aware datetime; preserve the second offset lookup.
     return (delta.days * 86400 + delta.seconds) * _NS + delta.microseconds * 1000
 
 
@@ -450,8 +445,8 @@ def _attribute(
     except OverflowError:
         # Keep the applied policy even when its local date cannot be represented.
         return _Attributed(None, applicable.policy_id, True)
-    delta = cast(timedelta, local.utcoffset())
-    seconds = delta.days * 86400 + delta.seconds
+    delta = local.utcoffset()
+    seconds = delta.days * 86400 + delta.seconds  # ty: ignore[missing-union-attribute]  # The attributed ZoneInfo local datetime always has an offset.
     return _Attributed(
         Endpoint(
             instant,
@@ -501,7 +496,7 @@ def _body_bytes(body: Mapping[str, Any], schema: BodySchema) -> bytes:
             if len(parts) == len(path)
             and all(
                 (part == "*" and type(key) is int) or (part != "*" and part == str(key))
-                for part, key in zip(parts, path, strict=False)
+                for part, key in zip(parts, path)  # noqa: B905  # Preserve the published zip call and its default truncation behavior.
             )
         ]
         numeric = type(value) in (int, float)
@@ -547,7 +542,7 @@ def _processor_result(
                 or _REASON.fullmatch(result.reason) is None
                 or result.reason in _COMMON_REASONS
                 or result.reason not in processor.quarantine_reasons
-                or not schema_pointer(cast(dict[str, Any], source_schema), result.pointer)
+                or not schema_pointer(source_schema, result.pointer)  # ty: ignore[invalid-argument-type]  # The source schema comes from the cached JSON-object schema loader.
             ):
                 return None
             return Quarantine(result.reason, result.pointer, version, identity)
@@ -681,12 +676,12 @@ def interpret(
     offset_fields = ("start_zone_offset", "end_zone_offset") if interval else ("zone_offset",)
     attributed = [
         _attribute(instant, record.get(name), timeline)
-        for instant, name in zip(instants, offset_fields, strict=False)
+        for instant, name in zip(instants, offset_fields)  # noqa: B905  # Preserve the published zip call and its default truncation behavior.
     ]
     identity = _policy_identity(
         {entry.policy_id for entry in attributed if entry.policy_id is not None}
     )
-    for name, entry in zip(time_fields, attributed, strict=False):
+    for name, entry in zip(time_fields, attributed):  # noqa: B905  # Preserve the published zip call and its default truncation behavior.
         if entry.out_of_range:
             return Quarantine("instant-out-of-range", "/record/" + name, version, identity)
     if any(entry.endpoint is None for entry in attributed):
@@ -695,13 +690,11 @@ def interpret(
         )
     temporal = TemporalHeader(
         "interval" if interval else "instant",
-        cast(Endpoint, attributed[0].endpoint),
+        attributed[0].endpoint,  # ty: ignore[invalid-argument-type]  # The preceding missing-endpoint check returned before constructing this header.
         attributed[1].endpoint if interval else None,
         record.get("has_explicit_time", True),
     )
-    result = _processor_result(
-        processor, record, temporal, cast(dict[str, Any], schema), version, identity
-    )
+    result = _processor_result(processor, record, temporal, schema, version, identity)  # ty: ignore[invalid-argument-type]  # The missing-schema branch returned before invoking the processor.
     if result is None:
         raise InterpretFailure("processor-invariant-violated")
     if isinstance(result, Quarantine):

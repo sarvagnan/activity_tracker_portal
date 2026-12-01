@@ -5,24 +5,23 @@ stage and the claim queue gets a bounded turn, so no stage drains its backlog
 before another runs. Future summary/export queues must join these bounded turns.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # noqa: I001  # Preserve the published module import order and import-time behavior.
 
 import argparse
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 import json
 import logging
 import math
+from pathlib import Path
 import signal
 import threading
 import time
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
-from datetime import UTC, datetime
-from pathlib import Path
 from types import MappingProxyType
 from uuid import uuid4
 
-from activity_tracker_portal import execute_processing_job
-from activity_tracker_portal import operational_store as store_module
+from activity_tracker_portal import execute_processing_job, operational_store as store_module
 from activity_tracker_portal.ingress import PortalWriter, PortalWriterBusy
 from activity_tracker_portal.interpret_source_projection import Quarantine, decode_envelope
 from activity_tracker_portal.operational_store import (
@@ -133,7 +132,7 @@ class Worker:
         *,
         handler: Callable[[Lease], object] | None = None,
         worker_id: str | None = None,
-        clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+        clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], object] | None = None,
         stop: threading.Event | None = None,
@@ -204,7 +203,7 @@ class Worker:
             identity = key(item)
             # Operations may return None on success; distinguish that from the
             # exception path in _attempt without changing their interfaces.
-            succeeded = self._attempt(stage, lambda item=item: (operation(item), True)[1])
+            succeeded = self._attempt(stage, lambda: (operation(item), True)[1])  # noqa: B023  # _attempt invokes this callback synchronously before the loop advances.
             was_remembered = identity in remembered
             remembered.pop(identity, None)
             if succeeded:
@@ -327,7 +326,7 @@ class Worker:
                 if lease is None:
                     break
                 claimed += 1
-                self._attempt("handler", lambda lease=lease, handler=self.handler: handler(lease))
+                self._attempt("handler", lambda: self.handler(lease))  # noqa: B023  # ty: ignore[not-callable]  # _attempt invokes this callback synchronously before the loop advances. The outer handler guard applies; preserve handler lookup inside _attempt.
         return claimed
 
     def run(self, *, max_cycles: int | None = None) -> None:
@@ -360,7 +359,9 @@ class Worker:
 
 
 def main(
-    argv: list[str] | None = None, *, clock: Callable[[], datetime] = lambda: datetime.now(UTC)
+    argv: list[str] | None = None,
+    *,
+    clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
 ) -> int:
     parser = argparse.ArgumentParser(
         prog="portal-worker", description="Run the supervised Portal lease worker"

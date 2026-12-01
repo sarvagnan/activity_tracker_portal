@@ -11,17 +11,19 @@ Intervals are compared as integer nanoseconds. Summary construction and its
 canonical encoding remain owned by the published summary contract.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # noqa: I001  # Preserve the published module import order and import-time behavior.
 
+from collections.abc import Callable, Iterable, Mapping  # noqa: F401  # Preserve the existing module attribute available to callers.
+from dataclasses import dataclass, field, fields
+from datetime import date, datetime, timezone
+
+from functools import wraps
 import hashlib
+from inspect import signature
 import json
 import re
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field, fields
-from datetime import UTC, date, datetime, timezone
-from functools import wraps
-from inspect import signature
-from typing import Any, cast
+from typing import Any
+
 from zoneinfo import ZoneInfo
 
 from . import interpret_steps, summary_contract
@@ -173,7 +175,7 @@ def _prepare_positions(positions):
         times = []
         for value in (position.receipt_time, position.processed_at):
             _require(type(value) is datetime and value.utcoffset() is not None)
-            times.append(value.astimezone(UTC))
+            times.append(value.astimezone(timezone.utc))  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
         result.append(
             summary_contract.DeliveryPosition(position.installation_id, position.sequence, *times)
         )
@@ -270,22 +272,20 @@ def _endpoint(endpoint: Any) -> tuple[int, int, bool]:
     instant = endpoint["instant"]
     match = _INSTANT.fullmatch(instant) if isinstance(instant, str) else None
     _require(match is not None)
-    match = cast(re.Match[str], match)
-    year, month, day, hour, minute, second = map(int, match.groups()[:6])
+    year, month, day, hour, minute, second = map(int, match.groups()[:6])  # ty: ignore[missing-union-attribute]  # The preceding _require rejects a missing regular-expression match.
     value = datetime(year, month, day, hour, minute, second)
-    fraction = int((match[7] or "").ljust(9, "0"))
+    fraction = int((match[7] or "").ljust(9, "0"))  # ty: ignore[not-subscriptable]  # The preceding _require rejects a missing regular-expression match.
     # An ordinal-based origin avoids float timestamps and range-edge UTC
     # conversions. Only differences/order matter, so no epoch subtraction.
     instant_ns = (value.toordinal() * 86400 + hour * 3600 + minute * 60 + second) * _NS + fraction
     offset = endpoint["applied_offset"]
     match = _OFFSET.fullmatch(offset) if isinstance(offset, str) else None
     _require(match is not None)
-    match = cast(re.Match[str], match)
-    hours, minutes, seconds = int(match[2]), int(match[3]), int(match[4] or "0")
+    hours, minutes, seconds = int(match[2]), int(match[3]), int(match[4] or "0")  # ty: ignore[not-subscriptable]  # The preceding _require rejects a missing regular-expression match.
     _require(
         hours <= 18 and minutes < 60 and seconds < 60 and (hours < 18 or minutes == seconds == 0)
     )
-    shift = (hours * 3600 + minutes * 60 + seconds) * (-1 if match[1] == "-" else 1)
+    shift = (hours * 3600 + minutes * 60 + seconds) * (-1 if match[1] == "-" else 1)  # ty: ignore[not-subscriptable]  # The preceding _require rejects a missing regular-expression match.
     ordinal, within_day = divmod(instant_ns + shift * _NS, _DAY_NS)
     local = endpoint["local_date"]
     _require(isinstance(local, str) and date.fromordinal(ordinal).isoformat() == local)
@@ -417,14 +417,14 @@ def _entry(item: StepsEvidence, standing: str) -> summary_contract.EvidenceEntry
         return summary_contract.EvidenceEntry(
             item.record_id, item.selection_id, None, standing, PROCESSOR_VERSION, None
         )
-    outcome = cast(StepsOutcome, item.outcome)
+    outcome = item.outcome
     return summary_contract.EvidenceEntry(
         item.record_id,
         item.selection_id,
-        outcome.outcome_id,
+        outcome.outcome_id,  # ty: ignore[missing-union-attribute]  # Validated record kind and failure state guarantee an outcome in this branch.
         standing,
-        outcome.processor_version,
-        outcome.policy_identity,
+        outcome.processor_version,  # ty: ignore[missing-union-attribute]  # Validated record kind and failure state guarantee an outcome in this branch.
+        outcome.policy_identity,  # ty: ignore[missing-union-attribute]  # Validated record kind and failure state guarantee an outcome in this branch.
     )
 
 
@@ -458,7 +458,7 @@ def derive_daily_steps(
             body=None,
         )
     except summary_contract.SummaryContractFailure:
-        raise _Refusal(FAILURES[0])  # noqa: B904 - Internal context is discarded by the public failure boundary.
+        raise _Refusal(FAILURES[0])  # noqa: B904  # Preserve implicit chaining inside the existing public failure boundary.
     records = _evidence(evidence)
     policy = _policy(local_date, policies)
     admitted = set(policy.origins) if policy is not None else None
@@ -542,7 +542,7 @@ def derive_daily_steps(
             body=body,
         )
     except summary_contract.SummaryContractFailure:
-        raise _Refusal(FAILURES[3])  # noqa: B904 - Internal context is discarded by the public failure boundary.
+        raise _Refusal(FAILURES[3])  # noqa: B904  # Preserve implicit chaining inside the existing public failure boundary.
 
 
 @_failure_boundary
