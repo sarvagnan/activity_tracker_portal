@@ -4,7 +4,7 @@ import json
 import re
 import unittest
 from pathlib import Path
-
+from typing import cast
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REQUIRED_KEYS = {
@@ -47,11 +47,18 @@ INPUTS = [
     "watermark_positions",
 ]
 OUTPUTS = ["heart_rate_summary", "evidence_window", "heart_rate_summary_failure"]
-CALL_SHAPE = "derive_heart_rate_summary(*, local_date, processor_version, evidence, policies, positions)"
+CALL_SHAPE = (
+    "derive_heart_rate_summary(*, local_date, processor_version, evidence, policies, positions)"
+)
 WINDOW_HELPER = "`evidence_window(*, local_date, evidence) -> tuple[date, date]`"
 SETTLED_MARKERS = {"Operator, 2026-11-28", "reconciled across the four derive units at Gate A"}
 # summary-contract@1 names this unit reports; it uses them and never redefines them.
-REPORTED_CONDITIONS = ("selection-unresolved", "equal-time-conflict", "unallocatable-interval", "duplicate-grouped")
+REPORTED_CONDITIONS = (
+    "selection-unresolved",
+    "equal-time-conflict",
+    "unallocatable-interval",
+    "duplicate-grouped",
+)
 STANDINGS = ("contributing", "unresolved", "in-conflict", "policy-pending", "failed", "quarantined")
 CONSTANTS = (
     '`DERIVATION_VERSION = "derive-heart-rate-summary@1"`',
@@ -97,7 +104,9 @@ class DeriveHeartRateSummaryContractTest(unittest.TestCase):
         self.assertEqual([item["name"] for item in contract["outputs"]], OUTPUTS)
         for failure in contract["named_failures"]:
             self.assertEqual(set(failure), {"name", "outcome"})
-        self.assertEqual([(item["name"], item["outcome"]) for item in contract["named_failures"]], NAMED_FAILURES)
+        self.assertEqual(
+            [(item["name"], item["outcome"]) for item in contract["named_failures"]], NAMED_FAILURES
+        )
         self.assertEqual(contract["observable_effects"], [])
         self.assertEqual(contract["dependencies"], DEPENDENCIES)
         self.assertEqual(set(contract["authority"]), {"owns", "does_not_own"})
@@ -106,7 +115,10 @@ class DeriveHeartRateSummaryContractTest(unittest.TestCase):
         oracle = contract["acceptance_oracle"]
         self.assertNotIn("freeze_state", oracle)
         self.assertEqual(oracle["specification"], SPEC_PATH)
-        self.assertEqual(oracle["executable_tests"], {"python": "tests/acceptance/test_derive_heart_rate_summary_1.py"})
+        self.assertEqual(
+            oracle["executable_tests"],
+            {"python": "tests/acceptance/test_derive_heart_rate_summary_1.py"},
+        )
         self.assertEqual(oracle["runner"], "tests/acceptance/run_derive_heart_rate_summary_1.sh")
         self.assertEqual(oracle["languages"], ["python"])
         self.assertTrue((PROJECT_ROOT / oracle["specification"]).is_file(), oracle["specification"])
@@ -143,9 +155,11 @@ class DeriveHeartRateSummaryContractTest(unittest.TestCase):
         names: list[str] = []
         for section in sections:
             section = section.split("\n## ", 1)[0]
-            line = next((ln for ln in section.splitlines() if ln.startswith("Proposed tests: ")), None)
+            line = next(
+                (ln for ln in section.splitlines() if ln.startswith("Proposed tests: ")), None
+            )
             self.assertIsNotNone(line, section.splitlines()[0])
-            names.extend(re.findall(r"`(test_[a-z0-9_]+)`", line))
+            names.extend(re.findall(r"`(test_[a-z0-9_]+)`", cast(str, line)))
         self.assertEqual(len(names), len(set(names)))
         self.assertIn(f"{len(names)} tests, one per proposed name", spec)
 
@@ -156,8 +170,10 @@ class DeriveHeartRateSummaryContractTest(unittest.TestCase):
         numbers = [int(n) for n in items[0::2]]
         self.assertTrue(numbers)
         self.assertEqual(numbers, list(range(1, len(numbers) + 1)))
-        for number, body in zip(numbers, items[1::2]):
-            self.assertTrue("**Recommended:**" in body or "**Settled (" in body, f"Decision {number}")
+        for number, body in zip(numbers, items[1::2], strict=False):
+            self.assertTrue(
+                "**Recommended:**" in body or "**Settled (" in body, f"Decision {number}"
+            )
             self.assertIn("Alternative", body, f"Decision {number}")
         # Every settled decision names who settled it, in one of the two Gate A forms.
         for marker in re.findall(r"\*\*Settled \(([^)]*)\):\*\*", section):
@@ -172,15 +188,23 @@ class DeriveHeartRateSummaryContractTest(unittest.TestCase):
         self.assertIn(CALL_SHAPE, spec)
         self.assertIn(WINDOW_HELPER, spec)
         self.assertRegex(spec, r"`WINDOW_DAYS = \d+`")
-        for name in ("test_unsettled_record_is_evidence_pending", "test_unmodeled_outcome_is_unresolved",
-                     "test_refused_positions_are_input_invalid", "test_upstream_defect_is_invariant_violated",
-                     "test_origin_count_ignores_records_without_a_usable_revision",
-                     "test_combining_policy_is_selection_unresolved"):
+        for name in (
+            "test_unsettled_record_is_evidence_pending",
+            "test_unmodeled_outcome_is_unresolved",
+            "test_refused_positions_are_input_invalid",
+            "test_upstream_defect_is_invariant_violated",
+            "test_origin_count_ignores_records_without_a_usable_revision",
+            "test_combining_policy_is_selection_unresolved",
+        ):
             self.assertIn(f"`{name}`", spec)
         self.assertIn("activity_tracker_portal-5vh", spec)
 
     def test_vocabulary_comes_from_the_published_dependencies(self) -> None:
-        from activity_tracker_portal import duplicate_observation_contract, interpret_heart_rate, summary_contract
+        from activity_tracker_portal import (
+            duplicate_observation_contract,
+            interpret_heart_rate,
+            summary_contract,
+        )
 
         spec = spec_text()
         for name in REPORTED_CONDITIONS:
@@ -189,7 +213,9 @@ class DeriveHeartRateSummaryContractTest(unittest.TestCase):
         self.assertEqual(summary_contract.STANDINGS, STANDINGS)
         self.assertIn("heart-rate", summary_contract.MEASURES["heart-rate-summary"])
         self.assertEqual(interpret_heart_rate.PROCESSOR.processor_version, "interpret-heart-rate@1")
-        self.assertEqual(duplicate_observation_contract.CONTRACT_VERSION, "duplicate-observation-contract@1")
+        self.assertEqual(
+            duplicate_observation_contract.CONTRACT_VERSION, "duplicate-observation-contract@1"
+        )
 
     def test_scope_map_row_does_not_contradict_contract(self) -> None:
         contract = load(CONTRACT_PATH)

@@ -14,10 +14,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import secrets
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from activity_tracker_portal import ingest_protocol
@@ -81,7 +81,7 @@ def _validate_now(now: datetime) -> None:
 
 
 @contextmanager
-def _store_outcomes() -> Iterator[None]:
+def _store_outcomes() -> Generator[None]:
     """Expose only failure names, suppressing the store exception's context."""
     try:
         yield
@@ -129,16 +129,18 @@ def offer_enrollment(
     if not isinstance(chunk, bytes) or len(chunk) != 10:
         raise ValueError("random source must return exactly ten bytes")
     code = base64.b32encode(chunk).decode("ascii")
-    expires_at = (now + ENROLLMENT_CODE_LIFETIME).astimezone(timezone.utc)
+    expires_at = (now + ENROLLMENT_CODE_LIFETIME).astimezone(UTC)
     expires_at = expires_at.replace(microsecond=expires_at.microsecond // 1000 * 1000)
     try:
-        message = ingest_protocol.encode_message({
-            "wire_version": 1,
-            "kind": "enrollment-offer",
-            "enrollment_code": code,
-            "portal_url": portal_url,
-            "expires_at": expires_at.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
-        })
+        message = ingest_protocol.encode_message(
+            {
+                "wire_version": 1,
+                "kind": "enrollment-offer",
+                "enrollment_code": code,
+                "portal_url": portal_url,
+                "expires_at": expires_at.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+            }
+        )
     except ingest_protocol.ProtocolRefusal:
         raise ValueError("invalid enrollment offer configuration") from None
     with _store_outcomes():
@@ -148,7 +150,9 @@ def offer_enrollment(
     return EnrollmentOffer(code, expires_at, message)
 
 
-def answer_enrollment_confirmation(store: OperationalStore, data: bytes, now: datetime) -> ConfirmationResponse:
+def answer_enrollment_confirmation(
+    store: OperationalStore, data: bytes, now: datetime
+) -> ConfirmationResponse:
     _validate_now(now)
     try:
         message = ingest_protocol.decode_message(data)
@@ -170,51 +174,72 @@ def answer_enrollment_confirmation(store: OperationalStore, data: bytes, now: da
                     return ConfirmationResponse("refused", None, "installation-ended")
                 return ConfirmationResponse("pending", advertisement, None)
         store.enroll_installation(
-            _code_digest(message["enrollment_code"]), message["sender_installation"], message["fingerprint"], now,
+            _code_digest(message["enrollment_code"]),
+            message["sender_installation"],
+            message["fingerprint"],
+            now,
         )
     except (StoreRefusal, InstallationRefusal) as refusal:
         return ConfirmationResponse("refused", None, refusal.failure)
     except StoreRetryable as retryable:
-        body = ingest_protocol.encode_message({
-            "wire_version": 1, "kind": "retryable-failure", "reason": "temporarily-unavailable",
-        })
+        body = ingest_protocol.encode_message(
+            {
+                "wire_version": 1,
+                "kind": "retryable-failure",
+                "reason": "temporarily-unavailable",
+            }
+        )
         return ConfirmationResponse("retryable", body, retryable.failure)
     return ConfirmationResponse("pending", advertisement, None)
 
 
-def confirm_installation(store: OperationalStore, installation_id: str, fingerprint: str, now: datetime) -> InstallationStatus:
+def confirm_installation(
+    store: OperationalStore, installation_id: str, fingerprint: str, now: datetime
+) -> InstallationStatus:
     _validate_now(now)
     with _store_outcomes():
         with store.read() as view:
             status = view.installation(installation_id)
             if status.fingerprint != fingerprint:
                 raise InstallationRefusal("fingerprint-mismatch")
-        result = replace(status, state="active", activated_at=now.astimezone(timezone.utc), retirement_kind=None)
+        result = replace(
+            status, state="active", activated_at=now.astimezone(UTC), retirement_kind=None
+        )
         store.activate_installation(installation_id, now)
     return result
 
 
-def withdraw_installation(store: OperationalStore, installation_id: str, now: datetime) -> InstallationStatus:
+def withdraw_installation(
+    store: OperationalStore, installation_id: str, now: datetime
+) -> InstallationStatus:
     _validate_now(now)
     with _store_outcomes():
         with store.read() as view:
             status = view.installation(installation_id)
-        result = replace(status, state="withdrawn", withdrawn_at=now.astimezone(timezone.utc), retirement_kind=None)
+        result = replace(
+            status, state="withdrawn", withdrawn_at=now.astimezone(UTC), retirement_kind=None
+        )
         store.withdraw_installation(installation_id, now)
     return result
 
 
-def begin_draining(store: OperationalStore, installation_id: str, now: datetime) -> InstallationStatus:
+def begin_draining(
+    store: OperationalStore, installation_id: str, now: datetime
+) -> InstallationStatus:
     _validate_now(now)
     with _store_outcomes():
         with store.read() as view:
             status = view.installation(installation_id)
-        result = replace(status, state="draining", draining_at=now.astimezone(timezone.utc), retirement_kind=None)
+        result = replace(
+            status, state="draining", draining_at=now.astimezone(UTC), retirement_kind=None
+        )
         store.begin_draining(installation_id, now)
     return result
 
 
-def retire_drained(store: OperationalStore, installation_id: str, final_sequence: int, now: datetime) -> InstallationStatus:
+def retire_drained(
+    store: OperationalStore, installation_id: str, final_sequence: int, now: datetime
+) -> InstallationStatus:
     _validate_now(now)
     if type(final_sequence) is not int or final_sequence < 0:
         raise ValueError("final_sequence must be a nonnegative integer")
@@ -227,7 +252,9 @@ def retire_drained(store: OperationalStore, installation_id: str, final_sequence
                 raise InstallationRefusal("drain-sequence-mismatch")
             if view.sequence_gaps(installation_id):
                 raise InstallationRefusal("drain-has-gaps")
-        result = replace(status, state="retired", retired_at=now.astimezone(timezone.utc), retirement_kind="drained")
+        result = replace(
+            status, state="retired", retired_at=now.astimezone(UTC), retirement_kind="drained"
+        )
         store.retire_installation(installation_id, "drained", now)
     return result
 
@@ -245,7 +272,9 @@ def retire_destructively(
     with _store_outcomes():
         with store.read() as view:
             status = view.installation(installation_id)
-        result = replace(status, state="retired", retired_at=now.astimezone(timezone.utc), retirement_kind="destructive")
+        result = replace(
+            status, state="retired", retired_at=now.astimezone(UTC), retirement_kind="destructive"
+        )
         store.retire_installation(installation_id, "destructive", now)
     return result
 
@@ -255,7 +284,7 @@ def honor_capabilities(store: OperationalStore, capabilities: Capabilities, now:
     try:
         message = _capability_message(capabilities)
         advertisement = ingest_protocol.encode_message(message)
-    except (ingest_protocol.ProtocolRefusal, AttributeError, TypeError, ValueError):
+    except ingest_protocol.ProtocolRefusal, AttributeError, TypeError, ValueError:
         raise ValueError("invalid capabilities") from None
     with _store_outcomes():
         with store.read() as view:
@@ -278,19 +307,26 @@ def stop_superseded_generation(store: OperationalStore, now: datetime) -> int | 
             installations = view.installations()
             if any(status.state == "pending" for status in installations):
                 raise InstallationRefusal("pending-installation-exists")
-            delivering = next((status for status in installations if status.state in ("active", "draining")), None)
+            delivering = next(
+                (status for status in installations if status.state in ("active", "draining")), None
+            )
             if delivering is None:
                 acknowledged = view.latest_acknowledged_generation()
             else:
                 acknowledged = None
                 for sequence, _ in view.accepted_envelopes(delivering.installation_id):
                     message = view.archived_message(delivering.installation_id, sequence)
-                    if message is not None and message.kind == "capability-acknowledgement":
-                        if acknowledged is None or message.staged_generation > acknowledged:
-                            acknowledged = message.staged_generation
+                    if (message is not None and message.kind == "capability-acknowledgement") and (
+                        acknowledged is None or message.staged_generation > acknowledged
+                    ):
+                        acknowledged = message.staged_generation
             if acknowledged is None:
                 return None
-            superseded = [item.generation for item in view.honored_generations() if item.generation < acknowledged]
+            superseded = [
+                item.generation
+                for item in view.honored_generations()
+                if item.generation < acknowledged
+            ]
         if not superseded:
             return None
         generation = min(superseded)
@@ -299,6 +335,5 @@ def stop_superseded_generation(store: OperationalStore, now: datetime) -> int | 
 
 
 def current_advertisement(store: OperationalStore) -> bytes:
-    with _store_outcomes():
-        with store.read() as view:
-            return _advertisement(view)
+    with _store_outcomes(), store.read() as view:
+        return _advertisement(view)

@@ -18,6 +18,13 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      - name: Check Python with codecheck
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: >-
+          uv run --frozen codecheck check --keep-going
+          --json-report .codecheck-results/result.json
+          --junit-report .codecheck-results/junit.xml
       - name: Check Portal runtime
         run: uv run portal runtime
       - name: Run Portal unit tests

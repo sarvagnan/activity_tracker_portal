@@ -4,7 +4,6 @@ import json
 import unittest
 from pathlib import Path
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REQUIRED_KEYS = {
     "contract_schema",
@@ -46,7 +45,9 @@ class ReadChangePageContractTest(unittest.TestCase):
         self.assertTrue(contract["observable_effects"])
         for effect in contract["observable_effects"]:
             self.assertEqual(set(effect), {"name", "description"})
-        self.assertEqual(contract["dependencies"], [{"scope": "project-source-record", "version": "1"}])
+        self.assertEqual(
+            contract["dependencies"], [{"scope": "project-source-record", "version": "1"}]
+        )
         self.assertEqual(set(contract["authority"]), {"owns", "does_not_own"})
         self.assertTrue(contract["authority"]["owns"])
         self.assertTrue(contract["authority"]["does_not_own"])

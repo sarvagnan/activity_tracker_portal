@@ -24,7 +24,9 @@ class SQLiteRuntimeTests(unittest.TestCase):
         for sqlite_version in ((3, 51, 2), (3, 50, 4)):
             with self.subTest(version=sqlite_version):
                 self.assertFalse(runtime.is_sqlite_version_supported(sqlite_version))
-                with self.assertRaisesRegex(runtime.UnsupportedSQLiteVersion, "requires SQLite 3\\.51\\.3 or newer"):
+                with self.assertRaisesRegex(
+                    runtime.UnsupportedSQLiteVersion, "requires SQLite 3\\.51\\.3 or newer"
+                ):
                     runtime.require_supported_sqlite(sqlite_version)
 
     def test_running_sqlite_meets_minimum(self) -> None:
@@ -45,9 +47,13 @@ class PortalCommandTests(unittest.TestCase):
 
     def test_runtime_refuses_unsupported_sqlite(self) -> None:
         stdout, stderr = io.StringIO(), io.StringIO()
-        with patch.object(sqlite3, "sqlite_version_info", (3, 50, 4)), patch.object(sqlite3, "sqlite_version", "3.50.4"):
-            with redirect_stdout(stdout), redirect_stderr(stderr):
-                result = cli.main(["runtime"])
+        with (
+            patch.object(sqlite3, "sqlite_version_info", (3, 50, 4)),
+            patch.object(sqlite3, "sqlite_version", "3.50.4"),
+            redirect_stdout(stdout),
+            redirect_stderr(stderr),
+        ):
+            result = cli.main(["runtime"])
         self.assertEqual(result, 1)
         self.assertIn("SQLite 3.50.4", stdout.getvalue())
         self.assertIn("SQLite 3.50.4 is unsupported", stderr.getvalue())

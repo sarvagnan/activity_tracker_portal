@@ -1,0 +1,25 @@
+# Python verification
+
+Run `uv run --frozen codecheck fix` for safe Ruff lint fixes followed by formatting.
+Run `uv run --frozen codecheck check-fast` for format, lint and ty verification, or
+`uv run --frozen codecheck check --keep-going` for those checks plus unit and
+governance tests. CI invokes the same manifest and emits JSON and JUnit reports
+under the ignored `.codecheck-results/` directory.
+
+The vendored runner executes argument arrays and checks Git-visible files, the
+index and HEAD after each read-only step. A source mutation fails the pipeline
+and stops further checks. Ignored caches and evidence are outside that guard.
+
+Ruff and ty policy lives in the root `pyproject.toml`. Invoke Python tools through
+`tools/python_check.py` as the manifest does: it supplies the single
+`tool.codecheck-python.bound-exclusions` list to linting, formatting and type
+checking. Bound acceptance bytes cannot be rewritten before their published
+packs are rebound. Remove their exact path exemptions when that happens; the
+list can shrink to empty. `tests/governance/test_lint_exclusions.py` reads current
+Vouch pack objects to reject unbound, nonexistent and duplicate exemptions and
+checks that the manifest uses the shared adapter. Neither the adapter nor its
+governance test writes Vouch state.
+
+See [PROVENANCE.md](PROVENANCE.md) and [LICENSE](LICENSE) for the upstream source
+and MIT license. The upstream pytest tests are ported to unittest under
+`tests/unit/test_codecheck_*.py`.

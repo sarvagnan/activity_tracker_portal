@@ -5,7 +5,6 @@ import re
 import unittest
 from pathlib import Path
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REQUIRED_KEYS = {
     "contract_schema",
@@ -43,7 +42,11 @@ COMMON_REASONS = {
 
 class InterpretHeartRateContractTest(unittest.TestCase):
     def test_interpret_heart_rate_contract_has_required_shape(self) -> None:
-        contract = json.loads((PROJECT_ROOT / "governance/scopes/interpret-heart-rate.1.json").read_text(encoding="utf-8"))
+        contract = json.loads(
+            (PROJECT_ROOT / "governance/scopes/interpret-heart-rate.1.json").read_text(
+                encoding="utf-8"
+            )
+        )
 
         self.assertEqual(set(contract), REQUIRED_KEYS)
         self.assertEqual(contract["contract_schema"], 1)
@@ -56,22 +59,33 @@ class InterpretHeartRateContractTest(unittest.TestCase):
         self.assertTrue(contract["outputs"])
         self.assertEqual(contract["named_failures"], [])
         self.assertEqual(contract["observable_effects"], [])
-        self.assertEqual(contract["dependencies"], [{"scope": "interpret-source-projection", "version": "1"}])
+        self.assertEqual(
+            contract["dependencies"], [{"scope": "interpret-source-projection", "version": "1"}]
+        )
         self.assertEqual(set(contract["authority"]), {"owns", "does_not_own"})
         self.assertTrue(contract["authority"]["owns"])
         self.assertTrue(contract["authority"]["does_not_own"])
         oracle = contract["acceptance_oracle"]
         self.assertNotIn("freeze_state", oracle)
         self.assertEqual(oracle["specification"], "packs/interpret-heart-rate-1.spec.md")
-        self.assertEqual(oracle["executable_tests"], {"python": "tests/acceptance/test_interpret_heart_rate_1.py"})
+        self.assertEqual(
+            oracle["executable_tests"],
+            {"python": "tests/acceptance/test_interpret_heart_rate_1.py"},
+        )
         self.assertEqual(oracle["runner"], "tests/acceptance/run_interpret_heart_rate_1.sh")
         self.assertEqual(oracle["languages"], ["python"])
         self.assertTrue((PROJECT_ROOT / oracle["specification"]).is_file(), oracle["specification"])
-        effects = json.loads((PROJECT_ROOT / "packs/interpret-heart-rate-1.effects.json").read_text(encoding="utf-8"))
+        effects = json.loads(
+            (PROJECT_ROOT / "packs/interpret-heart-rate-1.effects.json").read_text(encoding="utf-8")
+        )
         self.assertEqual(effects, {"effects_format": 1, "effects": []})
 
     def test_quarantine_reasons_are_declared_once_and_not_common(self) -> None:
-        contract = json.loads((PROJECT_ROOT / "governance/scopes/interpret-heart-rate.1.json").read_text(encoding="utf-8"))
+        contract = json.loads(
+            (PROJECT_ROOT / "governance/scopes/interpret-heart-rate.1.json").read_text(
+                encoding="utf-8"
+            )
+        )
         outputs = {item["name"]: item["description"] for item in contract["outputs"]}
         spec = (PROJECT_ROOT / "packs/interpret-heart-rate-1.spec.md").read_text(encoding="utf-8")
         self.assertEqual(len(QUARANTINE_REASONS), len(set(QUARANTINE_REASONS)))

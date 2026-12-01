@@ -4,7 +4,7 @@ import json
 import re
 import unittest
 from pathlib import Path
-
+from typing import cast
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REQUIRED_KEYS = {
@@ -53,7 +53,9 @@ class DuplicateObservationContractContractTest(unittest.TestCase):
         self.assertEqual([item["name"] for item in contract["outputs"]], OUTPUTS)
         for failure in contract["named_failures"]:
             self.assertEqual(set(failure), {"name", "outcome"})
-        self.assertEqual([(item["name"], item["outcome"]) for item in contract["named_failures"]], NAMED_FAILURES)
+        self.assertEqual(
+            [(item["name"], item["outcome"]) for item in contract["named_failures"]], NAMED_FAILURES
+        )
         self.assertEqual(contract["observable_effects"], [])
         self.assertEqual(contract["dependencies"], DEPENDENCIES)
         self.assertEqual(set(contract["authority"]), {"owns", "does_not_own"})
@@ -63,9 +65,12 @@ class DuplicateObservationContractContractTest(unittest.TestCase):
         self.assertNotIn("freeze_state", oracle)
         self.assertEqual(oracle["specification"], SPEC_PATH)
         self.assertEqual(
-            oracle["executable_tests"], {"python": "tests/acceptance/test_duplicate_observation_contract_1.py"}
+            oracle["executable_tests"],
+            {"python": "tests/acceptance/test_duplicate_observation_contract_1.py"},
         )
-        self.assertEqual(oracle["runner"], "tests/acceptance/run_duplicate_observation_contract_1.sh")
+        self.assertEqual(
+            oracle["runner"], "tests/acceptance/run_duplicate_observation_contract_1.sh"
+        )
         self.assertEqual(oracle["languages"], ["python"])
         self.assertTrue((PROJECT_ROOT / oracle["specification"]).is_file(), oracle["specification"])
 
@@ -93,9 +98,11 @@ class DuplicateObservationContractContractTest(unittest.TestCase):
         names: list[str] = []
         for section in sections:
             section = section.split("\n## ", 1)[0]
-            line = next((ln for ln in section.splitlines() if ln.startswith("Proposed tests: ")), None)
+            line = next(
+                (ln for ln in section.splitlines() if ln.startswith("Proposed tests: ")), None
+            )
             self.assertIsNotNone(line, section.splitlines()[0])
-            names.extend(re.findall(r"`(test_[a-z0-9_]+)`", line))
+            names.extend(re.findall(r"`(test_[a-z0-9_]+)`", cast(str, line)))
         self.assertEqual(len(names), len(set(names)))
         self.assertIn(f"{len(names)} tests, one per proposed name", spec)
 

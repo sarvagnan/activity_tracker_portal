@@ -4,7 +4,6 @@ import json
 import unittest
 from pathlib import Path
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REQUIRED_KEYS = {
     "contract_schema",
@@ -25,7 +24,11 @@ OUTCOMES = {"invariant-refusal", "retryable"}
 
 class ReconcileSourceRecordContractTest(unittest.TestCase):
     def test_reconcile_source_record_contract_has_required_shape(self) -> None:
-        contract = json.loads((PROJECT_ROOT / "governance/scopes/reconcile-source-record.1.json").read_text(encoding="utf-8"))
+        contract = json.loads(
+            (PROJECT_ROOT / "governance/scopes/reconcile-source-record.1.json").read_text(
+                encoding="utf-8"
+            )
+        )
 
         self.assertEqual(set(contract), REQUIRED_KEYS)
         self.assertEqual(contract["contract_schema"], 1)
@@ -33,7 +36,9 @@ class ReconcileSourceRecordContractTest(unittest.TestCase):
         self.assertEqual(contract["version"], "1")
         self.assertEqual(contract["kind"], "leaf")
         self.assertTrue(contract["purpose"])
-        self.assertLessEqual({item["mode"] for item in contract["inputs"]}, {"pure", "effectful", "volatile"})
+        self.assertLessEqual(
+            {item["mode"] for item in contract["inputs"]}, {"pure", "effectful", "volatile"}
+        )
         self.assertTrue(contract["outputs"])
         names = [failure["name"] for failure in contract["named_failures"]]
         self.assertEqual(len(names), len(set(names)))
@@ -50,9 +55,15 @@ class ReconcileSourceRecordContractTest(unittest.TestCase):
         self.assertNotIn("freeze_state", oracle)
         self.assertEqual(set(oracle["executable_tests"]), {"python"})
         self.assertTrue((PROJECT_ROOT / oracle["specification"]).is_file(), oracle["specification"])
-        effects = json.loads((PROJECT_ROOT / "packs/reconcile-source-record-1.effects.json").read_text(encoding="utf-8"))
-        self.assertEqual([effect["name"] for effect in effects["effects"]],
-                         [effect["name"] for effect in contract["observable_effects"]])
+        effects = json.loads(
+            (PROJECT_ROOT / "packs/reconcile-source-record-1.effects.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        self.assertEqual(
+            [effect["name"] for effect in effects["effects"]],
+            [effect["name"] for effect in contract["observable_effects"]],
+        )
 
 
 if __name__ == "__main__":

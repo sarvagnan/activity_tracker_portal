@@ -2,18 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
-from dataclasses import replace
-from datetime import datetime, timedelta, timezone
 import hashlib
-from pathlib import Path
 import sqlite3
 import tempfile
 import threading
 import time
 import unittest
+from collections.abc import Generator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 from activity_tracker_portal import operational_store as store_module
@@ -28,7 +28,7 @@ from activity_tracker_portal.operational_store import (
     open_store,
 )
 
-T0 = datetime(2026, 10, 12, 9, tzinfo=timezone.utc)
+T0 = datetime(2026, 10, 12, 9, tzinfo=UTC)
 PROJECTION = b'{"synthetic-health-value":123}'
 IDENTITY = "synthetic-source-identity"
 ENVELOPE = b"synthetic-envelope-content"
@@ -82,10 +82,14 @@ class OperationalStoreHardeningTests(unittest.TestCase):
 
     def ready(self, *, default_probe: bool = False) -> OperationalStore:
         self.path = self.directory / ("default.sqlite3" if default_probe else "custom.sqlite3")
-        store = open_store(self.path, reserve_bytes=1_000_000, free_bytes=None if default_probe else self.free)
+        store = open_store(
+            self.path, reserve_bytes=1_000_000, free_bytes=None if default_probe else self.free
+        )
         self.addCleanup(store.close)
         store.record_enrollment_offer("synthetic-code", T0 + timedelta(hours=1), T0)
-        store.enroll_installation("synthetic-code", "synthetic-installation", "synthetic-fingerprint", T0)
+        store.enroll_installation(
+            "synthetic-code", "synthetic-installation", "synthetic-fingerprint", T0
+        )
         store.activate_installation("synthetic-installation", T0)
         store.honor_generation(1, b"synthetic-advertisement", T0)
         return store
@@ -98,9 +102,11 @@ class OperationalStoreHardeningTests(unittest.TestCase):
             connection.close()
 
     @contextmanager
-    def failing_probe(self, default_probe: bool) -> Iterator[Mock]:
+    def failing_probe(self, default_probe: bool) -> Generator[Mock]:
         if default_probe:
-            with patch.object(store_module.shutil, "disk_usage", side_effect=OSError(" | ".join(MARKERS))) as probe:
+            with patch.object(
+                store_module.shutil, "disk_usage", side_effect=OSError(" | ".join(MARKERS))
+            ) as probe:
                 yield probe
         else:
             self.free.side_effect = OSError(" | ".join(MARKERS))
@@ -156,9 +162,11 @@ class OperationalStoreHardeningTests(unittest.TestCase):
         path = self.directory / "one-byte.sqlite3"
         before = b"x"
         path.write_bytes(before)
-        with self.assertRaises(StoreRefusal) as caught:
-            with open_store(path, reserve_bytes=1_000_000, free_bytes=self.free):
-                pass
+        with (
+            self.assertRaises(StoreRefusal) as caught,
+            open_store(path, reserve_bytes=1000000, free_bytes=self.free),
+        ):
+            pass
         self.assertEqual(caught.exception.failure, "store-schema-unsupported")
         self.assertIsNone(caught.exception.__cause__)
         self.assertIsNone(caught.exception.__context__)
@@ -175,9 +183,11 @@ class OperationalStoreHardeningTests(unittest.TestCase):
                 path = self.directory / f"truncated-{length}.sqlite3"
                 before = original[:length]
                 path.write_bytes(before)
-                with self.assertRaises(StoreRefusal) as caught:
-                    with open_store(path, reserve_bytes=1_000_000, free_bytes=self.free):
-                        pass
+                with (
+                    self.assertRaises(StoreRefusal) as caught,
+                    open_store(path, reserve_bytes=1000000, free_bytes=self.free),
+                ):
+                    pass
                 self.assertEqual(caught.exception.failure, "store-schema-unsupported")
                 self.assertIsNone(caught.exception.__cause__)
                 self.assertIsNone(caught.exception.__context__)
@@ -189,7 +199,8 @@ class OperationalStoreHardeningTests(unittest.TestCase):
         path = self.directory / "empty.sqlite3"
         path.touch()
         known = tuple(
-            (version, hashlib.sha256(sql.encode("utf-8")).hexdigest()) for version, sql in store_module.MIGRATIONS
+            (version, hashlib.sha256(sql.encode("utf-8")).hexdigest())
+            for version, sql in store_module.MIGRATIONS
         )
         self.assertEqual(known[0][0], 1)
         with open_store(path, reserve_bytes=1_000_000, free_bytes=self.free) as store:
@@ -220,10 +231,12 @@ class OperationalStoreHardeningTests(unittest.TestCase):
             committed.append(path.read_bytes())
             configure(connection, busy_timeout_ms)
 
-        with patch.object(store_module, "_configure", competing_commit):
-            with self.assertRaises(StoreRefusal) as caught:
-                with open_store(path, reserve_bytes=1_000_000, free_bytes=self.free):
-                    pass
+        with (
+            patch.object(store_module, "_configure", competing_commit),
+            self.assertRaises(StoreRefusal) as caught,
+            open_store(path, reserve_bytes=1000000, free_bytes=self.free),
+        ):
+            pass
         self.assertEqual(caught.exception.failure, "store-schema-unsupported")
         self.assertIsNone(caught.exception.__cause__)
         self.assertIsNone(caught.exception.__context__)
@@ -247,7 +260,9 @@ class OperationalStoreHardeningTests(unittest.TestCase):
         wal_attempts: list[float] = []
 
         def execute_hook(
-            connection: sqlite3.Connection, sql: str, parameters: tuple[object, ...] = (),
+            connection: sqlite3.Connection,
+            sql: str,
+            parameters: tuple[object, ...] = (),
         ) -> sqlite3.Cursor:
             if role.name == "B" and sql == "BEGIN IMMEDIATE":
                 self.assertTrue(baseline_committed.wait(5))
@@ -282,21 +297,26 @@ class OperationalStoreHardeningTests(unittest.TestCase):
             with open_store(path, reserve_bytes=0, busy_timeout_ms=500) as store:
                 return store.settings()
 
-        with patch.object(store_module, "_execute", execute_hook), patch.object(
-            store_module, "_validate_schema", validate_hook,
+        with (
+            patch.object(store_module, "_execute", execute_hook),
+            patch.object(
+                store_module,
+                "_validate_schema",
+                validate_hook,
+            ),
+            ThreadPoolExecutor(max_workers=2) as pool,
         ):
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                try:
-                    second = pool.submit(opener, "B")
-                    self.assertTrue(empty_validated.wait(5))
-                    first = pool.submit(opener, "A")
-                    settings = (first.result(timeout=5), second.result(timeout=5))
-                finally:
-                    # Release scheduling barriers even if an assertion fails.
-                    baseline_committed.set()
-                    writer_locked.set()
-                    wal_attempted.set()
-                    writer_released.set()
+            try:
+                second = pool.submit(opener, "B")
+                self.assertTrue(empty_validated.wait(5))
+                first = pool.submit(opener, "A")
+                settings = (first.result(timeout=5), second.result(timeout=5))
+            finally:
+                # Release scheduling barriers even if an assertion fails.
+                baseline_committed.set()
+                writer_locked.set()
+                wal_attempted.set()
+                writer_released.set()
         self.assertGreaterEqual(len(wal_attempts), 2)
         for opened in settings:
             self.assertEqual(opened.journal_mode, "wal")
@@ -317,17 +337,21 @@ class OperationalStoreHardeningTests(unittest.TestCase):
         wal_attempts: list[float] = []
 
         def execute_hook(
-            connection: sqlite3.Connection, sql: str, parameters: tuple[object, ...] = (),
+            connection: sqlite3.Connection,
+            sql: str,
+            parameters: tuple[object, ...] = (),
         ) -> sqlite3.Cursor:
             if sql == "PRAGMA journal_mode = WAL":
                 wal_attempts.append(time.monotonic())
             return execute(connection, sql, parameters)
 
         try:
-            with patch.object(store_module, "_execute", execute_hook):
-                with self.assertRaises(StoreRetryable) as caught:
-                    with open_store(path, reserve_bytes=0, busy_timeout_ms=busy_timeout_ms):
-                        pass
+            with (
+                patch.object(store_module, "_execute", execute_hook),
+                self.assertRaises(StoreRetryable) as caught,
+                open_store(path, reserve_bytes=0, busy_timeout_ms=busy_timeout_ms),
+            ):
+                pass
             elapsed = time.monotonic() - wal_attempts[0]
             self.assertGreaterEqual(elapsed, busy_timeout_ms / 1000)
             self.assertLess(elapsed, 1)
@@ -368,13 +392,17 @@ class OperationalStoreHardeningTests(unittest.TestCase):
                 store = self.ready(default_probe=default_probe)
                 first = header(1)
                 store.archive_ingest_batch(first, batch())
-                store.retire_installation(first.installation_id, "destructive", T0 + timedelta(hours=1))
+                store.retire_installation(
+                    first.installation_id, "destructive", T0 + timedelta(hours=1)
+                )
                 retry = replace(first, staged_generation=999, receipt=b"synthetic-other-receipt")
                 before = self.dump()
                 self.free.reset_mock()
                 with self.failing_probe(default_probe) as probe:
                     self.assertEqual(store.archive_capability_acknowledgement(retry), first.receipt)
-                    probe.assert_called_once_with(str(self.directory) if default_probe else self.path)
+                    probe.assert_called_once_with(
+                        str(self.directory) if default_probe else self.path
+                    )
                 self.assertEqual(self.dump(), before)
 
     def test_earlier_refusals_win_when_probe_fails(self) -> None:
@@ -384,16 +412,29 @@ class OperationalStoreHardeningTests(unittest.TestCase):
                 store.archive_ingest_batch(header(3), batch())
                 store.archive_completion(header(4), completion())
                 store.record_enrollment_offer("synthetic-pending-code", T0 + timedelta(hours=1), T0)
-                store.enroll_installation("synthetic-pending-code", "synthetic-pending", "synthetic-fingerprint", T0)
+                store.enroll_installation(
+                    "synthetic-pending-code", "synthetic-pending", "synthetic-fingerprint", T0
+                )
                 changed = b"synthetic-different-envelope"
                 cases = (
                     ("timestamp-invalid", replace(header(5), receipt_time=T0.replace(tzinfo=None))),
-                    ("installation-unknown", replace(header(5), installation_id="synthetic-unknown")),
+                    (
+                        "installation-unknown",
+                        replace(header(5), installation_id="synthetic-unknown"),
+                    ),
                     ("message-digest-mismatch", replace(header(5), message_sha256="0" * 64)),
-                    ("sequence-content-conflict", replace(
-                        header(3), envelope=changed, message_sha256=hashlib.sha256(changed).hexdigest(),
-                    )),
-                    ("installation-not-delivering", replace(header(5), installation_id="synthetic-pending")),
+                    (
+                        "sequence-content-conflict",
+                        replace(
+                            header(3),
+                            envelope=changed,
+                            message_sha256=hashlib.sha256(changed).hexdigest(),
+                        ),
+                    ),
+                    (
+                        "installation-not-delivering",
+                        replace(header(5), installation_id="synthetic-pending"),
+                    ),
                     ("generation-unknown", replace(header(5), staged_generation=2)),
                     ("sequence-out-of-order", header(2)),
                     ("cycle-already-completed", header(5)),
@@ -407,7 +448,9 @@ class OperationalStoreHardeningTests(unittest.TestCase):
                                 store.archive_completion(attempt, completion())
                             self.assertEqual(caught.exception.failure, failure)
                             self.assert_health_data_free(caught.exception)
-                            probe.assert_called_once_with(str(self.directory) if default_probe else self.path)
+                            probe.assert_called_once_with(
+                                str(self.directory) if default_probe else self.path
+                            )
                         self.assertEqual(self.dump(), before)
 
     def test_new_write_fails_without_commit_when_probe_fails(self) -> None:
@@ -422,7 +465,9 @@ class OperationalStoreHardeningTests(unittest.TestCase):
                     self.assert_health_data_free(caught.exception)
                     self.assertIsNone(caught.exception.__cause__)
                     self.assertIsNone(caught.exception.__context__)
-                    probe.assert_called_once_with(str(self.directory) if default_probe else self.path)
+                    probe.assert_called_once_with(
+                        str(self.directory) if default_probe else self.path
+                    )
                 self.assertEqual(self.dump(), before)
                 with store.read() as view:
                     self.assertEqual(tuple(view.accepted_envelopes("synthetic-installation")), ())

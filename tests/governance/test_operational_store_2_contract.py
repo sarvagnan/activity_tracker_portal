@@ -4,7 +4,6 @@ import json
 import unittest
 from pathlib import Path
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REQUIRED_KEYS = {
     "contract_schema",
@@ -37,7 +36,9 @@ class OperationalStoreTwoContractTest(unittest.TestCase):
         self.assertEqual(contract["version"], "2")
         self.assertEqual(contract["kind"], "shared")
         self.assertTrue(contract["purpose"])
-        self.assertLessEqual({item["mode"] for item in contract["inputs"]}, {"pure", "effectful", "volatile"})
+        self.assertLessEqual(
+            {item["mode"] for item in contract["inputs"]}, {"pure", "effectful", "volatile"}
+        )
         self.assertTrue(contract["outputs"])
         names = [failure["name"] for failure in contract["named_failures"]]
         self.assertEqual(len(names), len(set(names)))
@@ -59,8 +60,12 @@ class OperationalStoreTwoContractTest(unittest.TestCase):
 
         for key in ("inputs", "named_failures", "observable_effects", "dependencies"):
             self.assertEqual(two[key], one[key], key)
-        self.assertEqual([item["name"] for item in two["outputs"]], [item["name"] for item in one["outputs"]])
-        self.assertEqual(two["authority"]["owns"][: len(one["authority"]["owns"])], one["authority"]["owns"])
+        self.assertEqual(
+            [item["name"] for item in two["outputs"]], [item["name"] for item in one["outputs"]]
+        )
+        self.assertEqual(
+            two["authority"]["owns"][: len(one["authority"]["owns"])], one["authority"]["owns"]
+        )
         self.assertTrue(any("delivery cycle" in entry for entry in two["authority"]["owns"]))
 
 

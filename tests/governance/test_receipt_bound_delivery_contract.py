@@ -4,7 +4,6 @@ import json
 import unittest
 from pathlib import Path
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REQUIRED_KEYS = {
     "contract_schema",
@@ -34,7 +33,9 @@ class ReceiptBoundDeliveryContractTest(unittest.TestCase):
         self.assertEqual(contract["version"], "1")
         self.assertEqual(contract["kind"], "integration")
         self.assertTrue(contract["purpose"])
-        self.assertLessEqual({item["mode"] for item in contract["inputs"]}, {"pure", "effectful", "volatile"})
+        self.assertLessEqual(
+            {item["mode"] for item in contract["inputs"]}, {"pure", "effectful", "volatile"}
+        )
         self.assertTrue(contract["outputs"])
         names = [failure["name"] for failure in contract["named_failures"]]
         self.assertTrue(names)
@@ -51,8 +52,12 @@ class ReceiptBoundDeliveryContractTest(unittest.TestCase):
             [
                 {"scope": scope, "version": "1"}
                 for scope in (
-                    "send-outbox-message", "accept-ingest-batch", "accept-sync-completion", "accept-sync-checkpoint",
-                    "accept-capability-acknowledgement", "manage-sender-enrollment",
+                    "send-outbox-message",
+                    "accept-ingest-batch",
+                    "accept-sync-completion",
+                    "accept-sync-checkpoint",
+                    "accept-capability-acknowledgement",
+                    "manage-sender-enrollment",
                 )
             ],
         )
