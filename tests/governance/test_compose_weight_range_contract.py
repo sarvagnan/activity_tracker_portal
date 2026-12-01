@@ -4,7 +4,7 @@ import json
 import re
 import unittest
 from pathlib import Path
-
+from typing import cast
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REQUIRED_KEYS = {
@@ -38,13 +38,20 @@ DEPENDENCIES = [
 INPUTS = ["range_period", "daily_weight_summaries", "publication_conditions"]
 OUTPUTS = ["weight_range", "weight_range_failure"]
 CALL_SHAPE = "compose_weight_range(*, period, days) -> WeightRange"
-DAY_FIELDS = "WeightDay(local_date, primary_state, evidence_conditions, publication_conditions, point)"
+DAY_FIELDS = (
+    "WeightDay(local_date, primary_state, evidence_conditions, publication_conditions, point)"
+)
 RESULT_FIELDS = "WeightRange(composition_version, range_summary, days, latest)"
 AMENDED = "amended at Gate A on 2026-12-01 after the recommendation reviewers' takes"
 # Decisions the Operator amended at Gate A.
 AMENDED_DECISIONS = (1, 2, 3, 5, 6, 7, 8, 10)
 # Conditional wording that no longer fits a decided draft.
-STALE_PHRASES = ("if the Operator agrees", "could also say", "for the Operator to apply", "still asks the Operator")
+STALE_PHRASES = (
+    "if the Operator agrees",
+    "could also say",
+    "for the Operator to apply",
+    "still asks the Operator",
+)
 # The derive unit's reported conditions that a Weight range shows on its points.
 REPORTED_CONDITIONS = ("duplicate-grouped", "equal-time-conflict")
 # Nothing in a Weight range may claim any of these (scope-map row, ADR 0041).
@@ -76,7 +83,9 @@ class ComposeWeightRangeContractTest(unittest.TestCase):
         self.assertEqual([item["name"] for item in contract["outputs"]], OUTPUTS)
         for failure in contract["named_failures"]:
             self.assertEqual(set(failure), {"name", "outcome"})
-        self.assertEqual([(item["name"], item["outcome"]) for item in contract["named_failures"]], NAMED_FAILURES)
+        self.assertEqual(
+            [(item["name"], item["outcome"]) for item in contract["named_failures"]], NAMED_FAILURES
+        )
         self.assertEqual(contract["observable_effects"], [])
         self.assertEqual(contract["dependencies"], DEPENDENCIES)
         self.assertEqual(set(contract["authority"]), {"owns", "does_not_own"})
@@ -85,7 +94,10 @@ class ComposeWeightRangeContractTest(unittest.TestCase):
         oracle = contract["acceptance_oracle"]
         self.assertNotIn("freeze_state", oracle)
         self.assertEqual(oracle["specification"], SPEC_PATH)
-        self.assertEqual(oracle["executable_tests"], {"python": "tests/acceptance/test_compose_weight_range_1.py"})
+        self.assertEqual(
+            oracle["executable_tests"],
+            {"python": "tests/acceptance/test_compose_weight_range_1.py"},
+        )
         self.assertEqual(oracle["runner"], "tests/acceptance/run_compose_weight_range_1.sh")
         self.assertEqual(oracle["languages"], ["python"])
         self.assertTrue((PROJECT_ROOT / oracle["specification"]).is_file(), oracle["specification"])
@@ -95,7 +107,9 @@ class ComposeWeightRangeContractTest(unittest.TestCase):
 
     def test_contract_claims_no_aggregate_or_judgement(self) -> None:
         contract = load(CONTRACT_PATH)
-        result = next(item for item in contract["outputs"] if item["name"] == "weight_range")["description"]
+        result = next(item for item in contract["outputs"] if item["name"] == "weight_range")[
+            "description"
+        ]
         self.assertIn("No average, interpolation, trend, BMI, change judgment", result)
         does_not_own = " ".join(contract["authority"]["does_not_own"])
         for word in NO_JUDGEMENT:
@@ -116,7 +130,13 @@ class ComposeWeightRangeContractTest(unittest.TestCase):
         self.assertNotIn("latest_withheld_dates", spec.split("## Decisions for the Operator", 1)[0])
         failures = ", ".join(f'"{name}"' for name, _ in NAMED_FAILURES)
         self.assertIn(f"`FAILURES = ({failures})`", spec)
-        for text in (CALL_SHAPE, DAY_FIELDS, RESULT_FIELDS, "decode_weight_series_body", "summarize_range"):
+        for text in (
+            CALL_SHAPE,
+            DAY_FIELDS,
+            RESULT_FIELDS,
+            "decode_weight_series_body",
+            "summarize_range",
+        ):
             self.assertIn(text, spec)
         for heading in ("## Decisions for the Operator", "## Freeze prerequisites", "## Residuals"):
             self.assertIn(heading, spec)
@@ -129,9 +149,11 @@ class ComposeWeightRangeContractTest(unittest.TestCase):
         names: list[str] = []
         for section in sections:
             section = section.split("\n## ", 1)[0]
-            line = next((ln for ln in section.splitlines() if ln.startswith("Proposed tests: ")), None)
+            line = next(
+                (ln for ln in section.splitlines() if ln.startswith("Proposed tests: ")), None
+            )
             self.assertIsNotNone(line, section.splitlines()[0])
-            names.extend(re.findall(r"`(test_[a-z0-9_]+)`", line))
+            names.extend(re.findall(r"`(test_[a-z0-9_]+)`", cast(str, line)))
         self.assertEqual(len(names), len(set(names)))
         self.assertIn(f"{len(names)} tests, one per proposed name in R1–R{len(numbers)}", spec)
 
@@ -171,16 +193,32 @@ class ComposeWeightRangeContractTest(unittest.TestCase):
             "test_active_handler_contexts_are_discarded",
         ):
             self.assertIn(f"`{name}`", spec)
-        for control in ("KeyboardInterrupt", "SystemExit", "GeneratorExit", "ExceptionGroup", "BaseExceptionGroup"):
+        for control in (
+            "KeyboardInterrupt",
+            "SystemExit",
+            "GeneratorExit",
+            "ExceptionGroup",
+            "BaseExceptionGroup",
+        ):
             self.assertIn(f"`{control}`", spec)
         self.assertIn('`vars(failure)` is exactly `{"failure": failure}`', spec)
 
     def test_names_come_from_published_units(self) -> None:
-        from activity_tracker_portal import derive_weight_series, range_summary_contract, summary_contract
+        from activity_tracker_portal import (
+            derive_weight_series,
+            range_summary_contract,
+            summary_contract,
+        )
 
         spec = (PROJECT_ROOT / SPEC_PATH).read_text(encoding="utf-8")
-        self.assertEqual((derive_weight_series.MEASURE, derive_weight_series.RECORD_TYPE), ("weight-series", "weight"))
-        self.assertIn(derive_weight_series.RECORD_TYPE, summary_contract.MEASURES[derive_weight_series.MEASURE])
+        self.assertEqual(
+            (derive_weight_series.MEASURE, derive_weight_series.RECORD_TYPE),
+            ("weight-series", "weight"),
+        )
+        self.assertIn(
+            derive_weight_series.RECORD_TYPE,
+            summary_contract.MEASURES[derive_weight_series.MEASURE],
+        )
         self.assertEqual(derive_weight_series.DERIVATION_VERSION, "derive-weight-series@1")
         self.assertTrue(callable(derive_weight_series.decode_weight_series_body))
         self.assertTrue(callable(range_summary_contract.summarize_range))

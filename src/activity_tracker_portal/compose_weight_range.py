@@ -13,7 +13,11 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 
-from . import derive_weight_series, range_summary_contract, summary_contract
+from . import (  # noqa: F401 - the Interface imports summary_contract; the implementation uses it
+    derive_weight_series,
+    range_summary_contract,
+    summary_contract,
+)
 
 COMPOSITION_VERSION = "compose-weight-range@1"
 MEASURE: str = derive_weight_series.MEASURE
@@ -26,8 +30,15 @@ FAILURES: tuple[str, ...] = (
 )
 
 __all__ = [
-    "COMPOSITION_VERSION", "FAILURES", "MEASURE", "RECORD_TYPE", "SUPPORTED_DERIVATION_VERSIONS",
-    "WeightDay", "WeightRange", "WeightRangeFailure", "compose_weight_range",
+    "COMPOSITION_VERSION",
+    "FAILURES",
+    "MEASURE",
+    "RECORD_TYPE",
+    "SUPPORTED_DERIVATION_VERSIONS",
+    "WeightDay",
+    "WeightRange",
+    "WeightRangeFailure",
+    "compose_weight_range",
 ]
 
 
@@ -42,6 +53,7 @@ class WeightRangeFailure(Exception):
 # Representations show only the class name, constants, and counts: never a date, an instant, a mass, a record
 # identity, a state, or condition text, not even through a field's own repr (R13).
 
+
 @dataclass(frozen=True, repr=False)
 class WeightDay:
     """One given day: its date, state, conditions, and its latest point, or None (R8, R9)."""
@@ -53,8 +65,10 @@ class WeightDay:
     point: derive_weight_series.WeightPoint | None
 
     def __repr__(self) -> str:
-        return (f"WeightDay(composition_version={COMPOSITION_VERSION!r}, measure={MEASURE!r}, "
-                f"record_type={RECORD_TYPE!r}, point_count={0 if self.point is None else 1})")
+        return (
+            f"WeightDay(composition_version={COMPOSITION_VERSION!r}, measure={MEASURE!r}, "
+            f"record_type={RECORD_TYPE!r}, point_count={0 if self.point is None else 1})"
+        )
 
 
 @dataclass(frozen=True, repr=False)
@@ -67,10 +81,12 @@ class WeightRange:
     latest: WeightDay | None
 
     def __repr__(self) -> str:
-        return (f"WeightRange(composition_version={COMPOSITION_VERSION!r}, measure={MEASURE!r}, "
-                f"record_type={RECORD_TYPE!r}, date_count={self.range_summary.date_count}, "
-                f"day_count={len(self.days)}, "
-                f"point_count={sum(1 for day in self.days if day.point is not None)})")
+        return (
+            f"WeightRange(composition_version={COMPOSITION_VERSION!r}, measure={MEASURE!r}, "
+            f"record_type={RECORD_TYPE!r}, date_count={self.range_summary.date_count}, "
+            f"day_count={len(self.days)}, "
+            f"point_count={sum(1 for day in self.days if day.point is not None)})"
+        )
 
 
 def compose_weight_range(
@@ -80,4 +96,3 @@ def compose_weight_range(
 ) -> WeightRange:
     """Compose the Weight range for the period from the given day summaries (R4-R14)."""
     raise NotImplementedError("compose-weight-range@1")
-

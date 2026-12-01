@@ -14,7 +14,11 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 
-from . import derive_daily_steps, range_summary_contract, summary_contract
+from . import (  # noqa: F401 - summary_contract is a declared dependency the implementation uses
+    derive_daily_steps,
+    range_summary_contract,
+    summary_contract,
+)
 
 COMPOSITION_VERSION = "compose-steps-range@1"
 MEASURE: str = derive_daily_steps.MEASURE
@@ -28,8 +32,16 @@ FAILURES: tuple[str, ...] = (
 )
 
 __all__ = [
-    "COMPOSITION_VERSION", "DAILY_STEPS_MAX", "FAILURES", "MEASURE", "RECORD_TYPE", "SUPPORTED_DERIVATION_VERSIONS",
-    "StepsDay", "StepsRange", "StepsRangeFailure", "compose_steps_range",
+    "COMPOSITION_VERSION",
+    "DAILY_STEPS_MAX",
+    "FAILURES",
+    "MEASURE",
+    "RECORD_TYPE",
+    "SUPPORTED_DERIVATION_VERSIONS",
+    "StepsDay",
+    "StepsRange",
+    "StepsRangeFailure",
+    "compose_steps_range",
 ]
 
 
@@ -46,6 +58,7 @@ class _Refusal(Exception):
 
 
 # Representations show no date, instant, step total, record identity, or condition text (R12).
+
 
 @dataclass(frozen=True)
 class StepsDay:
@@ -71,10 +84,12 @@ class StepsRange:
     total_steps: int | None
 
     def __repr__(self) -> str:
-        return (f"StepsRange(composition_version={self.composition_version!r}, measure={MEASURE!r}, "
-                f"record_type={RECORD_TYPE!r}, date_count={self.range_summary.date_count}, "
-                f"given_days={len(self.days)}, valued_days={len(self.range_summary.valued_dates)}, "
-                f"absent_dates={len(self.range_summary.absent_dates)})")
+        return (
+            f"StepsRange(composition_version={self.composition_version!r}, measure={MEASURE!r}, "
+            f"record_type={RECORD_TYPE!r}, date_count={self.range_summary.date_count}, "
+            f"given_days={len(self.days)}, valued_days={len(self.range_summary.valued_dates)}, "
+            f"absent_dates={len(self.range_summary.absent_dates)})"
+        )
 
 
 def compose_steps_range(

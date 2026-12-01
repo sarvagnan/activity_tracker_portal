@@ -4,7 +4,7 @@ import json
 import re
 import unittest
 from pathlib import Path
-
+from typing import cast
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REQUIRED_KEYS = {
@@ -84,7 +84,9 @@ class ComposeHeartRateRangeContractTest(unittest.TestCase):
         self.assertEqual([item["name"] for item in contract["outputs"]], OUTPUTS)
         for failure in contract["named_failures"]:
             self.assertEqual(set(failure), {"name", "outcome"})
-        self.assertEqual([(item["name"], item["outcome"]) for item in contract["named_failures"]], NAMED_FAILURES)
+        self.assertEqual(
+            [(item["name"], item["outcome"]) for item in contract["named_failures"]], NAMED_FAILURES
+        )
         self.assertEqual(contract["observable_effects"], [])
         self.assertEqual(contract["dependencies"], DEPENDENCIES)
         self.assertEqual(set(contract["authority"]), {"owns", "does_not_own"})
@@ -93,7 +95,10 @@ class ComposeHeartRateRangeContractTest(unittest.TestCase):
         oracle = contract["acceptance_oracle"]
         self.assertNotIn("freeze_state", oracle)
         self.assertEqual(oracle["specification"], SPEC_PATH)
-        self.assertEqual(oracle["executable_tests"], {"python": "tests/acceptance/test_compose_heart_rate_range_1.py"})
+        self.assertEqual(
+            oracle["executable_tests"],
+            {"python": "tests/acceptance/test_compose_heart_rate_range_1.py"},
+        )
         self.assertEqual(oracle["runner"], "tests/acceptance/run_compose_heart_rate_range_1.sh")
         self.assertEqual(oracle["languages"], ["python"])
         self.assertTrue((PROJECT_ROOT / oracle["specification"]).is_file(), oracle["specification"])
@@ -132,9 +137,11 @@ class ComposeHeartRateRangeContractTest(unittest.TestCase):
         names: list[str] = []
         for section in sections:
             section = section.split("\n## ", 1)[0]
-            line = next((ln for ln in section.splitlines() if ln.startswith("Proposed tests: ")), None)
+            line = next(
+                (ln for ln in section.splitlines() if ln.startswith("Proposed tests: ")), None
+            )
             self.assertIsNotNone(line, section.splitlines()[0])
-            names.extend(re.findall(r"`(test_[a-z0-9_]+)`", line))
+            names.extend(re.findall(r"`(test_[a-z0-9_]+)`", cast(str, line)))
         self.assertEqual(len(names), len(set(names)))
         self.assertIn(f"{len(names)} tests, one per proposed name", spec)
 
@@ -145,26 +152,49 @@ class ComposeHeartRateRangeContractTest(unittest.TestCase):
         numbers = [int(n) for n in items[0::2]]
         self.assertTrue(numbers)
         self.assertEqual(numbers, list(range(1, len(numbers) + 1)))
-        for number, body in zip(numbers, items[1::2]):
-            self.assertTrue("**Recommended:**" in body or "**Settled (" in body, f"Decision {number}")
+        for number, body in zip(numbers, items[1::2], strict=True):
+            self.assertTrue(
+                "**Recommended:**" in body or "**Settled (" in body, f"Decision {number}"
+            )
             self.assertIn("Alternative", body, f"Decision {number}")
 
     def test_vocabulary_comes_from_the_published_dependencies(self) -> None:
-        from activity_tracker_portal import derive_heart_rate_summary, range_summary_contract, summary_contract
+        from activity_tracker_portal import (
+            derive_heart_rate_summary,
+            range_summary_contract,
+            summary_contract,
+        )
 
         spec = spec_text()
-        self.assertEqual(derive_heart_rate_summary.DERIVATION_VERSION, "derive-heart-rate-summary@1")
-        self.assertIn(derive_heart_rate_summary.RECORD_TYPE, summary_contract.MEASURES[derive_heart_rate_summary.MEASURE])
+        self.assertEqual(
+            derive_heart_rate_summary.DERIVATION_VERSION, "derive-heart-rate-summary@1"
+        )
+        self.assertIn(
+            derive_heart_rate_summary.RECORD_TYPE,
+            summary_contract.MEASURES[derive_heart_rate_summary.MEASURE],
+        )
         self.assertIn(f'`"{derive_heart_rate_summary.MEASURE}"`', spec)
         self.assertIn(f'`"{derive_heart_rate_summary.RECORD_TYPE}"`', spec)
         self.assertEqual(range_summary_contract.CONTRACT_VERSION, "range-summary-contract@1")
-        for name in ("summarize_range", "RangeDay", "RangePeriod", "RangeSummary", "RangeSummaryFailure"):
+        for name in (
+            "summarize_range",
+            "RangeDay",
+            "RangePeriod",
+            "RangeSummary",
+            "RangeSummaryFailure",
+        ):
             self.assertIn(name, range_summary_contract.__all__)
             self.assertIn(f"`{name}", spec)
         self.assertIn("valued_dates", spec)
         self.assertIn("body_sha256", spec)
         self.assertIn("PUBLICATION_CONDITIONS", spec)
-        for name in ("HealthSummary", "SummaryHeader", "Coverage", "DataWatermark", "DeliveryPosition"):
+        for name in (
+            "HealthSummary",
+            "SummaryHeader",
+            "Coverage",
+            "DataWatermark",
+            "DeliveryPosition",
+        ):
             self.assertTrue(hasattr(summary_contract, name), name)
             self.assertIn(f"`{name}`", spec)
 

@@ -32,9 +32,20 @@ FAILURES: tuple[str, ...] = (
 )
 
 __all__ = [
-    "ASLEEP_CODES", "AWAKE_CODES", "COMPOSITION_VERSION", "FAILURES", "MEASURE", "RECORD_TYPE", "STAGE_CODES",
-    "SUPPORTED_DERIVATION_VERSIONS", "UNCLASSIFIED_CODES",
-    "SleepDay", "SleepFigures", "SleepRange", "SleepRangeFailure", "compose_sleep_range",
+    "ASLEEP_CODES",
+    "AWAKE_CODES",
+    "COMPOSITION_VERSION",
+    "FAILURES",
+    "MEASURE",
+    "RECORD_TYPE",
+    "STAGE_CODES",
+    "SUPPORTED_DERIVATION_VERSIONS",
+    "UNCLASSIFIED_CODES",
+    "SleepDay",
+    "SleepFigures",
+    "SleepRange",
+    "SleepRangeFailure",
+    "compose_sleep_range",
 ]
 
 
@@ -48,6 +59,7 @@ class SleepRangeFailure(Exception):
 
 # Representations show the class name and, for a range, its versions and counts: never a date, instant,
 # duration, session count, record identity, state, or condition (Interface, Representations).
+
 
 @dataclass(frozen=True, repr=False)
 class SleepFigures:
@@ -95,11 +107,18 @@ class SleepRange:
     def __repr__(self) -> str:
         date_count = getattr(self.range_summary, "date_count", None)
         days = self.days if type(self.days) is tuple else ()
-        withheld = sum(1 for day in days if type(day) is SleepDay and day.figures is None
-                       and day.primary_state in ("measured", "partial"))
-        return (f"SleepRange(composition_version={COMPOSITION_VERSION!r}, measure={MEASURE!r}, "
-                f"record_type={RECORD_TYPE!r}, date_count={date_count if type(date_count) is int else '?'}, "
-                f"entries={len(days)}, withheld={withheld})")
+        withheld = sum(
+            1
+            for day in days
+            if type(day) is SleepDay
+            and day.figures is None
+            and day.primary_state in ("measured", "partial")
+        )
+        return (
+            f"SleepRange(composition_version={COMPOSITION_VERSION!r}, measure={MEASURE!r}, "
+            f"record_type={RECORD_TYPE!r}, date_count={date_count if type(date_count) is int else '?'}, "
+            f"entries={len(days)}, withheld={withheld})"
+        )
 
 
 def compose_sleep_range(*, period: RangePeriod, days: Iterable[RangeDay]) -> SleepRange:

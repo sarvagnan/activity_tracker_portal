@@ -16,6 +16,7 @@ identities, and versions show that failures carry no input.
 
 from __future__ import annotations
 
+import ast
 import collections
 import collections.abc
 import contextlib
@@ -24,7 +25,6 @@ import dataclasses
 import functools
 import hashlib
 import inspect
-import ast
 import json
 import math
 import os
@@ -36,13 +36,18 @@ import traceback
 import types
 import unittest
 import weakref
-from datetime import date, datetime, timedelta, timezone, tzinfo
+from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from fractions import Fraction
 from pathlib import Path
+from typing import Any, cast
 from zoneinfo import ZoneInfo
 
 from activity_tracker_portal import compose_heart_rate_range as unit
-from activity_tracker_portal import derive_heart_rate_summary, range_summary_contract, summary_contract
+from activity_tracker_portal import (
+    derive_heart_rate_summary,
+    range_summary_contract,
+    summary_contract,
+)
 from activity_tracker_portal.compose_heart_rate_range import (
     COMPOSITION_VERSION,
     FAILURES,
@@ -55,9 +60,17 @@ from activity_tracker_portal.compose_heart_rate_range import (
     SamplePopulation,
     compose_heart_rate_range,
 )
-from activity_tracker_portal.derive_heart_rate_summary import Outcome, RecordEvidence, SelectionPolicy
+from activity_tracker_portal.derive_heart_rate_summary import (
+    Outcome,
+    RecordEvidence,
+    SelectionPolicy,
+)
 from activity_tracker_portal.interpret_heart_rate import PROCESSOR
-from activity_tracker_portal.interpret_source_projection import CanonicalRevision, ProcessingInput, interpret
+from activity_tracker_portal.interpret_source_projection import (
+    CanonicalRevision,
+    ProcessingInput,
+    interpret,
+)
 from activity_tracker_portal.range_summary_contract import (
     RangeDay,
     RangePeriod,
@@ -67,23 +80,29 @@ from activity_tracker_portal.range_summary_contract import (
 )
 from activity_tracker_portal.summary_contract import (
     Coverage,
-    DataWatermark,
     DeliveryPosition,
     EvidenceEntry,
     HealthSummary,
     SummaryContractFailure,
-    SummaryHeader,
     build_summary,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 THIS_FILE = os.path.realpath(__file__)
-CONTRACT = json.loads((ROOT / "governance/scopes/compose-heart-rate-range.1.json").read_text(encoding="utf-8"))
-EFFECTS = json.loads((ROOT / "packs/compose-heart-rate-range-1.effects.json").read_text(encoding="utf-8"))
+CONTRACT = json.loads(
+    (ROOT / "governance/scopes/compose-heart-rate-range.1.json").read_text(encoding="utf-8")
+)
+EFFECTS = json.loads(
+    (ROOT / "packs/compose-heart-rate-range-1.effects.json").read_text(encoding="utf-8")
+)
 SCOPE_MAP = (ROOT / "docs/governance/scope-map.md").read_text(encoding="utf-8")
-POSITIVE = json.loads((ROOT / "projection/v1/vectors/positive.json").read_text(encoding="utf-8"))["vectors"]
-HEART_RATE_VECTORS = {vector["name"]: vector for vector in POSITIVE if vector["record_type"] == "heart-rate"}
+POSITIVE = json.loads((ROOT / "projection/v1/vectors/positive.json").read_text(encoding="utf-8"))[
+    "vectors"
+]
+HEART_RATE_VECTORS = {
+    vector["name"]: vector for vector in POSITIVE if vector["record_type"] == "heart-rate"
+}
 
 V1 = "compose-heart-rate-range@1"
 INVALID = "heart-rate-range-input-invalid"
@@ -96,34 +115,96 @@ RANGE_V1 = "range-summary-contract@1"
 HR_MEASURE = "heart-rate-summary"
 HR_RECORD_TYPE = "heart-rate"
 
-UTC = timezone.utc
 DAY = timedelta(days=1)
 D = date(2026, 1, 15)
 TODAY = date(2026, 11, 28)
 SEED = 20261201
 LIMIT = 2**53 - 1
 RECEIPT = datetime(2026, 1, 16, 6, 0, 0, 250_000, tzinfo=UTC)
-POSITIONS = (DeliveryPosition("installation-synthetic-a", 41, RECEIPT, RECEIPT + timedelta(seconds=3)),)
+POSITIONS = (
+    DeliveryPosition("installation-synthetic-a", 41, RECEIPT, RECEIPT + timedelta(seconds=3)),
+)
 
 # The spec's vocabularies, written out independently of the modules.
-STATE_NAMES = ("measured", "partial", "missing", "failed", "quarantined", "policy-pending", "unresolved")
+STATE_NAMES = (
+    "measured",
+    "partial",
+    "missing",
+    "failed",
+    "quarantined",
+    "policy-pending",
+    "unresolved",
+)
 VALUED_STATES = ("measured", "partial")
 NO_VALUE_STATES = ("missing", "failed", "quarantined", "policy-pending", "unresolved")
-EVIDENCE_NAMES = ("classification-conflict", "duplicate-grouped", "equal-time-conflict", "inferred-attribution",
-                  "selection-unresolved", "source-conflict", "unallocatable-interval")
-UNRESOLVED_REPORTED = frozenset({"classification-conflict", "equal-time-conflict", "selection-unresolved",
-                                 "unallocatable-interval"})
+EVIDENCE_NAMES = (
+    "classification-conflict",
+    "duplicate-grouped",
+    "equal-time-conflict",
+    "inferred-attribution",
+    "selection-unresolved",
+    "source-conflict",
+    "unallocatable-interval",
+)
+UNRESOLVED_REPORTED = frozenset(
+    {
+        "classification-conflict",
+        "equal-time-conflict",
+        "selection-unresolved",
+        "unallocatable-interval",
+    }
+)
 COMPUTED = frozenset({"inferred-attribution", "source-conflict"})
-PUBLICATION_NAMES = ("conflicted", "newer-evidence-pending", "reconciliation-failed", "reconciliation-pending",
-                     "refresh-failed", "superseded")
-STANDING_NAMES = ("contributing", "unresolved", "in-conflict", "policy-pending", "failed", "quarantined")
-PERIOD_KIND_NAMES = ("last-7-dates", "last-30-dates", "last-90-dates", "last-year", "calendar-year",
-                     "calendar-month", "iso-week", "custom")
-BODY_KEYS = ("duplicate_group_members", "duplicate_groups", "maximum_beats_per_minute", "minimum_beats_per_minute",
-             "sample_count", "sum_beats_per_minute")
-POPULATION_FIELDS = ["sample_count", "sum_beats_per_minute", "mean_beats_per_minute", "minimum_beats_per_minute",
-                     "maximum_beats_per_minute", "duplicate_groups", "duplicate_group_members"]
-DAY_FIELDS = ["local_date", "primary_state", "evidence_conditions", "publication_conditions", "population"]
+PUBLICATION_NAMES = (
+    "conflicted",
+    "newer-evidence-pending",
+    "reconciliation-failed",
+    "reconciliation-pending",
+    "refresh-failed",
+    "superseded",
+)
+STANDING_NAMES = (
+    "contributing",
+    "unresolved",
+    "in-conflict",
+    "policy-pending",
+    "failed",
+    "quarantined",
+)
+PERIOD_KIND_NAMES = (
+    "last-7-dates",
+    "last-30-dates",
+    "last-90-dates",
+    "last-year",
+    "calendar-year",
+    "calendar-month",
+    "iso-week",
+    "custom",
+)
+BODY_KEYS = (
+    "duplicate_group_members",
+    "duplicate_groups",
+    "maximum_beats_per_minute",
+    "minimum_beats_per_minute",
+    "sample_count",
+    "sum_beats_per_minute",
+)
+POPULATION_FIELDS = [
+    "sample_count",
+    "sum_beats_per_minute",
+    "mean_beats_per_minute",
+    "minimum_beats_per_minute",
+    "maximum_beats_per_minute",
+    "duplicate_groups",
+    "duplicate_group_members",
+]
+DAY_FIELDS = [
+    "local_date",
+    "primary_state",
+    "evidence_conditions",
+    "publication_conditions",
+    "population",
+]
 RANGE_FIELDS = ["composition_version", "range_summary", "days", "population"]
 
 # Markers: no failure, traceback, or repr of this unit's classes may show them.
@@ -133,10 +214,19 @@ MARKER_RECORD = 8_314_159_265
 MARKER_INSTALLATION = "synthetic-installation-marker"
 MARKER_DERIVATION = "derive-heart-rate-summary@7314159"
 MARKER_TEXT = "synthetic-compose-private-marker"
-MARKER_TEXTS = (MARKER_INSTALLATION, MARKER_TEXT, "1987-06-05", "1987, 6, 5", "7314159", "24382", "8314159265")
+MARKER_TEXTS = (
+    MARKER_INSTALLATION,
+    MARKER_TEXT,
+    "1987-06-05",
+    "1987, 6, 5",
+    "7314159",
+    "24382",
+    "8314159265",
+)
 
 
 # ---- Bodies ----
+
 
 def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
@@ -144,9 +234,11 @@ def sha(data: bytes) -> str:
 
 def body_of(count, total, minimum, maximum, groups=0, members=0) -> bytes:
     """derive-heart-rate-summary@1 R11's body, written by hand in canonical form: sorted keys, no whitespace."""
-    return (f'{{"duplicate_group_members":{members},"duplicate_groups":{groups},'
-            f'"maximum_beats_per_minute":{maximum},"minimum_beats_per_minute":{minimum},'
-            f'"sample_count":{count},"sum_beats_per_minute":{total}}}').encode("ascii")
+    return (
+        f'{{"duplicate_group_members":{members},"duplicate_groups":{groups},'
+        f'"maximum_beats_per_minute":{maximum},"minimum_beats_per_minute":{minimum},'
+        f'"sample_count":{count},"sum_beats_per_minute":{total}}}'
+    ).encode("ascii")
 
 
 def attainable(figures) -> bool:
@@ -159,8 +251,12 @@ def attainable(figures) -> bool:
     if count == 1:
         ok = minimum == maximum == total
     else:
-        ok = minimum <= maximum and minimum + maximum + (count - 2) * minimum <= total <= \
-            minimum + maximum + (count - 2) * maximum
+        ok = (
+            minimum <= maximum
+            and minimum + maximum + (count - 2) * minimum
+            <= total
+            <= minimum + maximum + (count - 2) * maximum
+        )
     return ok and groups <= count and (members == 0 if groups == 0 else members >= 2 * groups)
 
 
@@ -173,13 +269,21 @@ def attainable(figures) -> bool:
 # writes is set by hand on a derived summary, as R5's forged versions are.
 
 DERIVE_CAPACITY = 30000
-NO_VALUE_DERIVABLE = frozenset({"equal-time-conflict", "selection-unresolved", "source-conflict",
-                                "unallocatable-interval"})
+NO_VALUE_DERIVABLE = frozenset(
+    {"equal-time-conflict", "selection-unresolved", "source-conflict", "unallocatable-interval"}
+)
 # The evidence conditions this file's record plans make the published derive unit report, by state.
 DERIVABLE_CONDITIONS = {
     "measured": frozenset({"duplicate-grouped", "inferred-attribution"}),
-    "partial": frozenset({"duplicate-grouped", "equal-time-conflict", "inferred-attribution", "source-conflict",
-                          "unallocatable-interval"}),
+    "partial": frozenset(
+        {
+            "duplicate-grouped",
+            "equal-time-conflict",
+            "inferred-attribution",
+            "source-conflict",
+            "unallocatable-interval",
+        }
+    ),
     "missing": frozenset(),
     "failed": NO_VALUE_DERIVABLE,
     "quarantined": NO_VALUE_DERIVABLE,
@@ -187,8 +291,12 @@ DERIVABLE_CONDITIONS = {
     "unresolved": NO_VALUE_DERIVABLE,
 }
 # The processing fact of the record that gives a state without a value, and that record's standing.
-STATE_RECORD = {"failed": ("failed", "failed"), "quarantined": ("quarantine", "quarantined"),
-                "policy-pending": ("policy-pending", "policy-pending"), "unresolved": ("unmodeled", "unresolved")}
+STATE_RECORD = {
+    "failed": ("failed", "failed"),
+    "quarantined": ("quarantine", "quarantined"),
+    "policy-pending": ("policy-pending", "policy-pending"),
+    "unresolved": ("unmodeled", "unresolved"),
+}
 DEFAULT_FIGURES = (2, 150, 70, 80, 0, 0)
 FALLBACK = 'fallback-timezone:[["policy-a"],"2025b"]'
 
@@ -228,8 +336,10 @@ def beyond_a_window(spec: DaySpec) -> bool:
 def check_plannable(spec: DaySpec) -> None:
     conditions = spec.conditions
     ok = conditions <= DERIVABLE_CONDITIONS[spec.state]
-    ok = ok and not ("selection-unresolved" in conditions and conditions & {"equal-time-conflict",
-                                                                             "unallocatable-interval"})
+    ok = ok and not (
+        "selection-unresolved" in conditions
+        and conditions & {"equal-time-conflict", "unallocatable-interval"}
+    )
     figures = figures_of(spec)
     ok = ok and not ("duplicate-grouped" in conditions and figures is not None and figures[4] == 0)
     if not ok:
@@ -252,8 +362,11 @@ def plan_of(spec: DaySpec) -> list[tuple[str, int, str]]:
         plan += [("origin-a", first + 5, "unresolved"), ("origin-b", first + 6, "unresolved")]
     if "source-conflict" in conditions:
         plan.append(("conflict", first + 7, "in-conflict"))
-    if spec.state == "partial" and not conditions & {"equal-time-conflict", "unallocatable-interval",
-                                                     "source-conflict"}:
+    if spec.state == "partial" and not conditions & {
+        "equal-time-conflict",
+        "unallocatable-interval",
+        "source-conflict",
+    }:
         plan.append(("quarantine", first + 8, "quarantined"))
     if spec.state in STATE_RECORD:
         plan.append(("state", first + 8, STATE_RECORD[spec.state][1]))
@@ -262,14 +375,20 @@ def plan_of(spec: DaySpec) -> list[tuple[str, int, str]]:
 
 def hand_standings(spec: DaySpec) -> list[str]:
     """The standings of a hand-written summary's manifest: two contributing records, and one unresolved if partial."""
-    standings = ["contributing", "contributing"] + (["unresolved"] if spec.state == "partial" else [])
+    standings = ["contributing", "contributing"] + (
+        ["unresolved"] if spec.state == "partial" else []
+    )
     if "source-conflict" in spec.conditions:
         standings.append("in-conflict")
     return standings
 
 
 def standings_of(spec: DaySpec) -> list[str]:
-    return hand_standings(spec) if beyond_a_window(spec) else [standing for _, _, standing in plan_of(spec)]
+    return (
+        hand_standings(spec)
+        if beyond_a_window(spec)
+        else [standing for _, _, standing in plan_of(spec)]
+    )
 
 
 def sample_values(figures) -> list[int]:
@@ -286,8 +405,10 @@ def sample_values(figures) -> list[int]:
     return values
 
 
-def usable(record_id: int, outcome: Outcome, origin: str = None) -> RecordEvidence:
-    return RecordEvidence(record_id, record_id + 500, HC, origin or ORIGIN_A, "projection", outcome, False, outcome)
+def usable(record_id: int, outcome: Outcome, origin: str | None = None) -> RecordEvidence:
+    return RecordEvidence(
+        record_id, record_id + 500, HC, origin or ORIGIN_A, "projection", outcome, False, outcome
+    )
 
 
 def records_of(spec: DaySpec) -> list[RecordEvidence]:
@@ -317,28 +438,66 @@ def records_of(spec: DaySpec) -> list[RecordEvidence]:
             records.append(usable(record_id, revision(record_id, group_copies, ORIGIN_A)))
         elif role == "tie":
             bpm = 61 if record_id == spec.first_id + 2 else 62
-            records.append(usable(record_id, revision(record_id, [(at(day, 23, 50), bpm)], ORIGIN_A)))
+            records.append(
+                usable(record_id, revision(record_id, [(at(day, 23, 50), bpm)], ORIGIN_A))
+            )
         elif role == "undated":
             # Start D-1 12:00Z at +00:00, end D+1 01:00Z at +03:00: the sample at D 22:30Z falls on D under the
             # start offset and on D+1 under the end offset, so the record cannot be placed (derive R8).
             samples = [(at(day - DAY, 13), 65), (at(day, 10), 70), (at(day, 22, 30), 75)]
-            records.append(usable(record_id, revision(record_id, samples, ORIGIN_A, start=at(day - DAY, 12),
-                                                      end=at(day + DAY, 1), end_offset="+03:00")))
+            records.append(
+                usable(
+                    record_id,
+                    revision(
+                        record_id,
+                        samples,
+                        ORIGIN_A,
+                        start=at(day - DAY, 12),
+                        end=at(day + DAY, 1),
+                        end_offset="+03:00",
+                    ),
+                )
+            )
         elif role in ("origin-a", "origin-b"):
             origin, minute = (ORIGIN_A, 0) if role == "origin-a" else (ORIGIN_B, 10)
-            records.append(usable(record_id, revision(record_id, [(at(day, 23, minute), 66)], origin), origin))
+            records.append(
+                usable(record_id, revision(record_id, [(at(day, 23, minute), 66)], origin), origin)
+            )
         elif role == "conflict":
-            records.append(RecordEvidence(record_id, record_id + 500, HC, ORIGIN_A, "conflict", None, False,
-                                          placement))
+            records.append(
+                RecordEvidence(
+                    record_id, record_id + 500, HC, ORIGIN_A, "conflict", None, False, placement
+                )
+            )
         else:
             fact = "quarantine" if role == "quarantine" else STATE_RECORD[spec.state][0]
             if fact == "failed":
-                records.append(RecordEvidence(record_id, record_id + 500, HC, ORIGIN_A, "projection", None, True,
-                                              placement))
+                records.append(
+                    RecordEvidence(
+                        record_id,
+                        record_id + 500,
+                        HC,
+                        ORIGIN_A,
+                        "projection",
+                        None,
+                        True,
+                        placement,
+                    )
+                )
             else:
                 outcome = Outcome(8000 + record_id, fact, PROCESSOR_V1, "none", None, None, None)
-                records.append(RecordEvidence(record_id, record_id + 500, HC, ORIGIN_A, "projection", outcome, False,
-                                              placement))
+                records.append(
+                    RecordEvidence(
+                        record_id,
+                        record_id + 500,
+                        HC,
+                        ORIGIN_A,
+                        "projection",
+                        outcome,
+                        False,
+                        placement,
+                    )
+                )
     return records
 
 
@@ -355,45 +514,81 @@ def hand_written_summary(spec: DaySpec) -> HealthSummary:
             entries.append(EvidenceEntry(record_id, record_id + 500, None, standing, None, None))
             continue
         policy = FALLBACK if "inferred-attribution" in spec.conditions and index == 0 else "none"
-        entries.append(EvidenceEntry(record_id, record_id + 500, record_id + 9000, standing, spec.processor, policy))
+        entries.append(
+            EvidenceEntry(
+                record_id, record_id + 500, record_id + 9000, standing, spec.processor, policy
+            )
+        )
     reported = {name for name in spec.conditions if name not in COMPUTED}
     return build_summary(
-        measure=HR_MEASURE, record_type=HR_RECORD_TYPE, local_date=spec.local_date,
-        derivation_version=spec.derivation, processor_version=spec.processor, source_selection_policy=None,
-        evidence=tuple(entries), reported_conditions=tuple(sorted(reported)), positions=positions_of(spec),
-        body=body_of(*figures_of(spec)))
+        measure=HR_MEASURE,
+        record_type=HR_RECORD_TYPE,
+        local_date=spec.local_date,
+        derivation_version=spec.derivation,
+        processor_version=spec.processor,
+        source_selection_policy=None,
+        evidence=tuple(entries),
+        reported_conditions=tuple(sorted(reported)),
+        positions=positions_of(spec),
+        body=body_of(*figures_of(spec)),
+    )
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def build_day_summary(spec: DaySpec) -> HealthSummary:
     if beyond_a_window(spec):
         summary = hand_written_summary(spec)
     else:
         summary = derive_heart_rate_summary.derive_heart_rate_summary(
-            local_date=spec.local_date, processor_version=PROCESSOR_V1, evidence=records_of(spec), policies=[],
-            positions=positions_of(spec))
+            local_date=spec.local_date,
+            processor_version=PROCESSOR_V1,
+            evidence=records_of(spec),
+            policies=[],
+            positions=positions_of(spec),
+        )
         if spec.processor != PROCESSOR_V1 or spec.derivation != DERIVE_V1:
-            summary = dataclasses.replace(summary, header=dataclasses.replace(
-                summary.header, processor_version=spec.processor, derivation_version=spec.derivation))
+            summary = dataclasses.replace(
+                summary,
+                header=dataclasses.replace(
+                    summary.header,
+                    processor_version=spec.processor,
+                    derivation_version=spec.derivation,
+                ),
+            )
     # The fixture checks itself against the published units before any test relies on it.
     header = summary.header
     counts = Coverage(*(standings_of(spec).count(standing) for standing in STANDING_NAMES))
-    if (header.primary_state, set(header.evidence_conditions), figures_in(summary), header.coverage) != \
-            (spec.state, set(spec.conditions), figures_of(spec), counts):
-        raise AssertionError(f"fixture gave {header.primary_state} {header.evidence_conditions} "
-                             f"{figures_in(summary)} {header.coverage}")
+    if (
+        header.primary_state,
+        set(header.evidence_conditions),
+        figures_in(summary),
+        header.coverage,
+    ) != (spec.state, set(spec.conditions), figures_of(spec), counts):
+        raise AssertionError(
+            f"fixture gave {header.primary_state} {header.evidence_conditions} "
+            f"{figures_in(summary)} {header.coverage}"
+        )
     return summary
 
 
 _SPEC_PUBLICATION = object()
 
 
-def make_day(spec: DaySpec, publication=_SPEC_PUBLICATION) -> RangeDay:
-    return RangeDay(build_day_summary(spec), spec.publication if publication is _SPEC_PUBLICATION else publication)
+def make_day(spec: DaySpec, publication: Any = _SPEC_PUBLICATION) -> RangeDay:
+    return RangeDay(
+        build_day_summary(spec),
+        spec.publication if publication is _SPEC_PUBLICATION else publication,
+    )
 
 
-def forged(day: RangeDay, *, publication=_SPEC_PUBLICATION, body=_SPEC_PUBLICATION, digest=_SPEC_PUBLICATION,
-           **header_changes) -> RangeDay:
+def forged(
+    day: RangeDay,
+    *,
+    publication: Any = _SPEC_PUBLICATION,
+    body=_SPEC_PUBLICATION,
+    digest=_SPEC_PUBLICATION,
+    **header_changes,
+) -> RangeDay:
     """A copy of `day` with header fields, body bytes, or body digest replaced by hand."""
     summary = day.summary
     header = dataclasses.replace(summary.header, **header_changes)
@@ -402,7 +597,9 @@ def forged(day: RangeDay, *, publication=_SPEC_PUBLICATION, body=_SPEC_PUBLICATI
     summary = dataclasses.replace(summary, header=header)
     if body is not _SPEC_PUBLICATION:
         summary = dataclasses.replace(summary, body_bytes=body)
-    return RangeDay(summary, day.publication_conditions if publication is _SPEC_PUBLICATION else publication)
+    return RangeDay(
+        summary, day.publication_conditions if publication is _SPEC_PUBLICATION else publication
+    )
 
 
 def with_body(day: RangeDay, body) -> RangeDay:
@@ -427,8 +624,11 @@ def compose(period, days) -> HeartRateRange:
 
 # ---- Independent model ----
 
+
 def model_dates(first: date, last: date) -> tuple[date, ...]:
-    return tuple(date.fromordinal(number) for number in range(first.toordinal(), last.toordinal() + 1))
+    return tuple(
+        date.fromordinal(number) for number in range(first.toordinal(), last.toordinal() + 1)
+    )
 
 
 def coverage_counts(spec: DaySpec) -> dict[str, int]:
@@ -440,24 +640,43 @@ def expected_range_summary(period: RangePeriod, specs, publications) -> RangeSum
     """range-summary-contract@1 R10-R13 over the fixtures' own facts, for the Heart Rate measure."""
     dates = model_dates(period.first_date, period.last_date)
     given = {spec.local_date for spec in specs}
-    totals = {standing: sum(coverage_counts(spec)[standing] for spec in specs) for standing in STANDING_NAMES}
+    totals = {
+        standing: sum(coverage_counts(spec)[standing] for spec in specs)
+        for standing in STANDING_NAMES
+    }
     absent = tuple(day for day in dates if day not in given)
     distinct = [set(conditions) for conditions in publications]
     return RangeSummary(
-        contract_version=RANGE_V1, measure=HR_MEASURE, record_type=HR_RECORD_TYPE, period=period,
+        contract_version=RANGE_V1,
+        measure=HR_MEASURE,
+        record_type=HR_RECORD_TYPE,
+        period=period,
         date_count=len(dates),
-        valued_dates=tuple(sorted(spec.local_date for spec in specs if spec.state in VALUED_STATES)),
+        valued_dates=tuple(
+            sorted(spec.local_date for spec in specs if spec.state in VALUED_STATES)
+        ),
         absent_dates=absent,
-        primary_state_counts=tuple((name, sum(1 for spec in specs if spec.state == name)) for name in STATE_NAMES),
-        evidence_condition_counts=tuple((name, sum(1 for spec in specs if name in spec.conditions))
-                                        for name in EVIDENCE_NAMES),
-        publication_condition_counts=tuple((name, sum(1 for names in distinct if name in names))
-                                           for name in PUBLICATION_NAMES),
+        primary_state_counts=tuple(
+            (name, sum(1 for spec in specs if spec.state == name)) for name in STATE_NAMES
+        ),
+        evidence_condition_counts=tuple(
+            (name, sum(1 for spec in specs if name in spec.conditions)) for name in EVIDENCE_NAMES
+        ),
+        publication_condition_counts=tuple(
+            (name, sum(1 for names in distinct if name in names)) for name in PUBLICATION_NAMES
+        ),
         coverage=Coverage(*(totals[standing] for standing in STANDING_NAMES)),
         processor_versions=tuple(sorted({spec.processor for spec in specs})),
         derivation_versions=tuple(sorted({spec.derivation for spec in specs})),
-        complete=not absent and all(spec.state == "measured" for spec in specs) and not any(distinct),
+        complete=not absent
+        and all(spec.state == "measured" for spec in specs)
+        and not any(distinct),
     )
+
+
+def populated(population: SamplePopulation | None) -> SamplePopulation:
+    """A population the test expects to exist, typed as one; the comparison that follows checks it."""
+    return cast(SamplePopulation, population)
 
 
 def population_of(figures_list):
@@ -467,9 +686,15 @@ def population_of(figures_list):
         return None
     count = sum(figures[0] for figures in figures_list)
     total = sum(figures[1] for figures in figures_list)
-    return SamplePopulation(count, total, Fraction(total, count), min(figures[2] for figures in figures_list),
-                            max(figures[3] for figures in figures_list), sum(figures[4] for figures in figures_list),
-                            sum(figures[5] for figures in figures_list))
+    return SamplePopulation(
+        count,
+        total,
+        Fraction(total, count),
+        min(figures[2] for figures in figures_list),
+        max(figures[3] for figures in figures_list),
+        sum(figures[4] for figures in figures_list),
+        sum(figures[5] for figures in figures_list),
+    )
 
 
 def ordered_conditions(given) -> tuple[str, ...]:
@@ -478,16 +703,29 @@ def ordered_conditions(given) -> tuple[str, ...]:
 
 
 def expected_entry(local_date, state, evidence, publication, figures) -> HeartRateDay:
-    return HeartRateDay(local_date, state, tuple(sorted(evidence)), ordered_conditions(publication),
-                        population_of([figures]))
+    return HeartRateDay(
+        local_date,
+        state,
+        tuple(sorted(evidence)),
+        ordered_conditions(publication),
+        population_of([figures]),
+    )
 
 
 def expected_range(period: RangePeriod, specs, publications=None) -> HeartRateRange:
-    publications = [spec.publication for spec in specs] if publications is None else list(publications)
-    entries = tuple(expected_entry(spec.local_date, spec.state, spec.conditions, given, figures_of(spec))
-                    for spec, given in zip(specs, publications))
-    return HeartRateRange(V1, expected_range_summary(period, specs, publications), entries,
-                          population_of([figures_of(spec) for spec in specs]))
+    publications = (
+        [spec.publication for spec in specs] if publications is None else list(publications)
+    )
+    entries = tuple(
+        expected_entry(spec.local_date, spec.state, spec.conditions, given, figures_of(spec))
+        for spec, given in zip(specs, publications, strict=True)
+    )
+    return HeartRateRange(
+        V1,
+        expected_range_summary(period, specs, publications),
+        entries,
+        population_of([figures_of(spec) for spec in specs]),
+    )
 
 
 def random_figures(rng: random.Random, big: bool = False) -> tuple:
@@ -501,7 +739,9 @@ def random_figures(rng: random.Random, big: bool = False) -> tuple:
     if count == 1:
         maximum = total = minimum
     else:
-        total = rng.randint(minimum + maximum + (count - 2) * minimum, minimum + maximum + (count - 2) * maximum)
+        total = rng.randint(
+            minimum + maximum + (count - 2) * minimum, minimum + maximum + (count - 2) * maximum
+        )
     groups = rng.choice((0, 0, 1, rng.randint(0, count)))
     members = 0 if groups == 0 else rng.randint(2 * groups, 2 * groups + rng.choice((0, 1, 12)))
     figures = (count, total, minimum, maximum, groups, members)
@@ -509,7 +749,9 @@ def random_figures(rng: random.Random, big: bool = False) -> tuple:
     return figures
 
 
-def random_specs(rng: random.Random, dates, density: float = 0.7, big: float = 0.0) -> list[DaySpec]:
+def random_specs(
+    rng: random.Random, dates, density: float = 0.7, big: float = 0.0
+) -> list[DaySpec]:
     specs = []
     for index, day in enumerate(dates):
         if rng.random() > density:
@@ -521,11 +763,17 @@ def random_specs(rng: random.Random, dates, density: float = 0.7, big: float = 0
             conditions.discard("duplicate-grouped")
         if "selection-unresolved" in conditions:
             conditions -= {"equal-time-conflict", "unallocatable-interval"}
-        specs.append(DaySpec(
-            day, state, figures, frozenset(conditions),
-            tuple(rng.sample(PUBLICATION_NAMES, rng.choice((0, 0, 0, 1, 2, 3)))),
-            processor=rng.choice((PROCESSOR_V1, PROCESSOR_V1, "interpret-heart-rate@2")), first_id=1 + 10 * index,
-        ))
+        specs.append(
+            DaySpec(
+                day,
+                state,
+                figures,
+                frozenset(conditions),
+                tuple(rng.sample(PUBLICATION_NAMES, rng.choice((0, 0, 0, 1, 2, 3)))),
+                processor=rng.choice((PROCESSOR_V1, PROCESSOR_V1, "interpret-heart-rate@2")),
+                first_id=1 + 10 * index,
+            )
+        )
     return specs
 
 
@@ -541,52 +789,102 @@ NS = 10**9
 
 def at(day: date, hour: int, minute: int = 0) -> int:
     """The UTC instant `day` at the given time, in nanoseconds since the Unix epoch."""
-    return ((datetime(day.year, day.month, day.day) - EPOCH) // timedelta(seconds=1) + hour * 3600 + minute * 60) * NS
+    return (
+        (datetime(day.year, day.month, day.day) - EPOCH) // timedelta(seconds=1)
+        + hour * 3600
+        + minute * 60
+    ) * NS
 
 
 def text_of(instant: int) -> str:
     moment = EPOCH + timedelta(seconds=instant // NS)
-    return f"{moment.year:04d}-{moment.month:02d}-{moment.day:02d}T{moment.hour:02d}:{moment.minute:02d}:" \
-           f"{moment.second:02d}Z"
+    return (
+        f"{moment.year:04d}-{moment.month:02d}-{moment.day:02d}T{moment.hour:02d}:{moment.minute:02d}:"
+        f"{moment.second:02d}Z"
+    )
 
 
-def revision(record_id: int, samples, origin: str, start: int | None = None, end: int | None = None,
-             end_offset: str = "+00:00") -> Outcome:
+def revision(
+    record_id: int,
+    samples,
+    origin: str,
+    start: int | None = None,
+    end: int | None = None,
+    end_offset: str = "+00:00",
+) -> Outcome:
     """The published processor's Canonical Revision of one series of (instant, bpm) samples. The interval defaults to
     the first and last instants; the start offset is +00:00."""
     instants = [instant for instant, _ in samples]
     built = copy.deepcopy(BASE_PROJECTION)
     built["metadata"]["id"] = f"00000000-0000-4000-8000-{record_id:012d}"
     built["metadata"]["data_origin"] = {"package_name": origin}
-    built["record"] = {"start_time": text_of(min(instants) if start is None else start),
-                       "end_time": text_of(max(instants) if end is None else end),
-                       "start_zone_offset": "+00:00", "end_zone_offset": end_offset,
-                       "samples": [{"time": text_of(instant), "beats_per_minute": bpm} for instant, bpm in samples]}
+    built["record"] = {
+        "start_time": text_of(min(instants) if start is None else start),
+        "end_time": text_of(max(instants) if end is None else end),
+        "start_zone_offset": "+00:00",
+        "end_zone_offset": end_offset,
+        "samples": [
+            {"time": text_of(instant), "beats_per_minute": bpm} for instant, bpm in samples
+        ],
+    }
     data = json.dumps(built, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     given = ProcessingInput(
-        source_system_kind=HC, origin=origin, record_type="heart-rate", source_identity=built["metadata"]["id"],
-        record_id=record_id, selection_id=record_id + 500, evidence_id=record_id + 900, projection_sha256=sha(data),
-        last_modified_time=datetime(2026, 1, 15, 9, tzinfo=UTC), projection_schema_version=1, projection=data,
+        source_system_kind=HC,
+        origin=origin,
+        record_type="heart-rate",
+        source_identity=built["metadata"]["id"],
+        record_id=record_id,
+        selection_id=record_id + 500,
+        evidence_id=record_id + 900,
+        projection_sha256=sha(data),
+        last_modified_time=datetime(2026, 1, 15, 9, tzinfo=UTC),
+        projection_schema_version=1,
+        projection=data,
     )
     result = interpret(given, PROCESSOR, [])
     assert type(result) is CanonicalRevision, result
     endpoints = result.header.time
-    return Outcome(7000 + record_id, "revision", result.processor_version, result.policy_identity,
-                   endpoints.start.local_date, endpoints.end.local_date, result.body_bytes)
+    return Outcome(
+        7000 + record_id,
+        "revision",
+        result.processor_version,
+        result.policy_identity,
+        endpoints.start.local_date,
+        cast(Any, endpoints.end).local_date,
+        result.body_bytes,
+    )
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def derived_summary(day: date, window: str) -> HealthSummary:
     """The published derive unit's summary of one named window on `day`."""
     series, policy_origins = DERIVED_WINDOWS[window][0], DERIVED_WINDOWS[window][1]
     evidence = []
     for record_id, origin, samples in series:
-        outcome = revision(record_id, [(at(day, hour, minute), bpm) for hour, minute, bpm in samples], origin)
-        evidence.append(RecordEvidence(record_id, record_id + 500, HC, origin, "projection", outcome, False, outcome))
-    policies = [SelectionPolicy(31, tuple((HC, origin) for origin in policy_origins), day - 2 * DAY, day + 2 * DAY)] \
-        if policy_origins else []
+        outcome = revision(
+            record_id, [(at(day, hour, minute), bpm) for hour, minute, bpm in samples], origin
+        )
+        evidence.append(
+            RecordEvidence(
+                record_id, record_id + 500, HC, origin, "projection", outcome, False, outcome
+            )
+        )
+    policies = (
+        [
+            SelectionPolicy(
+                31, tuple((HC, origin) for origin in policy_origins), day - 2 * DAY, day + 2 * DAY
+            )
+        ]
+        if policy_origins
+        else []
+    )
     return derive_heart_rate_summary.derive_heart_rate_summary(
-        local_date=day, processor_version=PROCESSOR_V1, evidence=evidence, policies=policies, positions=POSITIONS)
+        local_date=day,
+        processor_version=PROCESSOR_V1,
+        evidence=evidence,
+        policies=policies,
+        positions=POSITIONS,
+    )
 
 
 def hm(*samples):
@@ -597,24 +895,79 @@ def hm(*samples):
 # name: (series as (record id, origin, samples), policy origins, state, evidence conditions, figures)
 DERIVED_WINDOWS = {
     "one": (((1, ORIGIN_A, hm((8, 72))),), (), "measured", (), (1, 72, 72, 72, 0, 0)),
-    "many": (((1, ORIGIN_A, hm(*[(hour, 55 + 3 * hour) for hour in range(24)])),), (), "measured", (),
-             (24, 2148, 55, 124, 0, 0)),
-    "group": (((1, ORIGIN_A, hm((8, 72), (9, 80))), (2, ORIGIN_A, hm((8, 72), (10, 90)))), (), "measured",
-              ("duplicate-grouped",), (3, 242, 72, 90, 1, 2)),
-    "inside": (((4, ORIGIN_A, hm((8, 72), (8, 72), (9, 75))),), (), "measured", (), (2, 147, 72, 75, 1, 2)),
-    "three-way": (((1, ORIGIN_A, hm((8, 72), (9, 80))), (2, ORIGIN_A, hm((8, 72), (10, 90))),
-                   (3, ORIGIN_A, hm((8, 72)))), (), "measured", ("duplicate-grouped",), (3, 242, 72, 90, 1, 3)),
-    "tie": (((1, ORIGIN_A, hm((8, 72), (9, 80))), (2, ORIGIN_A, hm((8, 73))), (3, ORIGIN_A, hm((11, 64)))), (),
-            "partial", ("equal-time-conflict",), (1, 64, 64, 64, 0, 0)),
-    "extremes": (((1, ORIGIN_A, hm((1, 1), (2, 300), (3, 72))),), (), "measured", (), (3, 373, 1, 300, 0, 0)),
+    "many": (
+        ((1, ORIGIN_A, hm(*[(hour, 55 + 3 * hour) for hour in range(24)])),),
+        (),
+        "measured",
+        (),
+        (24, 2148, 55, 124, 0, 0),
+    ),
+    "group": (
+        ((1, ORIGIN_A, hm((8, 72), (9, 80))), (2, ORIGIN_A, hm((8, 72), (10, 90)))),
+        (),
+        "measured",
+        ("duplicate-grouped",),
+        (3, 242, 72, 90, 1, 2),
+    ),
+    "inside": (
+        ((4, ORIGIN_A, hm((8, 72), (8, 72), (9, 75))),),
+        (),
+        "measured",
+        (),
+        (2, 147, 72, 75, 1, 2),
+    ),
+    "three-way": (
+        (
+            (1, ORIGIN_A, hm((8, 72), (9, 80))),
+            (2, ORIGIN_A, hm((8, 72), (10, 90))),
+            (3, ORIGIN_A, hm((8, 72))),
+        ),
+        (),
+        "measured",
+        ("duplicate-grouped",),
+        (3, 242, 72, 90, 1, 3),
+    ),
+    "tie": (
+        (
+            (1, ORIGIN_A, hm((8, 72), (9, 80))),
+            (2, ORIGIN_A, hm((8, 73))),
+            (3, ORIGIN_A, hm((11, 64))),
+        ),
+        (),
+        "partial",
+        ("equal-time-conflict",),
+        (1, 64, 64, 64, 0, 0),
+    ),
+    "extremes": (
+        ((1, ORIGIN_A, hm((1, 1), (2, 300), (3, 72))),),
+        (),
+        "measured",
+        (),
+        (3, 373, 1, 300, 0, 0),
+    ),
     "low": (((1, ORIGIN_A, hm((6, 1))),), (), "measured", (), (1, 1, 1, 1, 0, 0)),
     "high": (((1, ORIGIN_A, hm((6, 300))),), (), "measured", (), (1, 300, 300, 300, 0, 0)),
-    "policy-excludes": (((1, ORIGIN_A, hm((8, 72), (9, 74))), (2, ORIGIN_B, hm((9, 75)))), (ORIGIN_A,), "measured",
-                        (), (2, 146, 72, 74, 0, 0)),
-    "tie-only": (((1, ORIGIN_A, hm((8, 72))), (2, ORIGIN_A, hm((8, 73)))), (), "unresolved",
-                 ("equal-time-conflict",), None),
-    "two-origins": (((1, ORIGIN_A, hm((8, 72))), (2, ORIGIN_B, hm((9, 75)))), (), "unresolved",
-                    ("selection-unresolved",), None),
+    "policy-excludes": (
+        ((1, ORIGIN_A, hm((8, 72), (9, 74))), (2, ORIGIN_B, hm((9, 75)))),
+        (ORIGIN_A,),
+        "measured",
+        (),
+        (2, 146, 72, 74, 0, 0),
+    ),
+    "tie-only": (
+        ((1, ORIGIN_A, hm((8, 72))), (2, ORIGIN_A, hm((8, 73)))),
+        (),
+        "unresolved",
+        ("equal-time-conflict",),
+        None,
+    ),
+    "two-origins": (
+        ((1, ORIGIN_A, hm((8, 72))), (2, ORIGIN_B, hm((9, 75)))),
+        (),
+        "unresolved",
+        ("selection-unresolved",),
+        None,
+    ),
     "empty": ((), (), "missing", (), None),
 }
 
@@ -628,11 +981,18 @@ def figures_in(summary: HealthSummary):
     if summary.body_bytes is None:
         return None
     body = json.loads(summary.body_bytes)
-    return (body["sample_count"], body["sum_beats_per_minute"], body["minimum_beats_per_minute"],
-            body["maximum_beats_per_minute"], body["duplicate_groups"], body["duplicate_group_members"])
+    return (
+        body["sample_count"],
+        body["sum_beats_per_minute"],
+        body["minimum_beats_per_minute"],
+        body["maximum_beats_per_minute"],
+        body["duplicate_groups"],
+        body["duplicate_group_members"],
+    )
 
 
 # ---- Stand-ins for summarize_range and for the unit's own value classes (R11) ----
+
 
 @contextlib.contextmanager
 def summarize_stand_in(behaviour):
@@ -652,21 +1012,29 @@ def summarize_stand_in(behaviour):
         range_summary_contract.summarize_range = original
 
 
-def raising(raised):
-    """A stand-in behaviour that raises `raised`, an exception built beforehand, or what a factory returns. The
-    behaviour's `raised` list records each object it raised, so a test can check it raised exactly that object."""
-    def behaviour(original, args, kwargs):
-        value = raised if isinstance(raised, BaseException) else raised()
-        behaviour.raised.append(value)
+class _Raising:
+    """A stand-in behaviour that raises an exception built beforehand, or what a factory returns. `raised` records each
+    object it raised, so a test can check it raised exactly the prepared one."""
+
+    def __init__(self, raised) -> None:
+        self.factory = raised if not isinstance(raised, BaseException) else (lambda: raised)
+        self.prepared = raised if isinstance(raised, BaseException) else None
+        self.raised: list[BaseException] = []
+
+    def __call__(self, original, args, kwargs):
+        value = self.factory()
+        self.raised.append(value)
         raise value
-    behaviour.raised = []
-    behaviour.prepared = raised if isinstance(raised, BaseException) else None
-    return behaviour
+
+
+def raising(raised) -> _Raising:
+    return _Raising(raised)
 
 
 def returning(convert):
     def behaviour(original, args, kwargs):
         return convert(original(*args, **kwargs))
+
     return behaviour
 
 
@@ -675,7 +1043,9 @@ class ForgedRangeSummary(RangeSummary):
 
 
 def as_subclass(result: RangeSummary) -> RangeSummary:
-    return ForgedRangeSummary(**{item.name: getattr(result, item.name) for item in dataclasses.fields(result)})
+    return ForgedRangeSummary(
+        **{item.name: getattr(result, item.name) for item in dataclasses.fields(result)}
+    )
 
 
 @contextlib.contextmanager
@@ -691,7 +1061,7 @@ def digest_raising(factory):
         calls.append("sha256")
         raise factory()
 
-    hashlib.sha256 = stand_in
+    hashlib.sha256 = stand_in  # ty: ignore[invalid-assignment] - the probe replaces the digest on purpose
     try:
         yield calls
     finally:
@@ -704,7 +1074,7 @@ def construction_raising(cls: type, factory):
     name, its identity, and exact-type checks against it are unchanged, and a constructor bound at import is reached
     too. The yielded list records each injected fault."""
     had_own = "__init__" in vars(cls)
-    original = vars(cls).get("__init__")
+    original = cast(Any, vars(cls).get("__init__"))
     calls = []
 
     def raising_init(self, *args, **kwargs):
@@ -713,11 +1083,11 @@ def construction_raising(cls: type, factory):
         if sys._getframe(1).f_globals.get("__name__") != unit.__name__:
             if had_own:
                 return original(self, *args, **kwargs)
-            return super(cls, self).__init__(*args, **kwargs)
+            return super(cls, self).__init__(*args, **kwargs)  # ty: ignore[invalid-super-argument] - any class
         calls.append(cls.__name__)
         raise factory()
 
-    cls.__init__ = raising_init
+    cls.__init__ = raising_init  # ty: ignore[invalid-assignment] - the probe replaces the initializer on purpose
     try:
         yield calls
     finally:
@@ -748,279 +1118,115 @@ def package_module(dotted: str) -> bool:
     if parts[0] != PACKAGE:
         return False
     rest = parts[1:]
-    return not rest or PACKAGE_SOURCE.joinpath(*rest).with_suffix(".py").is_file() or \
-        PACKAGE_SOURCE.joinpath(*rest, "__init__.py").is_file()
+    return (
+        not rest
+        or PACKAGE_SOURCE.joinpath(*rest).with_suffix(".py").is_file()
+        or PACKAGE_SOURCE.joinpath(*rest, "__init__.py").is_file()
+    )
 
 
 OTHER = ("other",)
-AMBIGUOUS = ("ambiguous",)
 IMPORT_MODULE = ("import_module",)
 DUNDER_IMPORT = ("__import__",)
-BUILTIN = ("builtin",)
-IMPORTERS = (IMPORT_MODULE, DUNDER_IMPORT)
+BUILTIN_NAMES = frozenset({"getattr", "hasattr", "setattr", "delattr", "vars", "__import__"})
 
 
-class _Binding(collections.namedtuple("_Binding", "meaning position direct writer")):
-    """One binding of a name: what it binds, the position of its statement, whether that statement is a direct body
-    statement of the scope that wrote it (so it surely ran before any later statement there), and that scope."""
+def _bindings(tree) -> dict[str, list]:
+    """Every binding of every name anywhere in the file, in any scope: a module meaning, an alias expression to resolve,
+    or OTHER for anything that binds the name to something else."""
+    found: dict[str, list] = collections.defaultdict(list)
+
+    def other(name: str) -> None:
+        found[name].append(OTHER)
+
+    def targets(node) -> None:
+        for item in ast.walk(node):
+            if isinstance(item, ast.Name) and isinstance(item.ctx, (ast.Store, ast.Del)):
+                other(item.id)
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                parts = alias.name.split(".")
+                bound = alias.asname or parts[0]
+                if alias.asname is None:
+                    meaning = (
+                        ("module", parts[0])
+                        if parts[0] in (PACKAGE, "importlib", "builtins")
+                        else OTHER
+                    )
+                elif parts[0] in ("importlib", "builtins") and len(parts) == 1:
+                    meaning = ("module", parts[0])
+                else:
+                    meaning = ("module", alias.name) if package_module(alias.name) else OTHER
+                found[bound].append(meaning)
+        elif isinstance(node, ast.ImportFrom):
+            base = _relative_base(node.module, node.level)
+            for alias in node.names:
+                if alias.name == "*":
+                    continue
+                bound = alias.asname or alias.name
+                if base == "importlib" and alias.name == "import_module":
+                    found[bound].append(IMPORT_MODULE)
+                elif base == "builtins" and alias.name == "__import__":
+                    found[bound].append(DUNDER_IMPORT)
+                elif base is not None and package_module(f"{base}.{alias.name}"):
+                    found[bound].append(("module", f"{base}.{alias.name}"))
+                else:
+                    other(bound)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            value = node.value
+            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
+                if isinstance(target, ast.Name) and value is not None:
+                    found[target.id].append(("alias", value))
+                else:
+                    targets(target)
+        elif isinstance(node, (ast.AugAssign, ast.For, ast.AsyncFor, ast.comprehension)):
+            targets(node.target)
+        elif isinstance(node, ast.withitem) and node.optional_vars is not None:
+            targets(node.optional_vars)
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            other(node.name)
+        elif isinstance(node, ast.NamedExpr):
+            other(node.target.id)
+        elif isinstance(node, ast.Delete):
+            for target in node.targets:
+                targets(target)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            other(node.name)
+        elif isinstance(node, ast.arg):
+            other(node.arg)
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            for name in node.names:
+                other(name)
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+            other(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            other(node.rest)
+    return found
 
 
-class _Scope:
-    """One Python lexical scope: module, function, lambda, class body, or comprehension."""
-
-    def __init__(self, kind: str, parent, direct_ids=frozenset()):
-        self.kind, self.parent, self.direct_ids = kind, parent, set(direct_ids)
-        self.bindings: dict[str, list] = collections.defaultdict(list)
-        self.globals: set[str] = set()
-        self.nonlocals: set[str] = set()
-
-    def root(self):
-        scope = self
-        while scope.parent is not None:
-            scope = scope.parent
-        return scope
-
-    def enclosing_function(self):
-        scope = self.parent
-        while scope is not None and scope.kind in ("class", "comprehension"):
-            scope = scope.parent
-        return scope
-
-    def function_scope(self):
-        # A walrus inside a comprehension binds in the nearest enclosing non-comprehension scope.
-        scope = self
-        while scope.kind == "comprehension":
-            scope = scope.parent
-        return scope
-
-    def target_of(self, name: str):
-        """The scope a write of `name` here binds in: its own, or the one a global or nonlocal declaration names."""
-        if name in self.globals:
-            return self.root()
-        if name in self.nonlocals:
-            return self.enclosing_function() or self.root()
-        return self
+def _relative_base(module, level: int):
+    """The absolute module a static import names. A relative import always resolves against the package."""
+    if not level:
+        return module or ""
+    parts = PACKAGE.split(".")
+    if level - 1 >= len(parts):
+        return None
+    return ".".join(parts[: len(parts) - (level - 1)] + ([module] if module else []))
 
 
-class _Binder(ast.NodeVisitor):
-    """Collects each scope's bindings, with the statement that made each, and records every node's scope and
-    statement."""
-
-    def __init__(self, own: str, tree):
-        self.own, self.package_of_own = own, own.rsplit(".", 1)[0]
-        self.module = self.scope = _Scope("module", None, (id(item) for item in tree.body))
-        self.scope_of: dict[int, _Scope] = {}
-        self.statement_of: dict[int, object] = {}
-        self.statement = None
-        self.refused: list[str] = []
-
-    def absolute(self, module, level: int) -> str:
-        if not level:
-            return module or ""
-        parts = self.package_of_own.split(".")
-        base = parts[: len(parts) - (level - 1)]
-        return ".".join(base + ([module] if module else []))
-
-    def visit(self, node):
-        self.scope_of[id(node)] = self.scope
-        if isinstance(node, ast.stmt):
-            outer, self.statement = self.statement, node
-            self.statement_of[id(node)] = node
-            try:
-                return super().visit(node)
-            finally:
-                self.statement = outer
-        self.statement_of[id(node)] = self.statement
-        return super().visit(node)
-
-    def bind(self, name: str, meaning, writer=None) -> None:
-        writer = writer or self.scope
-        statement = self.statement
-        position = (statement.lineno, statement.col_offset) if statement is not None else (0, 0)
-        direct = statement is not None and id(statement) in writer.direct_ids
-        writer.target_of(name).bindings[name].append(_Binding(meaning, position, direct, writer))
-
-    def within(self, kind: str, node, body, direct=()) -> None:
-        outer, self.scope = self.scope, _Scope(kind, self.scope, (id(item) for item in direct))
-        try:
-            body()
-        finally:
-            self.scope = outer
-
-    def bind_target(self, target) -> None:
-        """Any name a target binds is an ordinary local value."""
-        for node in ast.walk(target):
-            if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-                self.bind(node.id, OTHER)
-        self.visit(target)
-
-    def visit_Import(self, node):
-        for alias in node.names:
-            parts = alias.name.split(".")
-            bound = alias.asname or parts[0]
-            if parts[0] in ("importlib", "builtins"):
-                self.bind(bound, ("module", parts[0]) if alias.asname is None or len(parts) == 1 else OTHER)
-                continue
-            if parts[0] != PACKAGE:
-                self.bind(bound, OTHER)
-                continue
-            if alias.name != self.own and any(is_private(part) for part in parts):
-                self.refused.append(f"import {alias.name}")
-            if alias.asname:
-                self.bind(bound, ("module", alias.name) if package_module(alias.name) else OTHER)
-            else:
-                self.bind(bound, ("module", parts[0]))
-
-    def visit_ImportFrom(self, node):
-        base = self.absolute(node.module, node.level)
-        for alias in node.names:
-            bound = alias.asname or alias.name
-            if base == "importlib" and alias.name == "import_module":
-                self.bind(bound, IMPORT_MODULE)
-                continue
-            if base == "builtins" and alias.name == "__import__":
-                self.bind(bound, DUNDER_IMPORT)
-                continue
-            if base.split(".")[0] != PACKAGE or alias.name == "*":
-                if alias.name != "*":
-                    self.bind(bound, OTHER)
-                continue
-            target = f"{base}.{alias.name}"
-            own = base == self.own or target == self.own
-            if not own and (any(is_private(part) for part in base.split(".")) or is_private(alias.name)):
-                self.refused.append(f"from {base} import {alias.name}")
-            self.bind(bound, ("module", target) if package_module(target) else OTHER)
-
-    def visit_Global(self, node):
-        self.scope.globals.update(node.names)
-
-    def visit_Nonlocal(self, node):
-        self.scope.nonlocals.update(node.names)
-
-    def visit_Assign(self, node):
-        self.visit(node.value)
-        for target in node.targets:
-            if isinstance(target, ast.Name):
-                self.bind(target.id, ("alias", node.value, self.scope))
-                self.visit(target)
-            else:
-                self.bind_target(target)
-
-    def visit_AnnAssign(self, node):
-        if node.value is not None:
-            self.visit(node.value)
-        self.visit(node.annotation)
-        if isinstance(node.target, ast.Name) and node.value is not None:
-            self.bind(node.target.id, ("alias", node.value, self.scope))
-            self.visit(node.target)
-        else:
-            self.bind_target(node.target)
-
-    def visit_AugAssign(self, node):
-        self.visit(node.value)
-        self.bind_target(node.target)
-
-    def visit_For(self, node):
-        self.visit(node.iter)
-        self.bind_target(node.target)
-        for item in node.body + node.orelse:
-            self.visit(item)
-
-    visit_AsyncFor = visit_For
-
-    def visit_withitem(self, node):
-        self.visit(node.context_expr)
-        if node.optional_vars is not None:
-            self.bind_target(node.optional_vars)
-
-    def visit_ExceptHandler(self, node):
-        if node.type is not None:
-            self.visit(node.type)
-        if node.name:
-            self.bind(node.name, OTHER)
-        for item in node.body:
-            self.visit(item)
-
-    def visit_NamedExpr(self, node):
-        self.visit(node.value)
-        self.bind(node.target.id, OTHER, self.scope.function_scope())
-
-    def visit_Delete(self, node):
-        for target in node.targets:
-            self.bind_target(target)
-
-    def visit_MatchAs(self, node):
-        if node.name:
-            self.bind(node.name, OTHER)
-        self.generic_visit(node)
-
-    def visit_MatchStar(self, node):
-        if node.name:
-            self.bind(node.name, OTHER)
-        self.generic_visit(node)
-
-    def visit_MatchMapping(self, node):
-        if node.rest:
-            self.bind(node.rest, OTHER)
-        self.generic_visit(node)
-
-    def function(self, node, arguments, body):
-        for default in arguments.defaults + [item for item in arguments.kw_defaults if item is not None]:
-            self.visit(default)
-
-        def inside():
-            for argument in arguments.posonlyargs + arguments.args + arguments.kwonlyargs + \
-                    [item for item in (arguments.vararg, arguments.kwarg) if item is not None]:
-                self.bind(argument.arg, OTHER)
-            for item in (body if isinstance(body, list) else [body]):
-                self.visit(item)
-        self.within("function", node, inside, body if isinstance(body, list) else ())
-
-    def visit_FunctionDef(self, node):
-        for decorator in node.decorator_list:
-            self.visit(decorator)
-        self.bind(node.name, OTHER)
-        self.function(node, node.args, node.body)
-
-    visit_AsyncFunctionDef = visit_FunctionDef
-
-    def visit_Lambda(self, node):
-        self.function(node, node.args, node.body)
-
-    def visit_ClassDef(self, node):
-        for item in node.decorator_list + node.bases + [keyword.value for keyword in node.keywords]:
-            self.visit(item)
-        self.bind(node.name, OTHER)
-        self.within("class", node, lambda: [self.visit(item) for item in node.body], node.body)
-
-    def comprehension(self, node, elements):
-        self.visit(node.generators[0].iter)
-
-        def inside():
-            for index, generator in enumerate(node.generators):
-                if index:
-                    self.visit(generator.iter)
-                self.bind_target(generator.target)
-                for condition in generator.ifs:
-                    self.visit(condition)
-            for element in elements:
-                self.visit(element)
-        self.within("comprehension", node, inside)
-
-    def visit_ListComp(self, node):
-        self.comprehension(node, [node.elt])
-
-    visit_SetComp = visit_GeneratorExp = visit_ListComp
-
-    def visit_DictComp(self, node):
-        self.comprehension(node, [node.key, node.value])
+def _text(node):
+    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
 
 def _argument(call, index: int, keyword: str):
-    """The node a call passes for a parameter, by keyword or by position."""
+    """The node a call passes for a parameter, by keyword or by position; None when absent or behind a star."""
     for item in call.keywords:
         if item.arg == keyword:
             return item.value
+        if item.arg is None:
+            return None
     positional = []
     for item in call.args:
         if isinstance(item, ast.Starred):
@@ -1029,125 +1235,52 @@ def _argument(call, index: int, keyword: str):
     return positional[index] if len(positional) > index else None
 
 
-def _text(node):
-    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+class _Certainty:
+    """What a name certainly denotes: a module only when every binding of it in the file binds that same module."""
 
+    def __init__(self, tree):
+        self.bindings = _bindings(tree)
+        self.cache: dict[str, object] = {}
 
-class _Resolver:
-    """What a name or expression denotes at a use site, by Python's rules for local and enclosing names. Function
-    scopes are flow-insensitive, except that a function writing a global or nonlocal name sees its own earlier
-    definite writes; class bodies resolve in statement order."""
-
-    def __init__(self, binder: _Binder):
-        self.binder = binder
-        self.ambiguous: list[str] = []
-
-    def meaning_of(self, binding: _Binding, seen: frozenset):
-        meaning = binding.meaning
-        if meaning[0] != "alias":
-            return meaning
-        key = id(meaning[1])
-        if key in seen:
+    def name(self, name: str, seen: frozenset = frozenset()):
+        if name in self.cache:
+            return self.cache[name]
+        if name not in self.bindings:
+            return ("builtin", name) if name in BUILTIN_NAMES else OTHER
+        if name in seen:
             return OTHER
-        return self.expression(meaning[1], meaning[2], seen | {key}, binding.position)
+        meanings = set()
+        for binding in self.bindings[name]:
+            meanings.add(
+                self.expression(binding[1], seen | {name}) if binding[0] == "alias" else binding
+            )
+        meaning = meanings.pop() if len(meanings) == 1 else OTHER
+        if meaning[0] not in ("module", "import_module", "__import__"):
+            meaning = OTHER
+        if not seen:
+            self.cache[name] = meaning
+        return meaning
 
-    def merge(self, meanings, name: str):
-        meanings = set(meanings)
-        if len(meanings) == 1:
-            return meanings.pop()
-        if any(meaning[0] == "module" or meaning in IMPORTERS or meaning == AMBIGUOUS for meaning in meanings):
-            self.ambiguous.append(name)
-            return AMBIGUOUS
-        return OTHER
+    def uncertain(self) -> list[str]:
+        """Names bound to a module somewhere and to something else elsewhere, about which the check says nothing."""
+        out = []
+        for name, bindings in self.bindings.items():
+            meanings = {
+                self.expression(binding[1], frozenset({name})) if binding[0] == "alias" else binding
+                for binding in bindings
+            }
+            if (
+                any(meaning[0] in ("module", "import_module", "__import__") for meaning in meanings)
+                and self.name(name) == OTHER
+            ):
+                out.append(name)
+        return sorted(out)
 
-    def everything(self, scope: _Scope, name: str, seen: frozenset):
-        return self.merge([self.meaning_of(binding, seen) for binding in scope.bindings[name]], name)
-
-    def in_order(self, bindings, position, fallback, name: str, seen: frozenset):
-        """The binding in effect at `position` among statements that run in order. A later binding is never used;
-        one inside a nested block may not have run, so it is merged with what came before it."""
-        earlier = [binding for binding in bindings if binding.position < position]
-        definite = [binding for binding in earlier if binding.direct]
-        if definite:
-            last = max(definite, key=lambda binding: binding.position)
-            chosen = [last] + [binding for binding in earlier if not binding.direct and binding.position > last.position]
-            return self.merge([self.meaning_of(binding, seen) for binding in chosen], name)
-        if not earlier:
-            return fallback()
-        return self.merge([self.meaning_of(binding, seen) for binding in earlier] + [fallback()], name)
-
-    def enclosing(self, scope: _Scope, name: str, seen: frozenset):
-        scope = scope.parent
-        while scope is not None:
-            if scope.kind != "class" and name in scope.bindings:
-                return self.everything(scope, name, seen)
-            scope = scope.parent
-        return BUILTIN
-
-    def name(self, scope: _Scope, name: str, seen: frozenset = frozenset(), position=(0, 0)):
-        if name in scope.globals or name in scope.nonlocals:
-            target = scope.target_of(name)
-            own = [binding for binding in target.bindings[name] if binding.writer is scope]
-
-            def whole():
-                if name in target.bindings:
-                    return self.everything(target, name, seen)
-                return BUILTIN if name in scope.globals else OTHER
-            return self.in_order(own, position, whole, name, seen) if own else whole()
-        if scope.kind == "class" and name in scope.bindings:
-            return self.in_order(scope.bindings[name], position, lambda: self.enclosing(scope, name, seen), name,
-                                 seen)
-        if name in scope.bindings:
-            return self.everything(scope, name, seen)
-        return self.enclosing(scope, name, seen)
-
-    def imported(self, call, scope: _Scope, seen: frozenset, position):
-        """("resolved", imported module, module the call returns), ("deferred", None, None), or None for a call that
-        is not import_module or __import__."""
-        function = self.expression(call.func, scope, seen, position)
-        if function not in IMPORTERS and not (isinstance(call.func, ast.Name) and call.func.id == "__import__" and
-                                              function == BUILTIN):
-            return None
-        deferred = ("deferred", None, None)
-        if function == IMPORT_MODULE:
-            name = _text(_argument(call, 0, "name"))
-            if name is None:
-                return deferred
-            if not name.startswith("."):
-                return ("resolved", name, name)
-            package = _text(_argument(call, 1, "package"))
-            stripped = name.lstrip(".")
-            if package is None:
-                return deferred
-            parts, level = package.split("."), len(name) - len(stripped)
-            if level - 1 >= len(parts):
-                return deferred
-            dotted = ".".join(parts[: len(parts) - (level - 1)] + ([stripped] if stripped else []))
-            return ("resolved", dotted, dotted)
-        name = _text(_argument(call, 0, "name"))
-        level_node = _argument(call, 4, "level")
-        if name is None or (level_node is not None and not (isinstance(level_node, ast.Constant) and
-                                                             type(level_node.value) is int)):
-            return deferred
-        level = 0 if level_node is None else level_node.value
-        if level:
-            namespace = _argument(call, 1, "globals")
-            if not (isinstance(namespace, ast.Call) and isinstance(namespace.func, ast.Name) and
-                    namespace.func.id == "globals" and self.name(scope, "globals", seen, position) == BUILTIN):
-                return deferred
-            dotted = self.binder.absolute(name or None, level)
-        else:
-            dotted = name
-        fromlist = _argument(call, 3, "fromlist")
-        empty = fromlist is None or (isinstance(fromlist, ast.Constant) and not fromlist.value) or \
-            (isinstance(fromlist, (ast.List, ast.Tuple)) and not fromlist.elts)
-        return ("resolved", dotted, dotted.split(".")[0] if empty else dotted)
-
-    def expression(self, node, scope: _Scope, seen: frozenset = frozenset(), position=(0, 0)):
+    def expression(self, node, seen: frozenset = frozenset()):
         if isinstance(node, ast.Name):
-            return self.name(scope, node.id, seen, position)
+            return self.name(node.id, seen)
         if isinstance(node, ast.Attribute):
-            base = self.expression(node.value, scope, seen, position)
+            base = self.expression(node.value, seen)
             if base == ("module", "importlib") and node.attr == "import_module":
                 return IMPORT_MODULE
             if base == ("module", "builtins") and node.attr == "__import__":
@@ -1156,98 +1289,196 @@ class _Resolver:
                 return ("module", f"{base[1]}.{node.attr}")
             return OTHER
         if isinstance(node, ast.Call):
-            imported = self.imported(node, scope, seen, position)
-            if imported and imported[0] == "resolved" and package_module(imported[2]):
+            imported = self.imported(node, seen)
+            if imported is not None and imported[2] is not None and package_module(imported[2]):
                 return ("module", imported[2])
         return OTHER
+
+    def importer(self, call, seen: frozenset = frozenset()):
+        function = self.expression(call.func, seen)
+        if function == ("builtin", "__import__"):
+            return DUNDER_IMPORT
+        return function if function in (IMPORT_MODULE, DUNDER_IMPORT) else None
+
+    def imported(self, call, seen: frozenset = frozenset()):
+        """For an import_module or __import__ call with literal arguments: (module imported, fromlist entries, module
+        the call returns for a binding, which only an absolute literal name gives). None when it is not such a call
+        or an argument that matters is not literal."""
+        importer = self.importer(call, seen)
+        if importer is None:
+            return None
+        name = _text(_argument(call, 0, "name"))
+        if name is None:
+            return None
+        if importer == IMPORT_MODULE:
+            if not name.startswith("."):
+                return (name, (), name)
+            package = _text(_argument(call, 1, "package"))
+            if package is None:
+                return None
+            stripped, level = name.lstrip("."), len(name) - len(name.lstrip("."))
+            parts = package.split(".")
+            if level - 1 >= len(parts):
+                return None
+            return (
+                ".".join(parts[: len(parts) - (level - 1)] + ([stripped] if stripped else [])),
+                (),
+                None,
+            )
+        level_node = _argument(call, 4, "level")
+        if level_node is not None and not (
+            isinstance(level_node, ast.Constant) and type(level_node.value) is int
+        ):
+            return None
+        level = 0 if level_node is None else level_node.value
+        fromlist_node = _argument(call, 3, "fromlist")
+        if fromlist_node is None or (
+            isinstance(fromlist_node, ast.Constant) and fromlist_node.value is None
+        ):
+            fromlist = ()
+        elif isinstance(fromlist_node, (ast.List, ast.Tuple)) and all(
+            _text(item) is not None for item in fromlist_node.elts
+        ):
+            fromlist = tuple(item.value for item in fromlist_node.elts)
+        else:
+            return None
+        if level:
+            namespace = _argument(call, 1, "globals")
+            anchor = None
+            if isinstance(namespace, ast.Dict):
+                for key, value in zip(namespace.keys, namespace.values, strict=True):
+                    if _text(key) == "__package__":
+                        anchor = _text(value)
+            if anchor is None:
+                return None
+            parts = anchor.split(".")
+            if level - 1 >= len(parts):
+                return None
+            return (
+                ".".join(parts[: len(parts) - (level - 1)] + ([name] if name else [])),
+                fromlist,
+                None,
+            )
+        return (name, fromlist, name if fromlist else name.split(".")[0])
 
 
 def _analysis(source: str, own: str = UNIT_MODULE):
     tree = ast.parse(source)
-    binder = _Binder(own, tree)
-    for item in tree.body:
-        binder.visit(item)
-    resolver = _Resolver(binder)
-    found = list(binder.refused)
+    certain = _Certainty(tree)
+    found = []
 
-    def position(node):
-        statement = binder.statement_of.get(id(node))
-        return (statement.lineno, statement.col_offset) if statement is not None else (0, 0)
+    def project_private(dotted: str) -> bool:
+        parts = dotted.split(".")
+        return parts[0] == PACKAGE and dotted != own and any(is_private(part) for part in parts)
 
-    def other_module(node, scope):
-        meaning = resolver.expression(node, scope, frozenset(), position(node))
-        if meaning[0] == "module" and meaning[1] != own and meaning[1].split(".")[0] == PACKAGE and \
-                package_module(meaning[1]):
+    def dependency(node):
+        meaning = certain.expression(node)
+        if meaning[0] == "module" and meaning[1].split(".")[0] == PACKAGE and meaning[1] != own:
             return meaning[1]
         return None
 
-    def private_constant(node) -> bool:
-        return _text(node) is not None and is_private(node.value)
+    def builtin(node, name: str) -> bool:
+        return isinstance(node, ast.Name) and certain.name(node.id) == ("builtin", name)
 
-    def builtin(node, scope, name: str) -> bool:
-        return isinstance(node, ast.Name) and node.id == name and \
-            resolver.name(scope, name, frozenset(), position(node)) == BUILTIN
-
-    def namespace_module(node, scope):
+    def namespace_module(node):
         # vars(M) or M.__dict__
-        if isinstance(node, ast.Call) and builtin(node.func, scope, "vars") and node.args:
-            return other_module(node.args[0], scope)
+        if isinstance(node, ast.Call) and builtin(node.func, "vars") and node.args:
+            return dependency(node.args[0])
         if isinstance(node, ast.Attribute) and node.attr == "__dict__":
-            return other_module(node.value, scope)
+            return dependency(node.value)
         return None
 
+    def private_text(node) -> bool:
+        return _text(node) is not None and is_private(node.value)
+
     for node in ast.walk(tree):
-        scope = binder.scope_of.get(id(node))
-        if scope is None:
-            continue
-        if isinstance(node, ast.Attribute) and is_private(node.attr):
-            module = other_module(node.value, scope)
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name != own and project_private(alias.name):
+                    found.append(f"import {alias.name}")
+        elif isinstance(node, ast.ImportFrom):
+            base = _relative_base(node.module, node.level)
+            if base is None or base.split(".")[0] != PACKAGE or base == own:
+                continue
+            for alias in node.names:
+                if project_private(base) or (alias.name != "*" and is_private(alias.name)):
+                    found.append(f"from {base} import {alias.name}")
+        elif isinstance(node, ast.Attribute) and is_private(node.attr):
+            module = dependency(node.value)
             if module:
                 found.append(f"{module}.{node.attr}")
+        elif (
+            isinstance(node, ast.Subscript)
+            and private_text(node.slice)
+            and namespace_module(node.value)
+        ):
+            found.append(
+                f"{namespace_module(node.value)} namespace [{cast(ast.Constant, node.slice).value!r}]"
+            )
         elif isinstance(node, ast.Call):
             function = node.func
-            if (builtin(function, scope, "getattr") or builtin(function, scope, "hasattr")) and \
-                    len(node.args) >= 2 and private_constant(node.args[1]):
-                module = other_module(node.args[0], scope)
-                if module:
-                    found.append(f"getattr({module}, {node.args[1].value!r})")
-            if isinstance(function, ast.Attribute) and function.attr == "get" and node.args and \
-                    private_constant(node.args[0]) and namespace_module(function.value, scope):
-                found.append(f"{namespace_module(function.value, scope)} namespace get {node.args[0].value!r}")
-            imported = resolver.imported(node, scope, frozenset(), position(node))
-            if imported and imported[0] == "resolved":
-                parts = imported[1].split(".")
-                if parts[0] == PACKAGE and imported[1] != own and any(is_private(part) for part in parts):
-                    found.append(f"import of {imported[1]!r}")
-        elif isinstance(node, ast.Subscript) and private_constant(node.slice) and namespace_module(node.value, scope):
-            found.append(f"{namespace_module(node.value, scope)} namespace [{node.slice.value!r}]")
-    return found, sorted(set(resolver.ambiguous))
+            if (
+                any(
+                    builtin(function, name) for name in ("getattr", "hasattr", "setattr", "delattr")
+                )
+                and len(node.args) >= 2
+                and private_text(node.args[1])
+                and dependency(node.args[0])
+            ):
+                found.append(
+                    f"{cast(ast.Name, function).id}({dependency(node.args[0])}, "
+                    f"{cast(ast.Constant, node.args[1]).value!r})"
+                )
+            if (
+                isinstance(function, ast.Attribute)
+                and function.attr == "get"
+                and node.args
+                and private_text(node.args[0])
+                and namespace_module(function.value)
+            ):
+                found.append(
+                    f"{namespace_module(function.value)} namespace get {cast(ast.Constant, node.args[0]).value!r}"
+                )
+            imported = certain.imported(node)
+            if imported is not None:
+                module, fromlist, _ = imported
+                if project_private(module):
+                    found.append(f"import of {module!r}")
+                elif module.split(".")[0] == PACKAGE and module != own:
+                    found.extend(
+                        f"import of {entry!r} from {module!r}"
+                        for entry in fromlist
+                        if is_private(entry)
+                    )
+    return found, certain.uncertain()
 
 
 def private_package_accesses(source: str, own: str = UNIT_MODULE) -> list[str]:
-    """Each place `source` reaches a private name of another module of the package (R6).
+    """Each place `source` certainly reaches a private name of another module of the package (R6).
 
-    Names resolve within Python's lexical scopes. A name denotes a dependency module only where its bindings in effect
-    are imports of that module, simple assignments of a name, qualified chain, or literal import call that denotes it,
-    or that chain or call itself; any other binding (a parameter, an assignment of anything else, an except, for, or
-    with target, a walrus, a def or class, a comprehension variable, a match capture, an import of something else)
-    makes it an ordinary value. Function bodies are flow-insensitive: a name bound anywhere in a function is local
-    throughout it, except that a function that writes a global or nonlocal name sees its own earlier definite writes.
-    Class bodies resolve in statement order, never from a later binding. A name bound both ways is ambiguous and is not
-    refused (Residuals).
+    The check needs no model of scope or control flow. A name certainly denotes a dependency module only when every
+    binding of it anywhere in the file binds that module: an import of it, a simple assignment of a name or a fully
+    qualified `activity_tracker_portal.<module>` chain that certainly denotes it, or an assignment of a literal
+    absolute `import_module` or `__import__` call. Any other binding of the name anywhere (a parameter, an assignment
+    or augmented assignment of anything else, a for, with, except, or walrus target, a def or class, a comprehension
+    variable, a match capture, `del`, a global or nonlocal declaration, an import of anything else) makes it
+    uncertain, and the check says nothing about it.
 
-    The check refuses an import of a `_`-prefixed name or module from the package; a `_`-prefixed attribute on an
-    expression denoting another package module; `getattr` or `hasattr` with a constant `_`-prefixed name,
-    `vars(...)[...]`, `vars(...).get`, `__dict__[...]`, or `__dict__.get` on one; and an `importlib.import_module` or
-    `__import__` call, by any alias, with a literal private package module, passed by position or keyword and with a
-    relative name resolved against its literal package. A relative name whose package is not literal is left to
-    review. The unit's own names are allowed. Names computed at run time and lookups through `sys.modules` are not
-    visible here (Residuals)."""
+    The check refuses: a `_`-prefixed attribute on a certain dependency module, or fully qualified; `getattr`,
+    `hasattr`, `setattr`, or `delattr` with a literal `_`-prefixed name on one; `vars(...)[...]`, `vars(...).get`,
+    `__dict__[...]`, or `__dict__.get` with a literal `_`-prefixed key on one; a static import of a `_`-prefixed name or
+    module from the package, relative imports resolving against the package; and an `import_module` or `__import__`
+    call through a certain alias, with literal arguments, that imports a private project module or names a private
+    entry in a literal `fromlist`. A relative name resolves against its literal package anchor, or for `__import__`
+    against a literal `globals` dictionary's `__package__`. Imports from the unit's own module are allowed.
+
+    Everything else is left to implementation review (Residuals): uncertain names, non-literal arguments and anchors,
+    star imports, and `exec` or `eval`; and names computed at run time or reached through `sys.modules`."""
     return _analysis(source, own)[0]
 
 
-def ambiguous_package_bindings(source: str, own: str = UNIT_MODULE) -> list[str]:
-    """Names the checker left unresolved because they may be bound both to a module and to something else."""
+def uncertain_package_names(source: str, own: str = UNIT_MODULE) -> list[str]:
+    """Names bound to a module somewhere and to something else elsewhere in the file: left to implementation review."""
     return _analysis(source, own)[1]
 
 
@@ -1286,8 +1517,6 @@ PRIVATE_ACCESS_SOURCES = (
     "from . import summary_contract as first\nsecond = first\nthird = second\nthird._digest(b'')",
     "from . import summary_contract\nclass Reader:\n    contract = summary_contract\n    found = contract._encode",
     "from . import summary_contract\ndef outer():\n    def inner():\n        return summary_contract._encode\n    return inner",
-    "from . import summary_contract\ndef read():\n    global alias\n    alias = summary_contract\n"
-    "alias = summary_contract\nalias._encode",
     # Literal dynamic imports, by keyword, through the built-in importer, and as assignments (Gate B round 3: Heart
     # Rate M01 and M02, Weight X12 and X18, Steps literal-private-keyword).
     "from importlib import import_module\ndef read():\n"
@@ -1296,7 +1525,6 @@ PRIVATE_ACCESS_SOURCES = (
     "from builtins import __import__ as _load\ndef read():\n    _load('activity_tracker_portal._interpret_projection_json')",
     "import builtins\nbuiltins.__import__('activity_tracker_portal._interpret_projection_json')",
     "import importlib\nimportlib.import_module(package='activity_tracker_portal', name='._interpret_projection_json')",
-    "__import__('_interpret_projection_json', globals(), None, (), 1)",
     "from importlib import import_module as _load_module\n"
     "_private = _load_module(name='activity_tracker_portal._interpret_projection_json')",
     "from importlib import import_module as _load_module\n_shared = _load_module(name='activity_tracker_portal.summary_contract')\n"
@@ -1306,14 +1534,15 @@ PRIVATE_ACCESS_SOURCES = (
     # A class body after its own import of the dependency; global and nonlocal writes in the function that uses them
     # (Gate B round 3: Sleep).
     "class _Tools:\n    from . import summary_contract as reader\n    found = reader._encode",
-    "def read(given):\n    reader = None\n    def normalize():\n        nonlocal reader\n"
-    "        from . import summary_contract as reader\n        return reader._condition_names(given)\n    return normalize()",
-    "from . import summary_contract as _summary\ndef read(given):\n    reader = None\n    def normalize():\n"
-    "        nonlocal reader\n        reader = _summary\n        return reader._condition_names(given)\n    return normalize()",
-    "reader = None\ndef read(given):\n    global reader\n    from . import summary_contract as reader\n"
-    "    return reader._condition_names(given)",
-    "from . import summary_contract as _summary\nreader = None\ndef read(given):\n    global reader\n    reader = _summary\n"
-    "    return reader._condition_names(given)",
+    # Gate B round 4: a literal private entry in the built-in importer's fromlist (Heart Rate D06), a literal module
+    # assignment (D17), the attribute setters, and a relative __import__ anchored by a literal globals dictionary.
+    "def read():\n    __import__('activity_tracker_portal', fromlist=('_interpret_projection_json',))",
+    "_shared = __import__('activity_tracker_portal.summary_contract', fromlist=['_encode'])",
+    "def read(data):\n    from importlib import import_module\n"
+    "    shared = import_module(name='activity_tracker_portal.summary_contract')\n    return shared._digest(data)",
+    "from . import summary_contract\nsetattr(summary_contract, '_encode', None)",
+    "from . import summary_contract\ndelattr(summary_contract, '_encode')",
+    "__import__('_interpret_projection_json', {'__package__': 'activity_tracker_portal'}, None, (), 1)",
 )
 PUBLIC_ACCESS_SOURCES = (
     "from . import summary_contract\nsummary_contract.build_summary",
@@ -1367,7 +1596,27 @@ PUBLIC_ACCESS_SOURCES = (
     "        return reader._read(text)\n    return parse()",
     "from . import summary_contract as _summary\nclass _Decimal:\n    def _read(self, text):\n        return text\n"
     "reader = _summary\ndef read(text):\n    global reader\n    reader = _Decimal()\n    return reader._read(text)",
-    # A name bound to a module on one path and to something else on another is ambiguous: deferred to review.
+    # Gate B round 4: names bound to the dependency and to the unit's own helper are uncertain, so these conforming
+    # sources are left to review whatever their scope and order (Heart Rate D01, D03, D04, D05); a relative import of
+    # the unit's own module (Steps 2, Sleep 2).
+    "from . import summary_contract as _S\nclass _LocalReader:\n    @staticmethod\n    def _digest(data):\n"
+    "        return data\ndef digest(data):\n    reader = None\n    def select():\n        nonlocal reader\n"
+    "        reader = _LocalReader\n    def calculate():\n        nonlocal reader\n        reader = _S\n        select()\n"
+    "        return reader._digest(data)\n    return calculate()",
+    "from . import summary_contract as _S\nclass _LocalReader:\n    @staticmethod\n    def _digest(data):\n"
+    "        return data\nreader = None\ndef choose():\n    def select():\n        global reader\n"
+    "        reader = _LocalReader\n    def calculate():\n        global reader\n        reader = _S\n        select()\n"
+    "        return reader._digest\n    return calculate()",
+    "from . import summary_contract as _S\nclass _LocalReader:\n    @staticmethod\n    def _digest(data):\n"
+    "        return data\ndef digest(data):\n    reader = _S\n    def middle():\n        def configure():\n"
+    "            nonlocal reader\n            reader = _LocalReader\n        configure()\n    middle()\n"
+    "    return reader._digest(data)",
+    "from . import summary_contract as _S\nclass _LocalReader:\n    @staticmethod\n    def _digest(data):\n"
+    "        return data\nreader = _LocalReader\ndef digest(data):\n    reader = _S\n    class _Choice:\n"
+    "        digest = staticmethod(reader._digest)\n        reader = None\n    return _Choice.digest(data)",
+    "from importlib import import_module\nimport_module('.compose_heart_rate_range', 'activity_tracker_portal')",
+    "__import__('compose_heart_rate_range', {'__package__': 'activity_tracker_portal'}, None, ('_read',), 1)",
+    # A name bound to a module on one path and to something else on another is uncertain: deferred to review.
     "from . import summary_contract\ndef read(flag):\n    reader = summary_contract if flag else None\n"
     "    return reader._encode",
     "from . import summary_contract\ndef read(flag):\n    if flag:\n        reader = summary_contract\n    else:\n"
@@ -1375,10 +1624,37 @@ PUBLIC_ACCESS_SOURCES = (
 )
 
 
+# Sources that do reach a private dependency name at run time, but only through a name the file binds to a module and
+# to something else, or through an anchor that is not literal. The check says nothing about them; they are left to
+# implementation review (Residuals). Rounds 2 and 3 refused them by modelling scope and flow, which Gate B round 4
+# replaced with the certainty-only rule.
+DEFERRED_SOURCES = (
+    "from . import summary_contract\ndef read():\n    global alias\n    alias = summary_contract\n"
+    "alias = summary_contract\nalias._encode",
+    "__import__('_interpret_projection_json', globals(), None, (), 1)",
+    "def read(given):\n    reader = None\n    def normalize():\n        nonlocal reader\n"
+    "        from . import summary_contract as reader\n        return reader._condition_names(given)\n    return normalize()",
+    "from . import summary_contract as _summary\ndef read(given):\n    reader = None\n    def normalize():\n"
+    "        nonlocal reader\n        reader = _summary\n        return reader._condition_names(given)\n    return normalize()",
+    "reader = None\ndef read(given):\n    global reader\n    from . import summary_contract as reader\n"
+    "    return reader._condition_names(given)",
+    "from . import summary_contract as _summary\nreader = None\ndef read(given):\n    global reader\n    reader = _summary\n"
+    "    return reader._condition_names(given)",
+    # Heart Rate D02: a nonlocal reader switched by a call to the dependency.
+    "from . import summary_contract as _S\nclass _LocalReader:\n    @staticmethod\n    def _digest(data):\n"
+    "        return data\ndef digest(data):\n    reader = None\n    def select():\n        nonlocal reader\n"
+    "        reader = _S\n    def calculate():\n        nonlocal reader\n        reader = _LocalReader\n        select()\n"
+    "        return reader._digest(data)\n    return calculate()",
+)
+
+
 # ---- Caller code that raises (R11) ----
+
 
 class NamedFailure(str):
     """A failure-name lookalike that also carries caller-owned data."""
+
+    marker: str
 
 
 class CallerFailure(BaseException):
@@ -1413,21 +1689,37 @@ class RaisingIterable:
 
 def module_exception_classes() -> list[type]:
     """The exception classes the unit's module defines, public and private."""
-    return [value for value in vars(unit).values()
-            if isinstance(value, type) and issubclass(value, BaseException) and value.__module__ == unit.__name__]
+    return [
+        value
+        for value in vars(unit).values()
+        if isinstance(value, type)
+        and issubclass(value, BaseException)
+        and value.__module__ == unit.__name__
+    ]
 
 
 # How an exception is built depends on what its class is, not on its ancestry (R11). A class private to the unit, or a
 # synthetic subclass of one, is allocated by its own built-in allocator, even when it derives from the public failure.
 # Only the documented published classes, and synthetic subclasses of them, use the documented constructor, which takes a
 # valid failure name. Arguments are set and read back through the base exception's own descriptor.
-DOCUMENTED = ((RangeSummaryFailure, "range-input-invalid"), (SummaryContractFailure, "summary-input-invalid"),
-              (HeartRateRangeFailure, INVALID))
+# The base exception's own `args` descriptor, the very object `BaseException.args` names, typed for the checker:
+# arguments are set and read through it, never through a class's own `args`.
+BASE_ARGS: Any = vars(BaseException)["args"]
+
+# The published vocabulary of each documented class, by name, from each module's published FAILURES constant.
+DOCUMENTED = (
+    (RangeSummaryFailure, range_summary_contract.FAILURES),
+    (SummaryContractFailure, summary_contract.FAILURES),
+    (HeartRateRangeFailure, FAILURES),
+)
 
 
 def implementation_private(cls: type) -> bool:
     """Whether `cls` is, or derives from, a class private to the unit's module."""
-    return any(klass.__module__ == unit.__name__ and klass.__name__.startswith("_") for klass in cls.__mro__)
+    return any(
+        klass.__module__ == unit.__name__ and klass.__name__.startswith("_")
+        for klass in cls.__mro__
+    )
 
 
 def allocate(cls: type):
@@ -1441,81 +1733,96 @@ def allocate(cls: type):
     raise TypeError(f"no built-in allocator for {cls.__name__}")
 
 
-def stored_failure(value) -> bool:
-    """Whether `value` stores a `failure` attribute in its instance dictionary, so it can be replaced or removed. A
-    representation that keeps the name only in `args`, or exposes it as a read-only property, does not."""
-    try:
-        return "failure" in object.__getattribute__(value, "__dict__")
-    except AttributeError:
-        return False
-
-
 def forge(cls: type, *args):
     """An instance of `cls` whose base `args` are exactly `args`, checked to be of that exact type.
 
-    A documented published class, or a synthetic subclass of one, is built through its documented constructor with a
-    valid failure name; its `args` are then set through the base descriptor, and a stored `failure` attribute, where the
-    representation has one, is set to a single argument or removed. Any other class, the unit's private refusal and its
-    subclasses included, is allocated without its own `__new__` or `__init__`."""
-    documented = None if implementation_private(cls) else \
-        next((name for base, name in DOCUMENTED if issubclass(cls, base)), None)
-    if documented is not None:
-        value = cls(documented)
-        BaseException.args.__set__(value, args)
-        if stored_failure(value):
-            if len(args) == 1:
-                object.__setattr__(value, "failure", args[0])
-            else:
-                object.__delattr__(value, "failure")
+    A documented published class, or a synthetic subclass of one, is built only through its documented constructor,
+    with a failure name from its published vocabulary: the one given, when `args` is exactly that name, and otherwise
+    the vocabulary's first, after which `args` are installed through the base descriptor. No other attribute is
+    touched. Any other class, the unit's private refusal and its subclasses included, is allocated without its own
+    `__new__` or `__init__`."""
+    vocabulary = (
+        None
+        if implementation_private(cls)
+        else next((names for base, names in DOCUMENTED if issubclass(cls, base)), None)
+    )
+    if vocabulary is not None:
+        named = len(args) == 1 and type(args[0]) is str and args[0] in vocabulary
+        value = cls(args[0] if named else vocabulary[0])
+        BASE_ARGS.__set__(value, args)
     else:
         value = allocate(cls)
-        BaseException.args.__set__(value, args)
+        BASE_ARGS.__set__(value, args)
     if type(value) is not cls:
         raise TypeError(f"forging {cls.__name__} gave {type(value).__name__}")
-    if BaseException.args.__get__(value) != args:
+    if BASE_ARGS.__get__(value) != args:
         raise TypeError(f"forging {cls.__name__} did not keep its arguments")
     return value
 
 
 def recording_exception(base, calls: list):
     """An instance of a new subclass of `base` whose `__str__`, `__repr__`, `__getattribute__`, `__eq__`, `__hash__`,
-    `args`, and `__class__` record their use and raise. The unit may check its exact type and nothing else (R11)."""
+    `args`, and `__class__` record their use and raise. The unit may check its exact type and nothing else (R11).
+
+    The exception is built and initialized as a plain subclass first, so no constructor meets a hook; only then is its
+    class switched to the recording subclass, which adds nothing to the instance layout."""
+
     def record(name):
         def hook(*args, **kwargs):
             calls.append(name)
             raise ValueError(MARKER_TEXT)
+
         return hook
-    namespace = {name: record(name) for name in ("__str__", "__repr__", "__getattribute__", "__eq__", "__hash__")}
+
+    plain = type("Plain" + base.__name__, (base,), {})
+    value = forge(plain, MARKER_TEXT)
+    namespace = {
+        name: record(name)
+        for name in ("__str__", "__repr__", "__getattribute__", "__eq__", "__hash__")
+    }
     namespace["args"] = property(record("args"))
     namespace["__class__"] = property(record("__class__"))
-    subtype = type("Recording" + base.__name__, (base,), namespace)
-    value = forge(subtype, MARKER_TEXT)
-    assert not calls, calls
+    recording = type("Recording" + base.__name__, (plain,), namespace)
+    object.__setattr__(value, "__class__", recording)
+    if type(value) is not recording or calls:
+        raise TypeError(f"arming a recording {base.__name__} failed")
     return value
 
 
 def recording_object(calls: list):
     """An object whose `__str__`, `__repr__`, `__eq__`, `__hash__`, and `__getattribute__` record their use and raise."""
+
     def record(name):
         def hook(*args, **kwargs):
             calls.append(name)
             raise ValueError(MARKER_TEXT)
+
         return hook
-    subtype = type("RecordingPayload", (), {name: record(name) for name in (
-        "__str__", "__repr__", "__eq__", "__hash__", "__getattribute__")})
+
+    subtype = type(
+        "RecordingPayload",
+        (),
+        {
+            name: record(name)
+            for name in ("__str__", "__repr__", "__eq__", "__hash__", "__getattribute__")
+        },
+    )
     return object.__new__(subtype)
 
 
 def namespace_of(value) -> types.SimpleNamespace:
     """A duck-typed copy of a dataclass instance, over its public field list only."""
-    return types.SimpleNamespace(**{item.name: getattr(value, item.name) for item in dataclasses.fields(value)})
+    return types.SimpleNamespace(
+        **{item.name: getattr(value, item.name) for item in dataclasses.fields(value)}
+    )
 
 
 def plain(value):
     """A value rendered through its public dataclass fields, never through a dependency's own representation."""
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
-        return [type(value).__name__] + [[item.name, plain(getattr(value, item.name))]
-                                         for item in dataclasses.fields(value)]
+        return [type(value).__name__] + [
+            [item.name, plain(getattr(value, item.name))] for item in dataclasses.fields(value)
+        ]
     if isinstance(value, (tuple, list)):
         return [plain(item) for item in value]
     if isinstance(value, date):
@@ -1527,8 +1834,10 @@ def plain(value):
 
 def poisoned(base, attribute: str):
     """An instance of a new subclass of `base` whose `attribute` raises once read."""
+
     def explode(*args):
         raise ValueError(MARKER_TEXT)
+
     subtype = type("PoisonedFailure", (base,), {})
     value = forge(subtype, MARKER_TEXT)
     setattr(subtype, attribute, explode if attribute == "__str__" else property(explode))
@@ -1537,17 +1846,25 @@ def poisoned(base, attribute: str):
 
 # ---- Scenario shared by the determinism and purity tests ----
 
+
 def scenario_inputs() -> dict:
     """Valid ranges and refusals. Days are built before any call; explicit offsets only, so building them reads no
     time-zone data."""
-    derived_week = [derived_day(D - 3 * DAY, "group", ("refresh-failed",)), derived_day(D - 2 * DAY, "tie"),
-                    derived_day(D - DAY, "two-origins"), derived_day(D, "extremes", frozenset(PUBLICATION_NAMES[:4])),
-                    derived_day(D + 2 * DAY, "empty"), derived_day(D + 3 * DAY, "policy-excludes")]
+    derived_week = [
+        derived_day(D - 3 * DAY, "group", ("refresh-failed",)),
+        derived_day(D - 2 * DAY, "tie"),
+        derived_day(D - DAY, "two-origins"),
+        derived_day(D, "extremes", frozenset(PUBLICATION_NAMES[:4])),
+        derived_day(D + 2 * DAY, "empty"),
+        derived_day(D + 3 * DAY, "policy-excludes"),
+    ]
     rng = random.Random(SEED)
     month = range_summary_contract.preset_period(30, TODAY)
     specs = random_specs(rng, model_dates(month.first_date, month.last_date), 0.8, big=0.2)
-    generated = [make_day(spec, frozenset(spec.publication) if index % 2 else set(spec.publication))
-                 for index, spec in enumerate(specs)]
+    generated = [
+        make_day(spec, frozenset(spec.publication) if index % 2 else set(spec.publication))
+        for index, spec in enumerate(specs)
+    ]
     good = make_day(DaySpec(date(2026, 11, 23)))
     later = make_day(DaySpec(date(2026, 11, 25), "missing"))
     refused = [
@@ -1558,25 +1875,45 @@ def scenario_inputs() -> dict:
         (WEEK, [forged(good, derivation_version="derive-heart-rate-summary@2"), later]),
         (WEEK, [RangeDay(good.summary, iter(["conflicted"]))]),
     ]
-    return {"valid": [(custom(D - 3 * DAY, D + 3 * DAY), derived_week), (month, generated), (WEEK, [])],
-            "refused": refused, "defect": (WEEK, [good])}
+    return {
+        "valid": [(custom(D - 3 * DAY, D + 3 * DAY), derived_week), (month, generated), (WEEK, [])],
+        "refused": refused,
+        "defect": (WEEK, [good]),
+    }
 
 
 def render_population(population):
     if population is None:
         return None
-    return [[type(getattr(population, name)).__name__ for name in POPULATION_FIELDS],
-            population.sample_count, population.sum_beats_per_minute,
-            [population.mean_beats_per_minute.numerator, population.mean_beats_per_minute.denominator],
-            population.minimum_beats_per_minute, population.maximum_beats_per_minute, population.duplicate_groups,
-            population.duplicate_group_members]
+    return [
+        [type(getattr(population, name)).__name__ for name in POPULATION_FIELDS],
+        population.sample_count,
+        population.sum_beats_per_minute,
+        [population.mean_beats_per_minute.numerator, population.mean_beats_per_minute.denominator],
+        population.minimum_beats_per_minute,
+        population.maximum_beats_per_minute,
+        population.duplicate_groups,
+        population.duplicate_group_members,
+    ]
 
 
 def render(result: HeartRateRange) -> list:
-    return [type(result).__name__, result.composition_version, plain(result.range_summary),
-            [[entry.local_date.isoformat(), entry.primary_state, list(entry.evidence_conditions),
-              list(entry.publication_conditions), render_population(entry.population)] for entry in result.days],
-            render_population(result.population)]
+    return [
+        type(result).__name__,
+        result.composition_version,
+        plain(result.range_summary),
+        [
+            [
+                entry.local_date.isoformat(),
+                entry.primary_state,
+                list(entry.evidence_conditions),
+                list(entry.publication_conditions),
+                render_population(entry.population),
+            ]
+            for entry in result.days
+        ],
+        render_population(result.population),
+    ]
 
 
 def scenario_text(inputs: dict) -> str:
@@ -1605,14 +1942,21 @@ def run_python(code: str, env_updates: dict[str, str]) -> tuple[str, str]:
     env.update(env_updates)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(HERE), env.get("PYTHONPATH", "")]))
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, cwd=str(ROOT),
-                          timeout=600)
+    done = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        env=env,
+        cwd=str(ROOT),
+        timeout=600,
+    )
     if done.returncode != 0:
         raise AssertionError(f"subprocess failed ({done.returncode}):\n{done.stderr[-3000:]}")
     return done.stdout, done.stderr
 
 
 # ---- Health-data-free failures (R11) ----
+
 
 def referents(value) -> list:
     """The objects `value` holds, for the kinds of holder the walker can open (R11).
@@ -1624,12 +1968,25 @@ def referents(value) -> list:
     built-in iterators whose `__reduce__` names what they iterate. It cannot open itertools iterators, which lost
     `__reduce__` in Python 3.14, or other C-level objects that expose nothing (Residuals).
     """
-    if value is None or isinstance(value, (str, bytes, int, float, complex, type, types.ModuleType)):
+    if value is None or isinstance(
+        value, (str, bytes, int, float, complex, type, types.ModuleType)
+    ):
         return []
     if isinstance(value, dict):
         return [*value.keys(), *value.values()]
-    if isinstance(value, (list, tuple, set, frozenset, collections.deque, collections.abc.KeysView,
-                          collections.abc.ValuesView, collections.abc.ItemsView)):
+    if isinstance(
+        value,
+        (
+            list,
+            tuple,
+            set,
+            frozenset,
+            collections.deque,
+            collections.abc.KeysView,
+            collections.abc.ValuesView,
+            collections.abc.ItemsView,
+        ),
+    ):
         return list(value)
     if isinstance(value, types.GeneratorType):
         return [value.gi_frame]
@@ -1642,7 +1999,11 @@ def referents(value) -> list:
     if isinstance(value, types.TracebackType):
         return [value.tb_frame, value.tb_next]
     if isinstance(value, types.FunctionType):
-        return [*(value.__defaults__ or ()), *(value.__kwdefaults__ or {}).values(), *(value.__closure__ or ())]
+        return [
+            *(value.__defaults__ or ()),
+            *(value.__kwdefaults__ or {}).values(),
+            *(value.__closure__ or ()),
+        ]
     if isinstance(value, types.CellType):
         try:
             return [value.cell_contents]
@@ -1672,7 +2033,7 @@ def referents(value) -> list:
         out += list(vars(value).values())
     for klass in type(value).__mro__:
         slots = vars(klass).get("__slots__", ())
-        for name in ((slots,) if isinstance(slots, str) else slots):
+        for name in (slots,) if isinstance(slots, str) else slots:
             out.append(getattr(value, name, None))
     return out
 
@@ -1689,8 +2050,24 @@ def held(value, forbidden: set[int], seen: set[int], depth: int = 0) -> bool:
 
 # Strings the unit's own constants and dependencies may share with the input by interning; holding one says nothing
 # about the input.
-SHARED_TEXT = frozenset(STATE_NAMES + EVIDENCE_NAMES + PUBLICATION_NAMES + PERIOD_KIND_NAMES + STANDING_NAMES + (
-    HR_MEASURE, HR_RECORD_TYPE, DERIVE_V1, PROCESSOR_V1, SUMMARY_V1, RANGE_V1, "none", "iter", "next"))
+SHARED_TEXT = frozenset(
+    STATE_NAMES
+    + EVIDENCE_NAMES
+    + PUBLICATION_NAMES
+    + PERIOD_KIND_NAMES
+    + STANDING_NAMES
+    + (
+        HR_MEASURE,
+        HR_RECORD_TYPE,
+        DERIVE_V1,
+        PROCESSOR_V1,
+        SUMMARY_V1,
+        RANGE_V1,
+        "none",
+        "iter",
+        "next",
+    )
+)
 
 
 def input_objects(arguments: dict, extra=()) -> set[int]:
@@ -1698,7 +2075,11 @@ def input_objects(arguments: dict, extra=()) -> set[int]:
     objects = list(extra)
 
     def add(value, depth: int = 0) -> None:
-        if value is None or isinstance(value, (bool, type)) or (type(value) is int and -5 <= value <= 256):
+        if (
+            value is None
+            or isinstance(value, (bool, type))
+            or (type(value) is int and -5 <= value <= 256)
+        ):
             return
         if isinstance(value, str) and value in SHARED_TEXT:
             return
@@ -1725,8 +2106,14 @@ def input_objects(arguments: dict, extra=()) -> set[int]:
 
 
 def marker_spec(**changes) -> DaySpec:
-    return DaySpec(MARKER_DATE, "measured", MARKER_FIGURES, installation=MARKER_INSTALLATION, first_id=MARKER_RECORD,
-                   **changes)
+    return DaySpec(
+        MARKER_DATE,
+        "measured",
+        MARKER_FIGURES,
+        installation=MARKER_INSTALLATION,
+        first_id=MARKER_RECORD,
+        **changes,
+    )
 
 
 MARKER_PERIOD_FIRST = date(1987, 6, 1)
@@ -1734,12 +2121,24 @@ MARKER_PERIOD_FIRST = date(1987, 6, 1)
 
 def marker_arguments(**changes) -> dict:
     """Valid arguments carrying every marker, built fresh."""
-    earlier = make_day(DaySpec(MARKER_PERIOD_FIRST + DAY, "partial", MARKER_FIGURES,
-                               installation=MARKER_INSTALLATION, first_id=MARKER_RECORD + 10),
-                       ["refresh-failed", "conflicted"])
-    missing = make_day(DaySpec(MARKER_PERIOD_FIRST + 2 * DAY, "missing", installation=MARKER_INSTALLATION))
+    earlier = make_day(
+        DaySpec(
+            MARKER_PERIOD_FIRST + DAY,
+            "partial",
+            MARKER_FIGURES,
+            installation=MARKER_INSTALLATION,
+            first_id=MARKER_RECORD + 10,
+        ),
+        ["refresh-failed", "conflicted"],
+    )
+    missing = make_day(
+        DaySpec(MARKER_PERIOD_FIRST + 2 * DAY, "missing", installation=MARKER_INSTALLATION)
+    )
     marked = make_day(marker_spec(), ["superseded"])
-    arguments = {"period": custom(MARKER_PERIOD_FIRST, MARKER_DATE), "days": [earlier, missing, marked]}
+    arguments = {
+        "period": custom(MARKER_PERIOD_FIRST, MARKER_DATE),
+        "days": [earlier, missing, marked],
+    }
     arguments.update(changes)
     return arguments
 
@@ -1760,47 +2159,171 @@ def marker_failure_cases() -> list:
     cases = [
         ("days is text", INVALID, marker_arguments(days=MARKER_TEXT + "1987-06-05"), None, ()),
         ("days is a mapping", INVALID, marker_arguments(days={MARKER_DATE: marked}), None, ()),
-        ("period is a tuple", INVALID, marker_arguments(period=("custom", MARKER_PERIOD_FIRST, MARKER_DATE)), None,
-         ()),
-        ("period is inconsistent", INVALID, marker_arguments(period=RangePeriod("iso-week", MARKER_DATE,
-                                                                                MARKER_DATE)), None, ()),
-        ("date outside the period", INVALID, marker_arguments(period=custom(MARKER_PERIOD_FIRST, MARKER_DATE - DAY)),
-         None, ()),
+        (
+            "period is a tuple",
+            INVALID,
+            marker_arguments(period=("custom", MARKER_PERIOD_FIRST, MARKER_DATE)),
+            None,
+            (),
+        ),
+        (
+            "period is inconsistent",
+            INVALID,
+            marker_arguments(period=RangePeriod("iso-week", MARKER_DATE, MARKER_DATE)),
+            None,
+            (),
+        ),
+        (
+            "date outside the period",
+            INVALID,
+            marker_arguments(period=custom(MARKER_PERIOD_FIRST, MARKER_DATE - DAY)),
+            None,
+            (),
+        ),
         ("dates out of order", INVALID, days(marked, earlier), None, ()),
         ("repeated date", INVALID, days(earlier, marked, marked), None, ()),
-        ("unknown publication condition", INVALID,
-         days(earlier, RangeDay(marked.summary, [MARKER_INSTALLATION])), None, ()),
-        ("publication conditions as a generator", INVALID,
-         days(earlier, RangeDay(marked.summary, (name for name in ("superseded",)))), None, ()),
-        ("installation identity as a str subclass", INVALID,
-         days(earlier, forged(marked, watermark=dataclasses.replace(marked.summary.header.watermark, positions=(
-             dataclasses.replace(marked.summary.header.watermark.positions[0],
-                                 installation_id=NamedFailure(MARKER_INSTALLATION)),)))), None, ()),
-        ("coverage count as a bool", INVALID,
-         days(earlier, forged(marked, coverage=dataclasses.replace(marked.summary.header.coverage,
-                                                                   contributing=True))), None, ()),
-        ("watermark time not UTC", INVALID,
-         days(earlier, forged(marked, watermark=dataclasses.replace(marked.summary.header.watermark, positions=(
-             dataclasses.replace(marked.summary.header.watermark.positions[0],
-                                 receipt_time=datetime(1987, 6, 5, 3, 4, tzinfo=timezone(timedelta(hours=2)))),)))),
-         None, ()),
-        ("non-canonical body", INVALID, body(marker_body.replace(b":7314159", b": 7314159")), None, ()),
+        (
+            "unknown publication condition",
+            INVALID,
+            days(earlier, RangeDay(marked.summary, [MARKER_INSTALLATION])),
+            None,
+            (),
+        ),
+        (
+            "publication conditions as a generator",
+            INVALID,
+            days(earlier, RangeDay(marked.summary, (name for name in ("superseded",)))),
+            None,
+            (),
+        ),
+        (
+            "installation identity as a str subclass",
+            INVALID,
+            days(
+                earlier,
+                forged(
+                    marked,
+                    watermark=dataclasses.replace(
+                        marked.summary.header.watermark,
+                        positions=(
+                            dataclasses.replace(
+                                marked.summary.header.watermark.positions[0],
+                                installation_id=NamedFailure(MARKER_INSTALLATION),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            None,
+            (),
+        ),
+        (
+            "coverage count as a bool",
+            INVALID,
+            days(
+                earlier,
+                forged(
+                    marked,
+                    coverage=dataclasses.replace(marked.summary.header.coverage, contributing=True),
+                ),
+            ),
+            None,
+            (),
+        ),
+        (
+            "watermark time not UTC",
+            INVALID,
+            days(
+                earlier,
+                forged(
+                    marked,
+                    watermark=dataclasses.replace(
+                        marked.summary.header.watermark,
+                        positions=(
+                            dataclasses.replace(
+                                marked.summary.header.watermark.positions[0],
+                                receipt_time=datetime(
+                                    1987, 6, 5, 3, 4, tzinfo=timezone(timedelta(hours=2))
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            None,
+            (),
+        ),
+        (
+            "non-canonical body",
+            INVALID,
+            body(marker_body.replace(b":7314159", b": 7314159")),
+            None,
+            (),
+        ),
         ("unattainable figures", INVALID, body(body_of(1, 7314159, 1, 300)), None, ()),
-        ("beats per minute out of range", INVALID, body(body_of(24382, 7314159, 0, 300, 13579, 86420)), None, ()),
-        ("groups above the count", INVALID, body(body_of(24382, 7314159, 1, 300, 24383, 86420)), None, ()),
-        ("body digest mismatch", INVALID, days(earlier, missing, forged(marked, digest=sha(marker_body + b" "))),
-         None, ()),
-        ("valued day without a body", INVALID, days(earlier, missing, forged(marked, body=None, digest=None)), None,
-         ()),
-        ("day without a value with a body", INVALID, days(earlier, with_body(missing, marker_body), marked), None,
-         ()),
-        ("caller iterable raises", INVALID, marker_arguments(days=RaisingIterable(lambda: ValueError(payload),
-                                                                                  "next")), None, (payload,)),
-        ("unsupported derivation", UNSUPPORTED,
-         days(earlier, missing, forged(marked, derivation_version=MARKER_DERIVATION)), None, ()),
-        ("summarize_range raises a ValueError", VIOLATED, marker_arguments(),
-         raising(ValueError(MARKER_TEXT, payload)), (payload,)),
-        ("summarize_range returns a subclass", VIOLATED, marker_arguments(), returning(as_subclass), ()),
+        (
+            "beats per minute out of range",
+            INVALID,
+            body(body_of(24382, 7314159, 0, 300, 13579, 86420)),
+            None,
+            (),
+        ),
+        (
+            "groups above the count",
+            INVALID,
+            body(body_of(24382, 7314159, 1, 300, 24383, 86420)),
+            None,
+            (),
+        ),
+        (
+            "body digest mismatch",
+            INVALID,
+            days(earlier, missing, forged(marked, digest=sha(marker_body + b" "))),
+            None,
+            (),
+        ),
+        (
+            "valued day without a body",
+            INVALID,
+            days(earlier, missing, forged(marked, body=None, digest=None)),
+            None,
+            (),
+        ),
+        (
+            "day without a value with a body",
+            INVALID,
+            days(earlier, with_body(missing, marker_body), marked),
+            None,
+            (),
+        ),
+        (
+            "caller iterable raises",
+            INVALID,
+            marker_arguments(days=RaisingIterable(lambda: ValueError(payload), "next")),
+            None,
+            (payload,),
+        ),
+        (
+            "unsupported derivation",
+            UNSUPPORTED,
+            days(earlier, missing, forged(marked, derivation_version=MARKER_DERIVATION)),
+            None,
+            (),
+        ),
+        (
+            "summarize_range raises a ValueError",
+            VIOLATED,
+            marker_arguments(),
+            raising(ValueError(MARKER_TEXT, payload)),
+            (payload,),
+        ),
+        (
+            "summarize_range returns a subclass",
+            VIOLATED,
+            marker_arguments(),
+            returning(as_subclass),
+            (),
+        ),
     ]
     return cases
 
@@ -1815,10 +2338,20 @@ def hostile_copy(value, calls: list):
     base = type(value)
     subtype = type("Hostile" + base.__name__, (base,), {})
     if dataclasses.is_dataclass(value):
-        copy_ = subtype(**{item.name: getattr(value, item.name) for item in dataclasses.fields(value)})
+        copy_ = subtype(
+            **{item.name: getattr(value, item.name) for item in dataclasses.fields(value)}
+        )
     elif base is datetime:
-        copy_ = subtype(value.year, value.month, value.day, value.hour, value.minute, value.second,
-                        value.microsecond, tzinfo=value.tzinfo)
+        copy_ = subtype(
+            value.year,
+            value.month,
+            value.day,
+            value.hour,
+            value.minute,
+            value.second,
+            value.microsecond,
+            tzinfo=value.tzinfo,
+        )
     elif base is date:
         copy_ = subtype(value.year, value.month, value.day)
     else:
@@ -1828,9 +2361,11 @@ def hostile_copy(value, calls: list):
         def recorder(*args, **kwargs):
             calls.append(hook)
             raise raised(MARKER_TEXT)
+
         setattr(subtype, hook, recorder)
         if base in (tuple, list, set, frozenset):
-            setattr(subtype, "__iter__", recorder)
+            subtype.__iter__ = recorder
+
     return copy_, arm
 
 
@@ -1851,40 +2386,97 @@ def hostile_variants(day: RangeDay, period: RangePeriod, calls: list):
 
     add("period", period, lambda v: (v, day))
     for name in ("kind", "first_date", "last_date"):
-        add(f"period.{name}", getattr(period, name), lambda v, n=name: (dataclasses.replace(period, **{n: v}), day))
+        add(
+            f"period.{name}",
+            getattr(period, name),
+            lambda v, n=name: (dataclasses.replace(period, **{n: v}), day),
+        )
     add("day", day, lambda v: (period, v))
     for container in (list, tuple, set, frozenset):
-        add(f"publication_conditions as {container.__name__}", container(["conflicted"]),
-            lambda v: (period, RangeDay(summary, v)))
+        add(
+            f"publication_conditions as {container.__name__}",
+            container(["conflicted"]),
+            lambda v: (period, RangeDay(summary, v)),
+        )
     add("publication condition", "conflicted", lambda v: (period, RangeDay(summary, [v])))
     add("summary", summary, lambda v: (period, RangeDay(v, day.publication_conditions)))
     for name in ("header_bytes", "evidence_bytes", "body_bytes", "summary_sha256"):
-        add(f"summary.{name}", getattr(summary, name),
-            lambda v, n=name: (period, RangeDay(dataclasses.replace(summary, **{n: v}), day.publication_conditions)))
-    add("header", header,
-        lambda v: (period, RangeDay(dataclasses.replace(summary, header=v), day.publication_conditions)))
-    for name in ("contract_version", "derivation_version", "measure", "record_type", "local_date",
-                 "processor_version", "fallback_timezone_identities", "primary_state", "evidence_conditions",
-                 "coverage", "watermark", "body_sha256"):
+        add(
+            f"summary.{name}",
+            getattr(summary, name),
+            lambda v, n=name: (
+                period,
+                RangeDay(dataclasses.replace(summary, **{n: v}), day.publication_conditions),
+            ),
+        )
+    add(
+        "header",
+        header,
+        lambda v: (
+            period,
+            RangeDay(dataclasses.replace(summary, header=v), day.publication_conditions),
+        ),
+    )
+    for name in (
+        "contract_version",
+        "derivation_version",
+        "measure",
+        "record_type",
+        "local_date",
+        "processor_version",
+        "fallback_timezone_identities",
+        "primary_state",
+        "evidence_conditions",
+        "coverage",
+        "watermark",
+        "body_sha256",
+    ):
         add(f"header.{name}", getattr(header, name), lambda v, n=name: in_header(**{n: v}))
     add("header.source_selection_policy", 7, lambda v: in_header(source_selection_policy=v))
-    add("fallback identity", "policy-synthetic", lambda v: in_header(fallback_timezone_identities=(v,)))
+    add(
+        "fallback identity",
+        "policy-synthetic",
+        lambda v: in_header(fallback_timezone_identities=(v,)),
+    )
     add("evidence condition", "duplicate-grouped", lambda v: in_header(evidence_conditions=(v,)))
     for name in ("contributing", "quarantined"):
-        add(f"coverage.{name}", getattr(coverage, name),
-            lambda v, n=name: in_header(coverage=dataclasses.replace(coverage, **{n: v})))
+        add(
+            f"coverage.{name}",
+            getattr(coverage, name),
+            lambda v, n=name: in_header(coverage=dataclasses.replace(coverage, **{n: v})),
+        )
     for name in ("positions", "evidence_set_sha256"):
-        add(f"watermark.{name}", getattr(watermark, name),
-            lambda v, n=name: in_header(watermark=dataclasses.replace(watermark, **{n: v})))
-    add("position", position, lambda v: in_header(watermark=dataclasses.replace(watermark, positions=(v,))))
+        add(
+            f"watermark.{name}",
+            getattr(watermark, name),
+            lambda v, n=name: in_header(watermark=dataclasses.replace(watermark, **{n: v})),
+        )
+    add(
+        "position",
+        position,
+        lambda v: in_header(watermark=dataclasses.replace(watermark, positions=(v,))),
+    )
     for name in ("installation_id", "sequence", "receipt_time", "processed_at"):
-        add(f"position.{name}", getattr(position, name),
-            lambda v, n=name: in_header(watermark=dataclasses.replace(
-                watermark, positions=(dataclasses.replace(position, **{n: v}),))))
+        add(
+            f"position.{name}",
+            getattr(position, name),
+            lambda v, n=name: in_header(
+                watermark=dataclasses.replace(
+                    watermark, positions=(dataclasses.replace(position, **{n: v}),)
+                )
+            ),
+        )
     return out
 
 
-COVERAGE_FIELDS = ("contributing", "unresolved", "in_conflict", "policy_pending", "failed", "quarantined")
+COVERAGE_FIELDS = (
+    "contributing",
+    "unresolved",
+    "in_conflict",
+    "policy_pending",
+    "failed",
+    "quarantined",
+)
 
 
 def wrong_type_variants(day: RangeDay, period: RangePeriod) -> list:
@@ -1903,19 +2495,46 @@ def wrong_type_variants(day: RangeDay, period: RangePeriod) -> list:
         out.append((label, period, [forged(day, **changes)]))
 
     def body(label, **changes):
-        out.append((label, period, [RangeDay(dataclasses.replace(summary, **changes), day.publication_conditions)]))
+        out.append(
+            (
+                label,
+                period,
+                [RangeDay(dataclasses.replace(summary, **changes), day.publication_conditions)],
+            )
+        )
 
     def at_position(label, **changes):
-        head(label, watermark=dataclasses.replace(watermark, positions=(dataclasses.replace(position, **changes),)))
+        head(
+            label,
+            watermark=dataclasses.replace(
+                watermark, positions=(dataclasses.replace(position, **changes),)
+            ),
+        )
 
-    for name, value in (("kind", b"custom"), ("kind", None), ("kind", 7), ("first_date", datetime(2026, 11, 22)),
-                        ("first_date", "2026-11-22"), ("first_date", None), ("last_date", datetime(2026, 11, 28)),
-                        ("last_date", TODAY.toordinal()), ("last_date", None)):
-        out.append((f"period.{name} = {value!r}", dataclasses.replace(period, **{name: value}), [day]))
+    for name, value in (
+        ("kind", b"custom"),
+        ("kind", None),
+        ("kind", 7),
+        ("first_date", datetime(2026, 11, 22)),
+        ("first_date", "2026-11-22"),
+        ("first_date", None),
+        ("last_date", datetime(2026, 11, 28)),
+        ("last_date", TODAY.toordinal()),
+        ("last_date", None),
+    ):
+        out.append(
+            (f"period.{name} = {value!r}", dataclasses.replace(period, **{name: value}), [day])
+        )
     for value in (None, namespace_of(period), (period.kind, period.first_date, period.last_date)):
         out.append((f"period = {type(value).__name__}", value, [day]))
     for value in (None, namespace_of(summary), dataclasses.astuple(summary)):
-        out.append((f"summary = {type(value).__name__}", period, [RangeDay(value, day.publication_conditions)]))
+        out.append(
+            (
+                f"summary = {type(value).__name__}",
+                period,
+                [RangeDay(value, day.publication_conditions)],  # ty: ignore[invalid-argument-type] - wrong type on purpose
+            )
+        )
     for name in ("header_bytes", "evidence_bytes", "body_bytes"):
         original = getattr(summary, name)
         for value in (original.decode(), bytearray(original), memoryview(original), 5):
@@ -1926,31 +2545,62 @@ def wrong_type_variants(day: RangeDay, period: RangePeriod) -> list:
         body(f"summary.summary_sha256 = {type(value).__name__}", summary_sha256=value)
     for value in (None, namespace_of(header)):
         body(f"header = {type(value).__name__}", header=value)
-    for name in ("contract_version", "derivation_version", "measure", "record_type", "processor_version",
-                 "primary_state"):
+    for name in (
+        "contract_version",
+        "derivation_version",
+        "measure",
+        "record_type",
+        "processor_version",
+        "primary_state",
+    ):
         for value in (getattr(header, name).encode(), 1, None):
             head(f"header.{name} = {type(value).__name__}", **{name: value})
     for value in (datetime(2026, 11, 23), "2026-11-23", header.local_date.toordinal(), None):
         head(f"header.local_date = {type(value).__name__}", local_date=value)
     for value in (True, False, 7.0, "7"):
         head(f"header.source_selection_policy = {value!r}", source_selection_policy=value)
-    for name, good in (("fallback_timezone_identities", "policy-synthetic"), ("evidence_conditions",
-                                                                               "equal-time-conflict")):
+    for name, good in (
+        ("fallback_timezone_identities", "policy-synthetic"),
+        ("evidence_conditions", "equal-time-conflict"),
+    ):
         for value in ([good], None, (good, 5), (good.encode(),), (None,), good):
             head(f"header.{name} = {value!r}", **{name: value})
     for value in (None, dataclasses.astuple(coverage), namespace_of(coverage)):
         head(f"header.coverage = {type(value).__name__}", coverage=value)
     for name in COVERAGE_FIELDS:
-        for value in (True, False, float(getattr(coverage, name)), str(getattr(coverage, name)), None):
-            head(f"coverage.{name} = {value!r}", coverage=dataclasses.replace(coverage, **{name: value}))
+        for value in (
+            True,
+            False,
+            float(getattr(coverage, name)),
+            str(getattr(coverage, name)),
+            None,
+        ):
+            head(
+                f"coverage.{name} = {value!r}",
+                coverage=dataclasses.replace(coverage, **{name: value}),
+            )
     for value in (None, dataclasses.astuple(watermark), namespace_of(watermark)):
         head(f"header.watermark = {type(value).__name__}", watermark=value)
-    for value in (list(watermark.positions), None, (dataclasses.astuple(position),), (None,),
-                  (namespace_of(position),)):
-        head(f"watermark.positions = {value!r}"[:80], watermark=dataclasses.replace(watermark, positions=value))
-    for value in (watermark.evidence_set_sha256.encode(), int(watermark.evidence_set_sha256, 16), None):
-        head(f"watermark.evidence_set_sha256 = {type(value).__name__}",
-             watermark=dataclasses.replace(watermark, evidence_set_sha256=value))
+    for value in (
+        list(watermark.positions),
+        None,
+        (dataclasses.astuple(position),),
+        (None,),
+        (namespace_of(position),),
+    ):
+        head(
+            f"watermark.positions = {value!r}"[:80],
+            watermark=dataclasses.replace(watermark, positions=value),
+        )
+    for value in (
+        watermark.evidence_set_sha256.encode(),
+        int(watermark.evidence_set_sha256, 16),
+        None,
+    ):
+        head(
+            f"watermark.evidence_set_sha256 = {type(value).__name__}",
+            watermark=dataclasses.replace(watermark, evidence_set_sha256=value),
+        )
     for value in (position.installation_id.encode(), 1, None):
         at_position(f"position.installation_id = {type(value).__name__}", installation_id=value)
     for value in (True, float(position.sequence), str(position.sequence), None):
@@ -1959,12 +2609,14 @@ def wrong_type_variants(day: RangeDay, period: RangePeriod) -> list:
         moment = getattr(position, name)
         for value in (moment.date(), moment.isoformat(), int(moment.timestamp()), None):
             at_position(f"position.{name} = {type(value).__name__}", **{name: value})
-    for value in (header.body_sha256.encode(), int(header.body_sha256, 16)):
+    digest = cast(str, header.body_sha256)
+    for value in (digest.encode(), int(digest, 16)):
         head(f"header.body_sha256 = {type(value).__name__}", body_sha256=value)
     return out
 
 
 # ---- Checks ----
+
 
 class Checks(unittest.TestCase):
     maxDiff = None
@@ -2022,9 +2674,11 @@ class Checks(unittest.TestCase):
         reason, never counted as passing; every public and synthetic exception must forge."""
         try:
             return forge(cls, *args)
-        except Exception as error:  # noqa: BLE001 - the reason is reported
+        except Exception as error:  # the reason is reported
             if cls.__module__ == unit.__name__ and cls.__name__.startswith("_"):
-                self.skipTest(f"cannot forge the unit's private {cls.__name__}: {type(error).__name__}: {error}")
+                self.skipTest(
+                    f"cannot forge the unit's private {cls.__name__}: {type(error).__name__}: {error}"
+                )
             raise
 
     def raised_exactly(self, source, value) -> None:
@@ -2038,7 +2692,9 @@ class Checks(unittest.TestCase):
 
     def captured(self, arguments: dict, stand_in=None) -> HeartRateRangeFailure:
         # assertRaises clears the traceback, so the failure is caught by hand while its traceback is attached.
-        context = summarize_stand_in(stand_in) if stand_in is not None else contextlib.nullcontext([])
+        context = (
+            summarize_stand_in(stand_in) if stand_in is not None else contextlib.nullcontext([])
+        )
         before = len(getattr(stand_in, "raised", ()))
         with context as calls:
             try:
@@ -2054,7 +2710,9 @@ class Checks(unittest.TestCase):
                 return failure
         self.fail("compose_heart_rate_range did not raise HeartRateRangeFailure")
 
-    def check_failure(self, failure: HeartRateRangeFailure, expected: str, arguments: dict, extra=()) -> None:
+    def check_failure(
+        self, failure: HeartRateRangeFailure, expected: str, arguments: dict, extra=()
+    ) -> None:
         self.assertIs(type(failure), HeartRateRangeFailure)
         self.assertEqual(failure.args, (expected,))
         # The very string object in FAILURES, as name and as the only argument.
@@ -2063,22 +2721,33 @@ class Checks(unittest.TestCase):
         self.assertEqual(vars(failure), {"failure": failure.failure})
         self.assertIsNone(failure.__cause__)
         self.assertIsNone(failure.__context__)
-        for text in (str(failure), repr(failure), repr(failure.args), repr(vars(failure)),
-                     "".join(traceback.format_exception(failure))):
+        for text in (
+            str(failure),
+            repr(failure),
+            repr(failure.args),
+            repr(vars(failure)),
+            "".join(traceback.format_exception(failure)),
+        ):
             self.assert_marker_free(text)
         forbidden = input_objects(arguments, extra)
-        self.assertFalse(held(vars(failure), forbidden, set()), "an attribute of the failure holds input")
+        self.assertFalse(
+            held(vars(failure), forbidden, set()), "an attribute of the failure holds input"
+        )
         self.assertFalse(held(failure.args, forbidden, set()), "the failure's arguments hold input")
         # The caller's own frames, in this file, hold its input; every frame after them belongs to the call.
         tb = failure.__traceback__
         while tb is not None and os.path.realpath(tb.tb_frame.f_code.co_filename) == THIS_FILE:
             tb = tb.tb_next
         self.assertIsNotNone(tb, "the failure has no frame of the unit")
-        rendered = "".join(traceback.TracebackException(type(failure), failure, tb, capture_locals=True).format())
+        rendered = "".join(
+            traceback.TracebackException(type(failure), failure, tb, capture_locals=True).format()
+        )
         self.assert_marker_free(rendered)
         while tb is not None:
             for local, value in tb.tb_frame.f_locals.items():
-                self.assertFalse(held(value, forbidden, set()), f"{tb.tb_frame.f_code.co_name}: {local}")
+                self.assertFalse(
+                    held(value, forbidden, set()), f"{tb.tb_frame.f_code.co_name}: {local}"
+                )
             tb = tb.tb_next
 
     def check_in_contexts(self, case_factory, expected: str) -> None:
@@ -2096,7 +2765,7 @@ class Checks(unittest.TestCase):
                         failure = self.captured(arguments, stand_in)
                 elif context == "JSONDecodeError":
                     try:
-                        json.loads('{"health": "%s", "date": "1987-06-05",}' % MARKER_TEXT)
+                        json.loads('{"health": "' + MARKER_TEXT + '", "date": "1987-06-05",}')
                     except json.JSONDecodeError:
                         failure = self.captured(arguments, stand_in)
                 else:
@@ -2109,24 +2778,45 @@ class Checks(unittest.TestCase):
 
 # ---- R1 ----
 
+
 class R1GovernedScopeContract(unittest.TestCase):
     def test_contract_shape_and_dependencies(self) -> None:
-        self.assertEqual((CONTRACT["contract_schema"], CONTRACT["scope"], CONTRACT["version"], CONTRACT["kind"]),
-                         (1, "compose-heart-rate-range", "1", "leaf"))
-        self.assertEqual(CONTRACT["dependencies"], [{"scope": "range-summary-contract", "version": "1"},
-                                                    {"scope": "derive-heart-rate-summary", "version": "1"},
-                                                    {"scope": "summary-contract", "version": "1"}])
-        self.assertEqual([(item["name"], item["outcome"]) for item in CONTRACT["named_failures"]],
-                         [(INVALID, "invariant-refusal"), (UNSUPPORTED, "refusal"), (VIOLATED, "invariant-refusal")])
-        self.assertEqual([item["name"] for item in CONTRACT["inputs"]],
-                         ["range_period", "daily_heart_rate_summaries", "publication_conditions"])
+        self.assertEqual(
+            (CONTRACT["contract_schema"], CONTRACT["scope"], CONTRACT["version"], CONTRACT["kind"]),
+            (1, "compose-heart-rate-range", "1", "leaf"),
+        )
+        self.assertEqual(
+            CONTRACT["dependencies"],
+            [
+                {"scope": "range-summary-contract", "version": "1"},
+                {"scope": "derive-heart-rate-summary", "version": "1"},
+                {"scope": "summary-contract", "version": "1"},
+            ],
+        )
+        self.assertEqual(
+            [(item["name"], item["outcome"]) for item in CONTRACT["named_failures"]],
+            [
+                (INVALID, "invariant-refusal"),
+                (UNSUPPORTED, "refusal"),
+                (VIOLATED, "invariant-refusal"),
+            ],
+        )
+        self.assertEqual(
+            [item["name"] for item in CONTRACT["inputs"]],
+            ["range_period", "daily_heart_rate_summaries", "publication_conditions"],
+        )
         self.assertEqual({item["mode"] for item in CONTRACT["inputs"]}, {"pure"})
-        self.assertEqual([item["name"] for item in CONTRACT["outputs"]],
-                         ["heart_rate_range", "heart_rate_range_failure"])
+        self.assertEqual(
+            [item["name"] for item in CONTRACT["outputs"]],
+            ["heart_rate_range", "heart_rate_range_failure"],
+        )
         self.assertEqual(CONTRACT["observable_effects"], [])
         oracle = CONTRACT["acceptance_oracle"]
         self.assertEqual(oracle["specification"], "packs/compose-heart-rate-range-1.spec.md")
-        self.assertEqual(oracle["executable_tests"], {"python": "tests/acceptance/test_compose_heart_rate_range_1.py"})
+        self.assertEqual(
+            oracle["executable_tests"],
+            {"python": "tests/acceptance/test_compose_heart_rate_range_1.py"},
+        )
         self.assertEqual(oracle["runner"], "tests/acceptance/run_compose_heart_rate_range_1.sh")
         self.assertEqual(oracle["languages"], ["python"])
 
@@ -2134,19 +2824,33 @@ class R1GovernedScopeContract(unittest.TestCase):
         self.assertEqual(EFFECTS, {"effects_format": 1, "effects": []})
 
     def test_scope_map_row_does_not_contradict_contract(self) -> None:
-        row = next(line for line in SCOPE_MAP.splitlines() if line.startswith("| `compose-heart-rate-range` |"))
+        row = next(
+            line
+            for line in SCOPE_MAP.splitlines()
+            if line.startswith("| `compose-heart-rate-range` |")
+        )
         cells = [cell.strip() for cell in row.strip().strip("|").split("|")]
         self.assertEqual(cells[1], "leaf")
-        self.assertEqual(set(re.findall(r"`([a-z0-9-]+)`", cells[-1])),
-                         {item["scope"] for item in CONTRACT["dependencies"]})
+        self.assertEqual(
+            set(re.findall(r"`([a-z0-9-]+)`", cells[-1])),
+            {item["scope"] for item in CONTRACT["dependencies"]},
+        )
         # Decisions 7, 8, and 10: the exact mean, the global extrema, and one entry per given day.
-        for words in ("Exact sample-weighted mean", "sample count", "global minimum and maximum",
-                      "one entry per given day", "no averaging of daily means", "time weighting", "interpolation"):
+        for words in (
+            "Exact sample-weighted mean",
+            "sample count",
+            "global minimum and maximum",
+            "one entry per given day",
+            "no averaging of daily means",
+            "time weighting",
+            "interpolation",
+        ):
             self.assertIn(words, cells[4])
         self.assertIn("exact sums, counts, minima, and maxima", cells[3])
 
 
 # ---- R2 ----
+
 
 class R2PureAndDeterministic(Checks):
     def test_same_input_gives_equal_results(self) -> None:
@@ -2157,12 +2861,24 @@ class R2PureAndDeterministic(Checks):
                 self.assertEqual(first, second)
                 self.assertEqual(render(first), render(second))
                 # Equal days in other containers, other objects, and other condition collections give equal results.
-                rebuilt = [RangeDay(dataclasses.replace(day.summary), list(day.publication_conditions) * 2)
-                           for day in days]
-                for variant in (tuple(days), iter(days), (day for day in days), rebuilt, collections.deque(days),
-                                [RangeDay(day.summary, tuple(sorted(day.publication_conditions, reverse=True)))
-                                 for day in days],
-                                [RangeDay(day.summary, frozenset(day.publication_conditions)) for day in days]):
+                rebuilt = [
+                    RangeDay(dataclasses.replace(day.summary), list(day.publication_conditions) * 2)
+                    for day in days
+                ]
+                for variant in (
+                    tuple(days),
+                    iter(days),
+                    (day for day in days),
+                    rebuilt,
+                    collections.deque(days),
+                    [
+                        RangeDay(
+                            day.summary, tuple(sorted(day.publication_conditions, reverse=True))
+                        )
+                        for day in days
+                    ],
+                    [RangeDay(day.summary, frozenset(day.publication_conditions)) for day in days],
+                ):
                     self.assertEqual(compose(period, variant), first)
         self.assertEqual(scenario_text(inputs), scenario_text(scenario_inputs()))
 
@@ -2171,8 +2887,18 @@ class R2PureAndDeterministic(Checks):
         code = "import test_compose_heart_rate_range_1 as t; print(t.scenario_text(t.scenario_inputs()))"
         for settings in (
             {"TZ": "America/Los_Angeles", "LC_ALL": "C", "LANG": "C", "PYTHONHASHSEED": "1"},
-            {"TZ": "Asia/Kolkata", "LC_ALL": "en_US.UTF-8", "LANG": "en_US.UTF-8", "PYTHONHASHSEED": "2"},
-            {"TZ": "Pacific/Chatham", "LC_ALL": "de_DE.UTF-8", "LANG": "de_DE.UTF-8", "PYTHONHASHSEED": "3"},
+            {
+                "TZ": "Asia/Kolkata",
+                "LC_ALL": "en_US.UTF-8",
+                "LANG": "en_US.UTF-8",
+                "PYTHONHASHSEED": "2",
+            },
+            {
+                "TZ": "Pacific/Chatham",
+                "LC_ALL": "de_DE.UTF-8",
+                "LANG": "de_DE.UTF-8",
+                "PYTHONHASHSEED": "3",
+            },
         ):
             with self.subTest(**settings):
                 stdout, _ = run_python(code, settings)
@@ -2352,27 +3078,47 @@ print(json.dumps({"events": events, "clock": clocks, "environment": environment_
         stdout, stderr = run_python(code, {"TZ": "Europe/London"})
         self.assertEqual(stderr, "")
         self.assertEqual(len(stdout.strip().splitlines()), 1, stdout)
-        self.assertEqual(json.loads(stdout), {"events": [], "clock": [], "environment": [], "logs": [], "same": True})
+        self.assertEqual(
+            json.loads(stdout),
+            {"events": [], "clock": [], "environment": [], "logs": [], "same": True},
+        )
 
     def test_input_is_not_mutated(self) -> None:
-        specs = [DaySpec(date(2026, 11, 22), publication=("superseded", "conflicted")),
-                 DaySpec(date(2026, 11, 24), "partial", (3, 200, 60, 80, 1, 2), publication=("refresh-failed",)),
-                 DaySpec(date(2026, 11, 25), "failed")]
+        specs = [
+            DaySpec(date(2026, 11, 22), publication=("superseded", "conflicted")),
+            DaySpec(
+                date(2026, 11, 24),
+                "partial",
+                (3, 200, 60, 80, 1, 2),
+                publication=("refresh-failed",),
+            ),
+            DaySpec(date(2026, 11, 25), "failed"),
+        ]
         given_conditions = [["superseded", "conflicted", "superseded"], ["refresh-failed"], []]
-        days = [make_day(spec, conditions) for spec, conditions in zip(specs, given_conditions)]
+        days = [
+            make_day(spec, conditions)
+            for spec, conditions in zip(specs, given_conditions, strict=True)
+        ]
         given = list(days)
 
         def snapshot():
-            return ([id(day) for day in given], [(id(day.publication_conditions), list(day.publication_conditions))
-                                                 for day in given],
-                    [(id(day.summary), day.summary.header, day.summary.body_bytes) for day in given])
+            return (
+                [id(day) for day in given],
+                [
+                    (id(day.publication_conditions), list(day.publication_conditions))
+                    for day in given
+                ],
+                [(id(day.summary), day.summary.header, day.summary.body_bytes) for day in given],
+            )
 
         before = snapshot()
         result = compose(WEEK, given)
         self.assertEqual(snapshot(), before)
         self.assertEqual(result, expected_range(WEEK, specs, given_conditions))
         # Refusals leave the input unchanged too.
-        given.append(forged(make_day(DaySpec(TODAY)), derivation_version="derive-heart-rate-summary@2"))
+        given.append(
+            forged(make_day(DaySpec(TODAY)), derivation_version="derive-heart-rate-summary@2")
+        )
         before = snapshot()
         self.refused(UNSUPPORTED, WEEK, given)
         self.assertEqual(snapshot(), before)
@@ -2384,9 +3130,17 @@ print(json.dumps({"events": events, "clock": clocks, "environment": environment_
     def test_values_are_frozen(self) -> None:
         population = SamplePopulation(2, 150, Fraction(75), 70, 80, 0, 0)
         entry = HeartRateDay(TODAY, "measured", (), (), population)
-        result = HeartRateRange(V1, summarize_range(measure=HR_MEASURE, record_type=HR_RECORD_TYPE, period=WEEK,
-                                                    days=()), (entry,), population)
-        expected_fields = {SamplePopulation: POPULATION_FIELDS, HeartRateDay: DAY_FIELDS, HeartRateRange: RANGE_FIELDS}
+        result = HeartRateRange(
+            V1,
+            summarize_range(measure=HR_MEASURE, record_type=HR_RECORD_TYPE, period=WEEK, days=()),
+            (entry,),
+            population,
+        )
+        expected_fields: dict[type, list[str]] = {
+            SamplePopulation: POPULATION_FIELDS,
+            HeartRateDay: DAY_FIELDS,
+            HeartRateRange: RANGE_FIELDS,
+        }
         for value in (population, entry, result):
             with self.subTest(type(value).__name__):
                 self.assertTrue(dataclasses.is_dataclass(value))
@@ -2398,15 +3152,19 @@ print(json.dumps({"events": events, "clock": clocks, "environment": environment_
                         setattr(value, name, None)
                 # Every field is required, and the values do not check their fields: the operation does.
                 with self.assertRaises(TypeError):
-                    type(value)()
-                odd = type(value)(*([None] * len(names)))
+                    type(value)()  # ty: ignore[missing-argument] - the missing arguments are the case
+                odd = type(value)(*([None] * len(names)))  # ty: ignore[invalid-argument-type] - unchecked values
                 self.assertEqual([getattr(odd, name) for name in names], [None] * len(names))
         self.assertTrue(issubclass(HeartRateRangeFailure, Exception))
         failure = HeartRateRangeFailure(INVALID)
-        self.assertEqual((failure.args, failure.failure, vars(failure)), ((INVALID,), INVALID, {"failure": INVALID}))
+        self.assertEqual(
+            (failure.args, failure.failure, vars(failure)),
+            ((INVALID,), INVALID, {"failure": INVALID}),
+        )
 
 
 # ---- R3 ----
+
 
 class R3Constants(unittest.TestCase):
     def test_constants_are_exact(self) -> None:
@@ -2417,7 +3175,9 @@ class R3Constants(unittest.TestCase):
         self.assertEqual(list(FAILURES), [item["name"] for item in CONTRACT["named_failures"]])
         for vocabulary in (SUPPORTED_DERIVATION_VERSIONS, FAILURES):
             self.assertIs(type(vocabulary), tuple)
-        for name in (COMPOSITION_VERSION, MEASURE, RECORD_TYPE) + SUPPORTED_DERIVATION_VERSIONS + FAILURES:
+        for name in (
+            (COMPOSITION_VERSION, MEASURE, RECORD_TYPE) + SUPPORTED_DERIVATION_VERSIONS + FAILURES
+        ):
             self.assertIs(type(name), str)
         for name in FAILURES:
             self.assertRegex(name, r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -2426,33 +3186,56 @@ class R3Constants(unittest.TestCase):
         self.assertIs(MEASURE, derive_heart_rate_summary.MEASURE)
         self.assertIs(RECORD_TYPE, derive_heart_rate_summary.RECORD_TYPE)
         self.assertIn(RECORD_TYPE, summary_contract.MEASURES[MEASURE])
-        self.assertEqual(SUPPORTED_DERIVATION_VERSIONS, (derive_heart_rate_summary.DERIVATION_VERSION,))
+        self.assertEqual(
+            SUPPORTED_DERIVATION_VERSIONS, (derive_heart_rate_summary.DERIVATION_VERSION,)
+        )
         self.assertEqual(derive_heart_rate_summary.DERIVATION_VERSION, DERIVE_V1)
 
 
 # ---- R4 ----
 
+
 class R4SharedResultAndArguments(Checks):
     def test_range_summary_is_the_shared_result_unchanged(self) -> None:
         rng = random.Random(SEED + 1)
-        for number, period in enumerate((WEEK, range_summary_contract.preset_period(30, TODAY),
-                                         range_summary_contract.last_year_period(date(2028, 3, 1)))):
+        for _number, period in enumerate(
+            (
+                WEEK,
+                range_summary_contract.preset_period(30, TODAY),
+                range_summary_contract.last_year_period(date(2028, 3, 1)),
+            )
+        ):
             with self.subTest(period=period.kind):
                 specs = random_specs(rng, model_dates(period.first_date, period.last_date), 0.6)
                 days = [make_day(spec, list(spec.publication) * 2) for spec in specs]
                 result = self.composed(period, specs, days=days)
-                direct = summarize_range(measure=HR_MEASURE, record_type=HR_RECORD_TYPE, period=period,
-                                         days=[make_day(spec) for spec in specs])
+                direct = summarize_range(
+                    measure=HR_MEASURE,
+                    record_type=HR_RECORD_TYPE,
+                    period=period,
+                    days=[make_day(spec) for spec in specs],
+                )
                 self.assertEqual(result.range_summary, direct)
                 for item in dataclasses.fields(RangeSummary):
-                    self.assertIs(type(getattr(result.range_summary, item.name)),
-                                  type(getattr(direct, item.name)), item.name)
+                    self.assertIs(
+                        type(getattr(result.range_summary, item.name)),
+                        type(getattr(direct, item.name)),
+                        item.name,
+                    )
         # The call is made once, through the module, with the Heart Rate key, the period, and the checked days, each
         # with its publication conditions copied to a tuple; the result holds the very object it returns (settles).
-        specs = [DaySpec(date(2026, 11, 22), publication=("superseded",)), DaySpec(date(2026, 11, 24), "missing"),
-                 DaySpec(TODAY, "partial", (1, 90, 90, 90, 0, 0), publication=("conflicted", "refresh-failed"))]
+        specs = [
+            DaySpec(date(2026, 11, 22), publication=("superseded",)),
+            DaySpec(date(2026, 11, 24), "missing"),
+            DaySpec(
+                TODAY,
+                "partial",
+                (1, 90, 90, 90, 0, 0),
+                publication=("conflicted", "refresh-failed"),
+            ),
+        ]
         given = [["superseded", "superseded"], (), {"refresh-failed", "conflicted"}]
-        days = [make_day(spec, conditions) for spec, conditions in zip(specs, given)]
+        days = [make_day(spec, conditions) for spec, conditions in zip(specs, given, strict=True)]
         seen = []
 
         def spy(original, args, kwargs):
@@ -2469,7 +3252,7 @@ class R4SharedResultAndArguments(Checks):
         self.assertIs(kwargs["record_type"], RECORD_TYPE)
         self.assertEqual(kwargs["period"], WEEK)
         self.assertEqual(len(passed), 3)
-        for day, original_day, conditions in zip(passed, days, given):
+        for day, original_day, conditions in zip(passed, days, given, strict=True):
             self.assertIs(type(day), RangeDay)
             self.assertEqual(day.summary, original_day.summary)
             self.assertIs(type(day.publication_conditions), tuple)
@@ -2478,8 +3261,13 @@ class R4SharedResultAndArguments(Checks):
         self.assertEqual(result, expected_range(WEEK, specs, given))
 
     def test_days_may_be_any_iterable_read_once(self) -> None:
-        specs = [DaySpec(date(2026, 11, 22)), DaySpec(date(2026, 11, 23), "partial", (4, 300, 60, 90, 1, 2)),
-                 DaySpec(date(2026, 11, 26), "unresolved", conditions=frozenset({"equal-time-conflict"}))]
+        specs = [
+            DaySpec(date(2026, 11, 22)),
+            DaySpec(date(2026, 11, 23), "partial", (4, 300, 60, 90, 1, 2)),
+            DaySpec(
+                date(2026, 11, 26), "unresolved", conditions=frozenset({"equal-time-conflict"})
+            ),
+        ]
         days = [make_day(spec) for spec in specs]
 
         class ReadOnce:
@@ -2495,8 +3283,16 @@ class R4SharedResultAndArguments(Checks):
         # The plain list composes first, outside any subtest.
         self.composed(WEEK, specs, days=days)
         once = ReadOnce(days)
-        for variant in (days, tuple(days), iter(days), (day for day in days), map(lambda day: day, days),
-                        collections.deque(days), {index: day for index, day in enumerate(days)}.values(), once):
+        for variant in (
+            days,
+            tuple(days),
+            iter(days),
+            (day for day in days),
+            map(lambda day: day, days),
+            collections.deque(days),
+            {index: day for index, day in enumerate(days)}.values(),
+            once,
+        ):
             with self.subTest(variant=type(variant).__name__):
                 self.composed(WEEK, specs, days=variant)
         self.assertEqual(once.reads, 1)
@@ -2514,38 +3310,62 @@ class R4SharedResultAndArguments(Checks):
         reads = []
 
         class RecordingMapping(collections.abc.Mapping):
-            def __init__(self, items):
-                self.items = items
+            def __init__(self, entries):
+                self.entries = entries
 
             def __getitem__(self, key):
                 reads.append("getitem")
-                return self.items[key]
+                return self.entries[key]
 
             def __iter__(self):
                 reads.append("iter")
-                return iter(self.items)
+                return iter(self.entries)
 
             def __len__(self):
                 reads.append("len")
-                return len(self.items)
+                return len(self.entries)
 
         def recording(base):
-            return type("Recording" + base.__name__, (base,), {
-                "__iter__": lambda self: reads.append("iter") or iter(()),
-                "__len__": lambda self: reads.append("len") or 0,
-                "__bool__": lambda self: reads.append("bool") or False,
-            })
+            return type(
+                "Recording" + base.__name__,
+                (base,),
+                {
+                    "__iter__": lambda self: reads.append("iter") or iter(()),
+                    "__len__": lambda self: reads.append("len") or 0,
+                    "__bool__": lambda self: reads.append("bool") or False,
+                },
+            )
 
         class IterableRangeDay(RangeDay):
             def __iter__(self):
                 reads.append("iter")
                 return iter([day])
 
-        containers = ["", "conflicted", b"", b"x", bytearray(), bytearray(b"x"), {}, {date(2026, 11, 23): day},
-                      {"day": day}, types.MappingProxyType({}), collections.OrderedDict(),
-                      collections.UserDict(), RecordingMapping({}), RecordingMapping({0: day}), None, day,
-                      recording(str)("x"), recording(bytes)(b"x"), recording(bytearray)(b"x"),
-                      IterableRangeDay(day.summary, ()), 5, 1.5, object()]
+        containers = [
+            "",
+            "conflicted",
+            b"",
+            b"x",
+            bytearray(),
+            bytearray(b"x"),
+            {},
+            {date(2026, 11, 23): day},
+            {"day": day},
+            types.MappingProxyType({}),
+            collections.OrderedDict(),
+            collections.UserDict(),
+            RecordingMapping({}),
+            RecordingMapping({0: day}),
+            None,
+            day,
+            recording(str)("x"),
+            recording(bytes)(b"x"),
+            recording(bytearray)(b"x"),
+            IterableRangeDay(day.summary, ()),
+            5,
+            1.5,
+            object(),
+        ]
         for days in containers:
             with self.subTest(days=type(days).__name__):
                 self.refused(INVALID, WEEK, days)
@@ -2555,59 +3375,128 @@ class R4SharedResultAndArguments(Checks):
     def test_publication_condition_containers_are_checked(self) -> None:
         spec = DaySpec(date(2026, 11, 23))
         summary = build_day_summary(spec)
-        accepted = (["conflicted"], ("superseded", "conflicted"), {"refresh-failed"}, frozenset(PUBLICATION_NAMES),
-                    ["superseded", "superseded", "conflicted"], [], (), set(), frozenset(),
-                    list(reversed(PUBLICATION_NAMES)) * 2)
+        accepted = (
+            ["conflicted"],
+            ("superseded", "conflicted"),
+            {"refresh-failed"},
+            frozenset(PUBLICATION_NAMES),
+            ["superseded", "superseded", "conflicted"],
+            [],
+            (),
+            set(),
+            frozenset(),
+            list(reversed(PUBLICATION_NAMES)) * 2,
+        )
         for conditions in accepted:
             with self.subTest(conditions=repr(conditions)):
-                result = self.composed(WEEK, [spec], days=[RangeDay(summary, conditions)], publications=[conditions])
-                self.assertEqual(result.days[0].publication_conditions, ordered_conditions(conditions))
+                result = self.composed(
+                    WEEK, [spec], days=[RangeDay(summary, conditions)], publications=[conditions]
+                )
+                self.assertEqual(
+                    result.days[0].publication_conditions, ordered_conditions(conditions)
+                )
         reads = []
 
         def subclass(base):
-            return type("Caller" + base.__name__, (base,), {"__iter__": lambda self: reads.append("iter") or iter(())})
+            return type(
+                "Caller" + base.__name__,
+                (base,),
+                {"__iter__": lambda self: reads.append("iter") or iter(())},
+            )
 
-        refused = ["conflicted", "", b"conflicted", None, 5, {"conflicted": 1}, {"conflicted": 1}.keys(),
-                   (name for name in ["conflicted"]), iter(["conflicted"]), collections.deque(["conflicted"]),
-                   subclass(list)(["conflicted"]), subclass(tuple)(["conflicted"]), subclass(set)(["conflicted"]),
-                   subclass(frozenset)(["conflicted"]), [NamedFailure("conflicted")], [b"conflicted"], [None], [5],
-                   ("conflicted", 5), [("conflicted",)], ["source-conflict"], ["measured"], ["Conflicted"],
-                   ["conflicted "], [INVALID], [MARKER_TEXT]]
+        refused = [
+            "conflicted",
+            "",
+            b"conflicted",
+            None,
+            5,
+            {"conflicted": 1},
+            {"conflicted": 1}.keys(),
+            (name for name in ["conflicted"]),
+            iter(["conflicted"]),
+            collections.deque(["conflicted"]),
+            subclass(list)(["conflicted"]),
+            subclass(tuple)(["conflicted"]),
+            subclass(set)(["conflicted"]),
+            subclass(frozenset)(["conflicted"]),
+            [NamedFailure("conflicted")],
+            [b"conflicted"],
+            [None],
+            [5],
+            ("conflicted", 5),
+            [("conflicted",)],
+            ["source-conflict"],
+            ["measured"],
+            ["Conflicted"],
+            ["conflicted "],
+            [INVALID],
+            [MARKER_TEXT],
+        ]
         for conditions in refused:
             with self.subTest(conditions=type(conditions).__name__):
-                self.refused(INVALID, WEEK, [RangeDay(summary, conditions)])
+                self.refused(INVALID, WEEK, [RangeDay(summary, conditions)])  # ty: ignore[invalid-argument-type] - wrong type on purpose
         self.assertEqual(reads, [])
 
     def test_days_the_range_contract_refuses_are_input_invalid(self) -> None:
-        first, second = make_day(DaySpec(date(2026, 11, 23))), make_day(DaySpec(date(2026, 11, 24), "missing"))
+        first, second = (
+            make_day(DaySpec(date(2026, 11, 23))),
+            make_day(DaySpec(date(2026, 11, 24), "missing")),
+        )
         third = make_day(DaySpec(date(2026, 11, 25), "partial"))
-        steps = forged(first, measure="daily-steps", record_type="steps", processor_version="interpret-steps@1")
+        steps = forged(
+            first, measure="daily-steps", record_type="steps", processor_version="interpret-steps@1"
+        )
         cases = [
             ("other measure", WEEK, [steps]),
             ("forged record type", WEEK, [forged(first, record_type="steps")]),
             ("forged measure", WEEK, [forged(first, measure="daily-steps")]),
-            ("future summary contract", WEEK, [forged(first, contract_version="summary-contract@2")]),
+            (
+                "future summary contract",
+                WEEK,
+                [forged(first, contract_version="summary-contract@2")],
+            ),
             ("unknown primary state", WEEK, [forged(first, primary_state="bogus")]),
             ("unknown evidence condition", WEEK, [forged(second, evidence_conditions=("bogus",))]),
-            ("date after the period", custom(date(2026, 11, 22), date(2026, 11, 24)), [first, third]),
+            (
+                "date after the period",
+                custom(date(2026, 11, 22), date(2026, 11, 24)),
+                [first, third],
+            ),
             ("date before the period", custom(date(2026, 11, 24), TODAY), [first]),
             ("out of order", WEEK, [second, first]),
             ("out of order later", WEEK, [first, third, second]),
             ("repeated", WEEK, [first, first]),
-            ("repeated date with other states", WEEK, [first, make_day(DaySpec(date(2026, 11, 23), "missing"))]),
+            (
+                "repeated date with other states",
+                WEEK,
+                [first, make_day(DaySpec(date(2026, 11, 23), "missing"))],
+            ),
             ("unknown publication condition", WEEK, [RangeDay(first.summary, ["source-conflict"])]),
-            ("inconsistent period", RangePeriod("last-7-dates", date(2026, 11, 23), TODAY), [first]),
+            (
+                "inconsistent period",
+                RangePeriod("last-7-dates", date(2026, 11, 23), TODAY),
+                [first],
+            ),
             ("reversed period", custom(TODAY, date(2026, 11, 22)), []),
             ("unknown period kind", RangePeriod("last-14-dates", date(2026, 11, 15), TODAY), []),
             ("period longer than a year", custom(date(2025, 11, 27), TODAY), []),
-            ("period of datetimes", RangePeriod("custom", datetime(2026, 11, 22), datetime(2026, 11, 28)), []),
+            (
+                "period of datetimes",
+                RangePeriod("custom", datetime(2026, 11, 22), datetime(2026, 11, 28)),
+                [],
+            ),
             ("period as a tuple", ("custom", date(2026, 11, 22), TODAY), []),
             ("period as None", None, []),
-            ("period duck-typed", types.SimpleNamespace(kind="custom", first_date=date(2026, 11, 22), last_date=TODAY),
-             []),
+            (
+                "period duck-typed",
+                types.SimpleNamespace(
+                    kind="custom", first_date=date(2026, 11, 22), last_date=TODAY
+                ),
+                [],
+            ),
             ("summary instead of a day", WEEK, [first.summary]),
             ("pair instead of a day", WEEK, [(first.summary, ())]),
-            ("header instead of a summary", WEEK, [RangeDay(first.summary.header, ())]),
+            ("header instead of a summary", WEEK, [RangeDay(first.summary.header, ())]),  # ty: ignore[invalid-argument-type] - on purpose
             ("None among the days", WEEK, [first, None]),
         ]
         for label, period, days in cases:
@@ -2615,10 +3504,13 @@ class R4SharedResultAndArguments(Checks):
                 self.refused(INVALID, period, days)
         # The real range contract refuses them, and the unit never lets its failure through.
         with self.assertRaises(RangeSummaryFailure):
-            summarize_range(measure=HR_MEASURE, record_type=HR_RECORD_TYPE, period=WEEK, days=[second, first])
+            summarize_range(
+                measure=HR_MEASURE, record_type=HR_RECORD_TYPE, period=WEEK, days=[second, first]
+            )
 
 
 # ---- R5 ----
+
 
 class R5DerivationVersions(Checks):
     def test_unsupported_derivation_version_is_refused(self) -> None:
@@ -2626,33 +3518,57 @@ class R5DerivationVersions(Checks):
         later = make_day(DaySpec(date(2026, 11, 26), "partial", (3, 200, 60, 80, 0, 0)))
         built = make_day(DaySpec(date(2026, 11, 25), derivation="derive-heart-rate-summary@2"))
         self.assertEqual(built.summary.header.derivation_version, "derive-heart-rate-summary@2")
-        for version in ("derive-heart-rate-summary@2", "derive-heart-rate-summary@10", "derive-daily-steps@1",
-                        "derive-heart-rate-summary@0", "Derive-heart-rate-summary@1", "derive-heart-rate-summary@1 ",
-                        "derive-heart-rate-summary", "", MARKER_DERIVATION):
+        for version in (
+            "derive-heart-rate-summary@2",
+            "derive-heart-rate-summary@10",
+            "derive-daily-steps@1",
+            "derive-heart-rate-summary@0",
+            "Derive-heart-rate-summary@1",
+            "derive-heart-rate-summary@1 ",
+            "derive-heart-rate-summary",
+            "",
+            MARKER_DERIVATION,
+        ):
             unsupported = forged(make_day(DaySpec(date(2026, 11, 25))), derivation_version=version)
-            for days in ([unsupported], [good, unsupported], [unsupported, later], [good, unsupported, later]):
+            for days in (
+                [unsupported],
+                [good, unsupported],
+                [unsupported, later],
+                [good, unsupported, later],
+            ):
                 with self.subTest(version=version, days=len(days)):
                     self.refused(UNSUPPORTED, WEEK, days)
         self.refused(UNSUPPORTED, WEEK, [good, built, later])
         # The supported version composes, whatever the processor version (R5: processors are not checked).
-        specs = [DaySpec(date(2026, 11, 23), processor="interpret-heart-rate@2"),
-                 DaySpec(date(2026, 11, 25), processor="interpret-heart-rate@7"), DaySpec(TODAY)]
+        specs = [
+            DaySpec(date(2026, 11, 23), processor="interpret-heart-rate@2"),
+            DaySpec(date(2026, 11, 25), processor="interpret-heart-rate@7"),
+            DaySpec(TODAY),
+        ]
         self.composed(WEEK, specs)
 
     def test_unsupported_version_without_a_value_is_refused(self) -> None:
         good = make_day(DaySpec(date(2026, 11, 23)))
         for state in NO_VALUE_STATES:
             with self.subTest(state=state):
-                built = make_day(DaySpec(date(2026, 11, 24), state, derivation="derive-heart-rate-summary@2"))
+                built = make_day(
+                    DaySpec(date(2026, 11, 24), state, derivation="derive-heart-rate-summary@2")
+                )
                 self.refused(UNSUPPORTED, WEEK, [built])
                 self.refused(UNSUPPORTED, WEEK, [good, built])
-                forged_day = forged(make_day(DaySpec(date(2026, 11, 24), state)), derivation_version="")
+                forged_day = forged(
+                    make_day(DaySpec(date(2026, 11, 24), state)), derivation_version=""
+                )
                 self.refused(UNSUPPORTED, WEEK, [forged_day, make_day(DaySpec(TODAY, "missing"))])
 
     def test_versions_are_checked_before_any_body_is_read(self) -> None:
         good = make_day(DaySpec(date(2026, 11, 23)))
-        unsupported = forged(make_day(DaySpec(date(2026, 11, 25))), derivation_version="derive-heart-rate-summary@2")
-        unsupported_missing = make_day(DaySpec(date(2026, 11, 25), "missing", derivation="derive-heart-rate-summary@2"))
+        unsupported = forged(
+            make_day(DaySpec(date(2026, 11, 25))), derivation_version="derive-heart-rate-summary@2"
+        )
+        unsupported_missing = make_day(
+            DaySpec(date(2026, 11, 25), "missing", derivation="derive-heart-rate-summary@2")
+        )
         body_faults = [
             with_body(good, b"\xff" + body_of(1, 70, 70, 70)),
             with_body(good, body_of(1, 70, 60, 80)),
@@ -2674,17 +3590,27 @@ class R5DerivationVersions(Checks):
             with self.subTest(own_body=raw):
                 self.refused(UNSUPPORTED, WEEK, [with_body(unsupported, raw)])
                 self.refused(UNSUPPORTED, WEEK, [forged(unsupported, digest=sha(b"other"))])
-        self.refused(UNSUPPORTED, WEEK, [good, with_body(unsupported_missing, body_of(1, 70, 70, 70))])
+        self.refused(
+            UNSUPPORTED, WEEK, [good, with_body(unsupported_missing, body_of(1, 70, 70, 70))]
+        )
 
 
 # ---- R6 ----
 
+
 class R6BodiesAndDigests(Checks):
     def test_body_is_read_exactly(self) -> None:
         figures_cases = [
-            (1, 1, 1, 1, 0, 0), (1, 300, 300, 300, 1, 2), (2, 301, 1, 300, 0, 0), (3, 200, 60, 80, 0, 0),
-            (3, 220, 60, 80, 3, 6), (7, 7, 1, 1, 7, 15), (5, 1500, 300, 300, 2, 4), (1000, 120000, 60, 180, 1, 999),
-            (LIMIT, LIMIT, 1, 1, LIMIT // 2, LIMIT), (2**51, 3 * 2**51, 3, 3, 1, LIMIT),
+            (1, 1, 1, 1, 0, 0),
+            (1, 300, 300, 300, 1, 2),
+            (2, 301, 1, 300, 0, 0),
+            (3, 200, 60, 80, 0, 0),
+            (3, 220, 60, 80, 3, 6),
+            (7, 7, 1, 1, 7, 15),
+            (5, 1500, 300, 300, 2, 4),
+            (1000, 120000, 60, 180, 1, 999),
+            (LIMIT, LIMIT, 1, 1, LIMIT // 2, LIMIT),
+            (2**51, 3 * 2**51, 3, 3, 1, LIMIT),
             ((LIMIT - 301) // 300 + 2, 301 + ((LIMIT - 301) // 300) * 300, 1, 300, 0, 0),
         ]
         for figures in figures_cases:
@@ -2693,9 +3619,18 @@ class R6BodiesAndDigests(Checks):
                 spec = DaySpec(date(2026, 11, 24), "measured", figures)
                 result = self.composed(WEEK, [spec])
                 population = result.days[0].population
-                self.assertEqual([getattr(population, name) for name in POPULATION_FIELDS],
-                                 [figures[0], figures[1], Fraction(figures[1], figures[0]), figures[2], figures[3],
-                                  figures[4], figures[5]])
+                self.assertEqual(
+                    [getattr(population, name) for name in POPULATION_FIELDS],
+                    [
+                        figures[0],
+                        figures[1],
+                        Fraction(figures[1], figures[0]),
+                        figures[2],
+                        figures[3],
+                        figures[4],
+                        figures[5],
+                    ],
+                )
                 self.assertEqual(result.population, population)
         # The reader is the unit's own (R6): its source reaches no private name of another package module. The checker
         # refuses every forbidden form below and allows the public ones, so a gap in it cannot pass silently.
@@ -2705,9 +3640,14 @@ class R6BodiesAndDigests(Checks):
         for source in PUBLIC_ACCESS_SOURCES:
             with self.subTest(allowed_source=source):
                 self.assertEqual(private_package_accesses(source), [], source)
-        # A name bound to a module on one path and to something else on another is not refused: it is reported as
-        # ambiguous and left to implementation review (Residuals).
-        self.assertEqual(ambiguous_package_bindings(PUBLIC_ACCESS_SOURCES[-1]), ["reader"])
+        # A name bound to a module somewhere and to something else elsewhere is uncertain: the check says nothing about
+        # it and reports it for implementation review, as it does a non-literal import anchor (Residuals).
+        self.assertEqual(uncertain_package_names(PUBLIC_ACCESS_SOURCES[-1]), ["reader"])
+        for source in DEFERRED_SOURCES:
+            with self.subTest(deferred_source=source):
+                self.assertEqual(private_package_accesses(source), [], source)
+                if "globals()" not in source:
+                    self.assertTrue(uncertain_package_names(source), source)
         self.assertEqual(private_package_accesses(UNIT_SOURCE.read_text(encoding="utf-8")), [])
 
     def test_real_derived_bodies_are_accepted(self) -> None:
@@ -2720,8 +3660,11 @@ class R6BodiesAndDigests(Checks):
             day = first + offset * DAY
             summary = derived_summary(day, name)
             # The window gives the summary this file expects, and its body holds the figures written here.
-            self.assertEqual((summary.header.primary_state, summary.header.evidence_conditions), (state, conditions),
-                             name)
+            self.assertEqual(
+                (summary.header.primary_state, summary.header.evidence_conditions),
+                (state, conditions),
+                name,
+            )
             self.assertEqual(figures_in(summary), figures, name)
             if figures is not None:
                 self.assertEqual(summary.body_bytes, body_of(*figures), name)
@@ -2733,30 +3676,57 @@ class R6BodiesAndDigests(Checks):
                 self.assertEqual(alone.population, population_of([figures]))
         result = compose(period, days)
         self.assert_types(result)
-        self.assertEqual(result.range_summary, summarize_range(measure=HR_MEASURE, record_type=HR_RECORD_TYPE,
-                                                               period=period, days=days))
-        expected = tuple(expected_entry(first + offset * DAY, DERIVED_WINDOWS[name][2], DERIVED_WINDOWS[name][3], (),
-                                        DERIVED_WINDOWS[name][4]) for offset, name in enumerate(names))
+        self.assertEqual(
+            result.range_summary,
+            summarize_range(
+                measure=HR_MEASURE, record_type=HR_RECORD_TYPE, period=period, days=days
+            ),
+        )
+        expected = tuple(
+            expected_entry(
+                first + offset * DAY,
+                DERIVED_WINDOWS[name][2],
+                DERIVED_WINDOWS[name][3],
+                (),
+                DERIVED_WINDOWS[name][4],
+            )
+            for offset, name in enumerate(names)
+        )
         self.assertEqual(result.days, expected)
-        self.assertEqual(result.population, population_of([DERIVED_WINDOWS[name][4] for name in names]))
+        self.assertEqual(
+            result.population, population_of([DERIVED_WINDOWS[name][4] for name in names])
+        )
         # Worked by hand from the windows' figures: 41 samples summing to 3735 bpm, 3 groups of 7 members.
-        self.assertEqual(result.population, SamplePopulation(41, 3735, Fraction(3735, 41), 1, 300, 3, 7))
+        self.assertEqual(
+            result.population, SamplePopulation(41, 3735, Fraction(3735, 41), 1, 300, 3, 7)
+        )
 
     def test_noncanonical_bodies_are_refused(self) -> None:
         canonical = body_of(3, 200, 60, 80, 1, 2)
         text = canonical.decode()
-        reordered = ('{"duplicate_groups":1,"duplicate_group_members":2,"maximum_beats_per_minute":80,'
-                     '"minimum_beats_per_minute":60,"sample_count":3,"sum_beats_per_minute":200}')
+        reordered = (
+            '{"duplicate_groups":1,"duplicate_group_members":2,"maximum_beats_per_minute":80,'
+            '"minimum_beats_per_minute":60,"sample_count":3,"sum_beats_per_minute":200}'
+        )
         bodies = [
             reordered,
-            text.replace(":", ": "), text.replace(",", ", "), " " + text, text + "\n", text + " ", "\t" + text,
+            text.replace(":", ": "),
+            text.replace(",", ", "),
+            " " + text,
+            text + "\n",
+            text + " ",
+            "\t" + text,
             text.replace('"duplicate_groups":1', '"duplicate_groups":1.0'),
             text.replace('"duplicate_groups":1', '"duplicate_groups":1e0'),
             text.replace('"sum_beats_per_minute":200', '"sum_beats_per_minute":2e2'),
             text.replace('"sum_beats_per_minute":200', '"sum_beats_per_minute":2E2'),
             text.replace('"sum_beats_per_minute":200', '"sum_beats_per_minute":200.0'),
-            body_of(3, 200, 60, 80, 0, 0).decode().replace('"duplicate_groups":0', '"duplicate_groups":-0'),
-            body_of(3, 200, 60, 80, 0, 0).decode().replace('"duplicate_group_members":0', '"duplicate_group_members":-0'),
+            body_of(3, 200, 60, 80, 0, 0)
+            .decode()
+            .replace('"duplicate_groups":0', '"duplicate_groups":-0'),
+            body_of(3, 200, 60, 80, 0, 0)
+            .decode()
+            .replace('"duplicate_group_members":0', '"duplicate_group_members":-0'),
             text.replace('"sample_count":3', '"sample_count":03'),
             text.replace('"sample_count":3', '"sample_count":+3'),
             text.replace('"sample_count"', '"sample\\u005fcount"'),
@@ -2767,10 +3737,13 @@ class R6BodiesAndDigests(Checks):
             text.replace('"sample_count":3', '"sample_count":[3]'),
             text.replace('"sample_count":3', '"sample_count":{"value":3}'),
             text.replace('"sum_beats_per_minute":200', '"sum_beats_per_minute":200,"zz":0'),
-            text.replace('"duplicate_group_members":2,', ''),
-            text.replace('{', '{"a":1,'),
-            text.replace('"duplicate_group_members":2', '"duplicate_group_members":2,"duplicate_group_members":2'),
-            '﻿' + text,
+            text.replace('"duplicate_group_members":2,', ""),
+            text.replace("{", '{"a":1,'),
+            text.replace(
+                '"duplicate_group_members":2',
+                '"duplicate_group_members":2,"duplicate_group_members":2',
+            ),
+            "﻿" + text,
             "[" + text + "]",
             '"' + text.replace('"', '\\"') + '"',
             "3",
@@ -2783,23 +3756,34 @@ class R6BodiesAndDigests(Checks):
         for raw in bodies:
             encoded = raw.encode("utf-8") if isinstance(raw, str) else raw
             with self.subTest(body=raw[:120]):
-                day = with_body(make_day(DaySpec(date(2026, 11, 24), "measured", (3, 200, 60, 80, 1, 2))), encoded)
+                day = with_body(
+                    make_day(DaySpec(date(2026, 11, 24), "measured", (3, 200, 60, 80, 1, 2))),
+                    encoded,
+                )
                 self.refused(INVALID, WEEK, [make_day(DaySpec(date(2026, 11, 22))), day])
         # Values outside the integer domain whose bodies break no other rule: above 2^53 - 1, and JSON booleans,
         # which a reader that accepts bool as int would take for 1 and 0.
         domain = [
-            body_of(2**53, 2**53, 1, 1, 0, 0), body_of(3, 200, 60, 80, 1, 2**53), body_of(1, 70, 70, 70, 1, 2**64),
-            body_of(3, 200, 60, 80, 0, 0).replace(b'"duplicate_group_members":0,"duplicate_groups":0',
-                                                  b'"duplicate_group_members":false,"duplicate_groups":false'),
+            body_of(2**53, 2**53, 1, 1, 0, 0),
+            body_of(3, 200, 60, 80, 1, 2**53),
+            body_of(1, 70, 70, 70, 1, 2**64),
+            body_of(3, 200, 60, 80, 0, 0).replace(
+                b'"duplicate_group_members":0,"duplicate_groups":0',
+                b'"duplicate_group_members":false,"duplicate_groups":false',
+            ),
             body_of(1, 70, 70, 70, 0, 0).replace(b'"sample_count":1', b'"sample_count":true'),
-            body_of(1, 1, 1, 1, 0, 0).replace(b'"maximum_beats_per_minute":1,"minimum_beats_per_minute":1,'
-                                              b'"sample_count":1,"sum_beats_per_minute":1',
-                                              b'"maximum_beats_per_minute":true,"minimum_beats_per_minute":true,'
-                                              b'"sample_count":true,"sum_beats_per_minute":true'),
+            body_of(1, 1, 1, 1, 0, 0).replace(
+                b'"maximum_beats_per_minute":1,"minimum_beats_per_minute":1,'
+                b'"sample_count":1,"sum_beats_per_minute":1',
+                b'"maximum_beats_per_minute":true,"minimum_beats_per_minute":true,'
+                b'"sample_count":true,"sum_beats_per_minute":true',
+            ),
         ]
         for raw in domain:
             with self.subTest(domain=raw[:120]):
-                day = with_body(make_day(DaySpec(date(2026, 11, 24), "measured", (3, 200, 60, 80, 1, 2))), raw)
+                day = with_body(
+                    make_day(DaySpec(date(2026, 11, 24), "measured", (3, 200, 60, 80, 1, 2))), raw
+                )
                 self.refused(INVALID, WEEK, [day])
         # The largest value is inside.
         self.composed(WEEK, [DaySpec(date(2026, 11, 24), "measured", (3, 200, 60, 80, 1, LIMIT))])
@@ -2809,12 +3793,24 @@ class R6BodiesAndDigests(Checks):
     def test_body_faults_are_this_units_refusals(self) -> None:
         text = body_of(3, 200, 60, 80, 1, 2)
         bodies = [
-            b"\xff" + text, text[:-1] + b"\xff}", b"\xc0\xaf", text.decode().encode("utf-16"), b"\xed\xa0\x80",
-            text[:-1], text[:20], b"", b"{", b"}",
-            text.replace(b"200", b"NaN"), text.replace(b"200", b"Infinity"), text.replace(b"200", b"-Infinity"),
+            b"\xff" + text,
+            text[:-1] + b"\xff}",
+            b"\xc0\xaf",
+            text.decode().encode("utf-16"),
+            b"\xed\xa0\x80",
+            text[:-1],
+            text[:20],
+            b"",
+            b"{",
+            b"}",
+            text.replace(b"200", b"NaN"),
+            text.replace(b"200", b"Infinity"),
+            text.replace(b"200", b"-Infinity"),
             text.replace(b'"sample_count":3', b'"sample_count":3,"sample_count":3'),
-            text.replace(b"200", b"9" * 5000), text.replace(b"200", b"1" + b"0" * 4400),
-            text.replace(b"200", b"2" + b"0" * 400 + b".0"), text.replace(b"200", b"1e400"),
+            text.replace(b"200", b"9" * 5000),
+            text.replace(b"200", b"1" + b"0" * 4400),
+            text.replace(b"200", b"2" + b"0" * 400 + b".0"),
+            text.replace(b"200", b"1e400"),
             text.replace(b"200", b"[" * 100000 + b"]" * 100000),
             text.replace(b'"sample_count"', b'"\\ud800"'),
             b"\x00" + text,
@@ -2823,19 +3819,39 @@ class R6BodiesAndDigests(Checks):
             with self.subTest(body=raw[:60]):
                 day = with_body(make_day(DaySpec(date(2026, 11, 24))), raw)
                 self.refused(INVALID, WEEK, [day])
-                self.refused(INVALID, WEEK, [make_day(DaySpec(date(2026, 11, 22), "missing")), day,
-                                             make_day(DaySpec(TODAY))])
+                self.refused(
+                    INVALID,
+                    WEEK,
+                    [
+                        make_day(DaySpec(date(2026, 11, 22), "missing")),
+                        day,
+                        make_day(DaySpec(TODAY)),
+                    ],
+                )
 
     def test_body_digest_must_match_the_header(self) -> None:
         day = make_day(DaySpec(date(2026, 11, 24), "partial", (2, 140, 60, 80, 0, 0)))
-        body = day.summary.body_bytes
+        body = cast(bytes, day.summary.body_bytes)
         self.assertEqual(day.summary.header.body_sha256, sha(body))
-        for digest in (sha(b"other"), sha(body + b" "), sha(body).upper(), " " + sha(body), sha(body) + "\n",
-                       sha(body)[:-1], hashlib.sha1(body).hexdigest(), hashlib.sha256(body).digest().hex()[::-1],
-                       "", None):
+        for digest in (
+            sha(b"other"),
+            sha(body + b" "),
+            sha(body).upper(),
+            " " + sha(body),
+            sha(body) + "\n",
+            sha(body)[:-1],
+            hashlib.sha1(body).hexdigest(),
+            hashlib.sha256(body).digest().hex()[::-1],
+            "",
+            None,
+        ):
             with self.subTest(digest=repr(digest)):
                 self.refused(INVALID, WEEK, [forged(day, digest=digest)])
-                self.refused(INVALID, WEEK, [make_day(DaySpec(date(2026, 11, 22))), forged(day, digest=digest)])
+                self.refused(
+                    INVALID,
+                    WEEK,
+                    [make_day(DaySpec(date(2026, 11, 22))), forged(day, digest=digest)],
+                )
         # Bytes swapped for another valid body under the first digest.
         self.refused(INVALID, WEEK, [forged(day, body=body_of(2, 141, 60, 81, 0, 0))])
         self.composed(WEEK, [DaySpec(date(2026, 11, 24), "partial", (2, 140, 60, 80, 0, 0))])
@@ -2846,9 +3862,13 @@ class R6BodiesAndDigests(Checks):
             day = make_day(DaySpec(date(2026, 11, 24), state))
             self.assertIsNone(day.summary.body_bytes)
             self.assertIsNone(day.summary.header.body_sha256)
-            for label, bad in (("body and digest", with_body(day, stray)), ("digest only", forged(day, digest=sha(b""))),
-                               ("digest of the stray body", forged(day, digest=sha(stray))),
-                               ("body only", forged(day, body=stray)), ("empty body", with_body(day, b""))):
+            for label, bad in (
+                ("body and digest", with_body(day, stray)),
+                ("digest only", forged(day, digest=sha(b""))),
+                ("digest of the stray body", forged(day, digest=sha(stray))),
+                ("body only", forged(day, body=stray)),
+                ("empty body", with_body(day, b"")),
+            ):
                 with self.subTest(state=state, fault=label):
                     self.refused(INVALID, WEEK, [bad])
                     self.refused(INVALID, WEEK, [make_day(DaySpec(date(2026, 11, 23))), bad])
@@ -2857,133 +3877,248 @@ class R6BodiesAndDigests(Checks):
     def test_valued_day_without_a_body_is_refused(self) -> None:
         for state in VALUED_STATES:
             day = make_day(DaySpec(date(2026, 11, 24), state))
-            for label, bad in (("neither", forged(day, body=None, digest=None)), ("digest only", forged(day, body=None)),
-                               ("body only", forged(day, digest=None))):
+            for label, bad in (
+                ("neither", forged(day, body=None, digest=None)),
+                ("digest only", forged(day, body=None)),
+                ("body only", forged(day, digest=None)),
+            ):
                 with self.subTest(state=state, fault=label):
                     self.refused(INVALID, WEEK, [bad])
                     self.refused(INVALID, WEEK, [bad, make_day(DaySpec(TODAY, "missing"))])
 
     def test_values_outside_1_to_300_are_refused(self) -> None:
-        for figures in ((1, 0, 0, 0, 0, 0), (1, 301, 301, 301, 0, 0), (2, 300, 0, 300, 0, 0), (2, 302, 1, 301, 0, 0),
-                        (2, 601, 300, 301, 0, 0), (3, 1000, 1, 1000, 0, 0), (2, 1, 0, 1, 0, 0),
-                        (2, 602, 301, 301, 0, 0)):
+        for figures in (
+            (1, 0, 0, 0, 0, 0),
+            (1, 301, 301, 301, 0, 0),
+            (2, 300, 0, 300, 0, 0),
+            (2, 302, 1, 301, 0, 0),
+            (2, 601, 300, 301, 0, 0),
+            (3, 1000, 1, 1000, 0, 0),
+            (2, 1, 0, 1, 0, 0),
+            (2, 602, 301, 301, 0, 0),
+        ):
             with self.subTest(figures=figures):
                 spec_day = make_day(DaySpec(date(2026, 11, 24)))
                 self.refused(INVALID, WEEK, [with_body(spec_day, body_of(*figures))])
         # Both ends are inside.
-        self.composed(WEEK, [DaySpec(date(2026, 11, 23), "measured", (1, 1, 1, 1, 0, 0)),
-                             DaySpec(date(2026, 11, 24), "measured", (1, 300, 300, 300, 0, 0)),
-                             DaySpec(date(2026, 11, 25), "partial", (2, 301, 1, 300, 0, 0))])
+        self.composed(
+            WEEK,
+            [
+                DaySpec(date(2026, 11, 23), "measured", (1, 1, 1, 1, 0, 0)),
+                DaySpec(date(2026, 11, 24), "measured", (1, 300, 300, 300, 0, 0)),
+                DaySpec(date(2026, 11, 25), "partial", (2, 301, 1, 300, 0, 0)),
+            ],
+        )
 
     def test_unattainable_extrema_and_sums_are_refused(self) -> None:
         refused = [
-            (1, 70, 60, 80, 0, 0),  # Astra's one-sample body: inside count x minimum and count x maximum.
-            (1, 71, 70, 70, 0, 0), (1, 69, 70, 70, 0, 0), (1, 70, 70, 71, 0, 0),
-            (2, 119, 60, 80, 0, 0), (2, 161, 60, 80, 0, 0), (2, 139, 60, 80, 0, 0), (2, 141, 60, 80, 0, 0),
-            (3, 181, 60, 80, 0, 0), (3, 199, 60, 80, 0, 0), (3, 221, 60, 80, 0, 0), (3, 239, 60, 80, 0, 0),
-            (2, 140, 80, 60, 0, 0), (3, 200, 80, 60, 0, 0),
-            (0, 0, 60, 80, 0, 0), (0, 70, 70, 70, 0, 0),
-            (10, 10 * 60 + 19, 60, 80, 0, 0), (10, 10 * 80 - 19, 60, 80, 0, 0),
+            (
+                1,
+                70,
+                60,
+                80,
+                0,
+                0,
+            ),  # Astra's one-sample body: inside count x minimum and count x maximum.
+            (1, 71, 70, 70, 0, 0),
+            (1, 69, 70, 70, 0, 0),
+            (1, 70, 70, 71, 0, 0),
+            (2, 119, 60, 80, 0, 0),
+            (2, 161, 60, 80, 0, 0),
+            (2, 139, 60, 80, 0, 0),
+            (2, 141, 60, 80, 0, 0),
+            (3, 181, 60, 80, 0, 0),
+            (3, 199, 60, 80, 0, 0),
+            (3, 221, 60, 80, 0, 0),
+            (3, 239, 60, 80, 0, 0),
+            (2, 140, 80, 60, 0, 0),
+            (3, 200, 80, 60, 0, 0),
+            (0, 0, 60, 80, 0, 0),
+            (0, 70, 70, 70, 0, 0),
+            (10, 10 * 60 + 19, 60, 80, 0, 0),
+            (10, 10 * 80 - 19, 60, 80, 0, 0),
         ]
         for figures in refused:
             self.assertFalse(attainable(figures), figures)
             with self.subTest(figures=figures):
-                self.refused(INVALID, WEEK, [with_body(make_day(DaySpec(date(2026, 11, 24))), body_of(*figures))])
-        accepted = [(1, 70, 70, 70, 0, 0), (2, 140, 60, 80, 0, 0), (3, 200, 60, 80, 0, 0), (3, 220, 60, 80, 0, 0),
-                    (10, 60 + 80 + 8 * 60, 60, 80, 0, 0), (10, 60 + 80 + 8 * 80, 60, 80, 0, 0),
-                    (2, 140, 70, 70, 0, 0), (4, 280, 70, 70, 0, 0)]
+                self.refused(
+                    INVALID,
+                    WEEK,
+                    [with_body(make_day(DaySpec(date(2026, 11, 24))), body_of(*figures))],
+                )
+        accepted = [
+            (1, 70, 70, 70, 0, 0),
+            (2, 140, 60, 80, 0, 0),
+            (3, 200, 60, 80, 0, 0),
+            (3, 220, 60, 80, 0, 0),
+            (10, 60 + 80 + 8 * 60, 60, 80, 0, 0),
+            (10, 60 + 80 + 8 * 80, 60, 80, 0, 0),
+            (2, 140, 70, 70, 0, 0),
+            (4, 280, 70, 70, 0, 0),
+        ]
         for figures in accepted:
             with self.subTest(accepted=figures):
                 self.composed(WEEK, [DaySpec(date(2026, 11, 24), "measured", figures)])
 
     def test_inconsistent_group_counts_are_refused(self) -> None:
-        for figures in ((2, 140, 60, 80, 3, 6), (1, 70, 70, 70, 2, 4), (2, 140, 60, 80, 1, 1),
-                        (2, 140, 60, 80, 1, 0), (2, 140, 60, 80, 0, 2), (3, 200, 60, 80, 2, 3), (3, 200, 60, 80, 0, 1),
-                        (3, 200, 60, 80, 3, 5)):
+        for figures in (
+            (2, 140, 60, 80, 3, 6),
+            (1, 70, 70, 70, 2, 4),
+            (2, 140, 60, 80, 1, 1),
+            (2, 140, 60, 80, 1, 0),
+            (2, 140, 60, 80, 0, 2),
+            (3, 200, 60, 80, 2, 3),
+            (3, 200, 60, 80, 0, 1),
+            (3, 200, 60, 80, 3, 5),
+        ):
             self.assertFalse(attainable(figures), figures)
             with self.subTest(figures=figures):
-                self.refused(INVALID, WEEK, [with_body(make_day(DaySpec(date(2026, 11, 24))), body_of(*figures))])
-        for figures in ((2, 140, 60, 80, 1, 2), (2, 140, 60, 80, 2, 4), (2, 140, 60, 80, 1, 7),
-                        (3, 200, 60, 80, 3, 6), (1, 70, 70, 70, 1, 2), (3, 200, 60, 80, 1, 2**40)):
+                self.refused(
+                    INVALID,
+                    WEEK,
+                    [with_body(make_day(DaySpec(date(2026, 11, 24))), body_of(*figures))],
+                )
+        for figures in (
+            (2, 140, 60, 80, 1, 2),
+            (2, 140, 60, 80, 2, 4),
+            (2, 140, 60, 80, 1, 7),
+            (3, 200, 60, 80, 3, 6),
+            (1, 70, 70, 70, 1, 2),
+            (3, 200, 60, 80, 1, 2**40),
+        ):
             with self.subTest(accepted=figures):
                 self.composed(WEEK, [DaySpec(date(2026, 11, 24), "measured", figures)])
 
 
 # ---- R7 ----
 
+
 class R7ContributingDays(Checks):
     def test_measured_and_partial_days_contribute(self) -> None:
-        specs = [DaySpec(date(2026, 11, 22), "measured", (2, 120, 50, 70, 0, 0)),
-                 DaySpec(date(2026, 11, 23), "partial", (1, 90, 90, 90, 0, 0),
-                         frozenset({"equal-time-conflict", "source-conflict"})),
-                 DaySpec(date(2026, 11, 25), "partial", (3, 300, 80, 120, 1, 2), frozenset({"unallocatable-interval"}))]
+        specs = [
+            DaySpec(date(2026, 11, 22), "measured", (2, 120, 50, 70, 0, 0)),
+            DaySpec(
+                date(2026, 11, 23),
+                "partial",
+                (1, 90, 90, 90, 0, 0),
+                frozenset({"equal-time-conflict", "source-conflict"}),
+            ),
+            DaySpec(
+                date(2026, 11, 25),
+                "partial",
+                (3, 300, 80, 120, 1, 2),
+                frozenset({"unallocatable-interval"}),
+            ),
+        ]
         result = self.composed(WEEK, specs)
         self.assertEqual(result.population, SamplePopulation(6, 510, Fraction(85), 50, 120, 1, 2))
         self.assertEqual([entry.population is None for entry in result.days], [False, False, False])
         only_partial = self.composed(WEEK, specs[1:])
-        self.assertEqual(only_partial.population, SamplePopulation(4, 390, Fraction(390, 4), 80, 120, 1, 2))
+        self.assertEqual(
+            only_partial.population, SamplePopulation(4, 390, Fraction(390, 4), 80, 120, 1, 2)
+        )
 
     def test_days_with_publication_conditions_contribute(self) -> None:
         for name in PUBLICATION_NAMES:
             with self.subTest(condition=name):
-                specs = [DaySpec(date(2026, 11, 22), "measured", (2, 120, 50, 70, 0, 0), publication=(name,)),
-                         DaySpec(date(2026, 11, 23), "partial", (1, 90, 90, 90, 0, 0), publication=(name, "superseded"))]
+                specs = [
+                    DaySpec(
+                        date(2026, 11, 22), "measured", (2, 120, 50, 70, 0, 0), publication=(name,)
+                    ),
+                    DaySpec(
+                        date(2026, 11, 23),
+                        "partial",
+                        (1, 90, 90, 90, 0, 0),
+                        publication=(name, "superseded"),
+                    ),
+                ]
                 result = self.composed(WEEK, specs)
-                self.assertEqual(result.population, SamplePopulation(3, 210, Fraction(70), 50, 90, 0, 0))
+                self.assertEqual(
+                    result.population, SamplePopulation(3, 210, Fraction(70), 50, 90, 0, 0)
+                )
                 self.assertIs(result.range_summary.complete, False)
-        everything = [DaySpec(day, "measured", (1, 60 + index, 60 + index, 60 + index, 0, 0), publication=PUBLICATION_NAMES)
-                      for index, day in enumerate(week())]
-        self.assertEqual(self.composed(WEEK, everything).population.sample_count, 7)
+        everything = [
+            DaySpec(
+                day,
+                "measured",
+                (1, 60 + index, 60 + index, 60 + index, 0, 0),
+                publication=PUBLICATION_NAMES,
+            )
+            for index, day in enumerate(week())
+        ]
+        self.assertEqual(populated(self.composed(WEEK, everything).population).sample_count, 7)
 
     def test_days_without_a_value_contribute_nothing(self) -> None:
-        no_value = [DaySpec(day, state) for day, state in zip(week(), NO_VALUE_STATES)]
+        no_value = [
+            DaySpec(day, state) for day, state in zip(week(), NO_VALUE_STATES, strict=False)
+        ]
         result = self.composed(WEEK, no_value)
         self.assertIsNone(result.population)
         self.assertEqual([entry.population for entry in result.days], [None] * len(NO_VALUE_STATES))
-        mixed = no_value[:3] + [DaySpec(date(2026, 11, 25), "measured", (2, 400, 150, 250, 0, 0))] + no_value[4:]
+        mixed = (
+            no_value[:3]
+            + [DaySpec(date(2026, 11, 25), "measured", (2, 400, 150, 250, 0, 0))]
+            + no_value[4:]
+        )
         result = self.composed(WEEK, mixed)
         # Nothing is read as zero: the minimum is the valued day's, and the count and sum are its alone.
         self.assertEqual(result.population, SamplePopulation(2, 400, Fraction(200), 150, 250, 0, 0))
         # Absent dates contribute nothing either.
         sparse = [DaySpec(TODAY, "partial", (1, 33, 33, 33, 0, 0))]
         result = self.composed(WEEK, sparse)
-        self.assertEqual((result.population, len(result.range_summary.absent_dates)),
-                         (SamplePopulation(1, 33, Fraction(33), 33, 33, 0, 0), 6))
+        self.assertEqual(
+            (result.population, len(result.range_summary.absent_dates)),
+            (SamplePopulation(1, 33, Fraction(33), 33, 33, 0, 0), 6),
+        )
 
     def test_ties_and_withheld_records_change_nothing_at_range_level(self) -> None:
         first = date(2026, 2, 1)
         names = ("tie", "policy-excludes", "two-origins", "tie-only", "group", "one")
-        days = [derived_day(first + offset * DAY, name, ("refresh-failed",) if name == "tie" else ())
-                for offset, name in enumerate(names)]
+        days = [
+            derived_day(first + offset * DAY, name, ("refresh-failed",) if name == "tie" else ())
+            for offset, name in enumerate(names)
+        ]
         period = custom(first, first + 6 * DAY)
         result = compose(period, days)
         self.assert_types(result)
         figures = [DERIVED_WINDOWS[name][4] for name in names]
         self.assertEqual(result.population, population_of(figures))
-        self.assertEqual([entry.primary_state for entry in result.days],
-                         ["partial", "measured", "unresolved", "unresolved", "measured", "measured"])
+        self.assertEqual(
+            [entry.primary_state for entry in result.days],
+            ["partial", "measured", "unresolved", "unresolved", "measured", "measured"],
+        )
         self.assertEqual(result.days[0].evidence_conditions, ("equal-time-conflict",))
         self.assertEqual(result.days[0].publication_conditions, ("refresh-failed",))
         self.assertEqual(result.days[2].evidence_conditions, ("selection-unresolved",))
         # The same figures in plain measured days give the same population: conditions and states add nothing.
-        plain = [make_day(DaySpec(first + offset * DAY, "measured", item))
-                 for offset, item in enumerate(figures) if item is not None]
+        plain = [
+            make_day(DaySpec(first + offset * DAY, "measured", item))
+            for offset, item in enumerate(figures)
+            if item is not None
+        ]
         self.assertEqual(compose(period, plain).population, result.population)
-        self.assertEqual([entry.population for entry in compose(period, plain).days],
-                         [entry.population for entry in result.days if entry.population is not None])
+        self.assertEqual(
+            [entry.population for entry in compose(period, plain).days],
+            [entry.population for entry in result.days if entry.population is not None],
+        )
 
 
 # ---- R8 ----
 
+
 class R8RangePopulation(Checks):
     def test_population_is_exact_sum_count_min_max(self) -> None:
-        specs = [DaySpec(date(2026, 11, 22), "measured", (4, 400, 70, 130, 0, 0)),
-                 DaySpec(date(2026, 11, 23), "missing"),
-                 DaySpec(date(2026, 11, 24), "partial", (2, 101, 1, 100, 0, 0)),
-                 DaySpec(date(2026, 11, 26), "measured", (3, 600, 150, 300, 0, 0)),
-                 DaySpec(TODAY, "measured", (1, 77, 77, 77, 0, 0))]
+        specs = [
+            DaySpec(date(2026, 11, 22), "measured", (4, 400, 70, 130, 0, 0)),
+            DaySpec(date(2026, 11, 23), "missing"),
+            DaySpec(date(2026, 11, 24), "partial", (2, 101, 1, 100, 0, 0)),
+            DaySpec(date(2026, 11, 26), "measured", (3, 600, 150, 300, 0, 0)),
+            DaySpec(TODAY, "measured", (1, 77, 77, 77, 0, 0)),
+        ]
         result = self.composed(WEEK, specs)
-        self.assertEqual(result.population, SamplePopulation(10, 1178, Fraction(1178, 10), 1, 300, 0, 0))
+        self.assertEqual(
+            result.population, SamplePopulation(10, 1178, Fraction(1178, 10), 1, 300, 0, 0)
+        )
         # The extrema come from different days than the counts.
         rng = random.Random(SEED + 2)
         for sample in range(20):
@@ -2991,57 +4126,107 @@ class R8RangePopulation(Checks):
                 self.composed(WEEK, random_specs(rng, week(), 0.9))
 
     def test_mean_is_the_exact_fraction_of_sum_and_count(self) -> None:
-        cases = [((3, 200, 60, 80, 0, 0),), ((2, 140, 70, 70, 0, 0),), ((3, 200, 60, 80, 0, 0), (3, 202, 60, 80, 0, 0)),
-                 ((7, 500, 1, 300, 0, 0),), ((1, 1, 1, 1, 0, 0), (2, 3, 1, 2, 0, 0)), ((6, 400, 60, 80, 0, 0),)]
+        cases = [
+            ((3, 200, 60, 80, 0, 0),),
+            ((2, 140, 70, 70, 0, 0),),
+            ((3, 200, 60, 80, 0, 0), (3, 202, 60, 80, 0, 0)),
+            ((7, 500, 1, 300, 0, 0),),
+            ((1, 1, 1, 1, 0, 0), (2, 3, 1, 2, 0, 0)),
+            ((6, 400, 60, 80, 0, 0),),
+        ]
         for figures_list in cases:
             with self.subTest(figures=figures_list):
-                specs = [DaySpec(date(2026, 11, 22) + index * DAY, "measured", figures)
-                         for index, figures in enumerate(figures_list)]
+                specs = [
+                    DaySpec(date(2026, 11, 22) + index * DAY, "measured", figures)
+                    for index, figures in enumerate(figures_list)
+                ]
                 result = self.composed(WEEK, specs)
                 count = sum(item[0] for item in figures_list)
                 total = sum(item[1] for item in figures_list)
-                mean = result.population.mean_beats_per_minute
+                mean = populated(result.population).mean_beats_per_minute
                 self.assertIs(type(mean), Fraction)
                 self.assertEqual(mean, Fraction(total, count))
                 self.assertEqual(mean * count, total)
-        mean = self.composed(WEEK, [DaySpec(date(2026, 11, 22), "measured", (3, 200, 60, 80, 0, 0))]).population
-        self.assertEqual((mean.mean_beats_per_minute.numerator, mean.mean_beats_per_minute.denominator), (200, 3))
-        whole = self.composed(WEEK, [DaySpec(date(2026, 11, 22), "measured", (2, 140, 60, 80, 0, 0))]).population
-        self.assertEqual((whole.mean_beats_per_minute.numerator, whole.mean_beats_per_minute.denominator), (70, 1))
+        mean = populated(
+            self.composed(
+                WEEK, [DaySpec(date(2026, 11, 22), "measured", (3, 200, 60, 80, 0, 0))]
+            ).population
+        )
+        self.assertEqual(
+            (mean.mean_beats_per_minute.numerator, mean.mean_beats_per_minute.denominator), (200, 3)
+        )
+        whole = populated(
+            self.composed(
+                WEEK, [DaySpec(date(2026, 11, 22), "measured", (2, 140, 60, 80, 0, 0))]
+            ).population
+        )
+        self.assertEqual(
+            (whole.mean_beats_per_minute.numerator, whole.mean_beats_per_minute.denominator),
+            (70, 1),
+        )
         self.assertIs(type(whole.mean_beats_per_minute), Fraction)
-        reduced = self.composed(WEEK, [DaySpec(date(2026, 11, 22), "measured", (6, 400, 60, 80, 0, 0))]).population
-        self.assertEqual((reduced.mean_beats_per_minute.numerator, reduced.mean_beats_per_minute.denominator),
-                         (200, 3))
+        reduced = populated(
+            self.composed(
+                WEEK, [DaySpec(date(2026, 11, 22), "measured", (6, 400, 60, 80, 0, 0))]
+            ).population
+        )
+        self.assertEqual(
+            (reduced.mean_beats_per_minute.numerator, reduced.mean_beats_per_minute.denominator),
+            (200, 3),
+        )
 
     def test_daily_means_are_never_averaged(self) -> None:
         # The spec's example: 2 samples summing to 120, and 1 sample of 90. The range mean is 70, not 75.
-        specs = [DaySpec(date(2026, 11, 22), "measured", (2, 120, 50, 70, 0, 0)),
-                 DaySpec(date(2026, 11, 23), "measured", (1, 90, 90, 90, 0, 0))]
+        specs = [
+            DaySpec(date(2026, 11, 22), "measured", (2, 120, 50, 70, 0, 0)),
+            DaySpec(date(2026, 11, 23), "measured", (1, 90, 90, 90, 0, 0)),
+        ]
         result = self.composed(WEEK, specs)
-        self.assertEqual(result.population.mean_beats_per_minute, Fraction(70))
-        self.assertNotEqual(result.population.mean_beats_per_minute, Fraction(75))
+        self.assertEqual(populated(result.population).mean_beats_per_minute, Fraction(70))
+        self.assertNotEqual(populated(result.population).mean_beats_per_minute, Fraction(75))
         # Far apart sample counts make the difference large.
-        specs = [DaySpec(date(2026, 11, 22), "measured", (1000, 60000, 60, 60, 0, 0)),
-                 DaySpec(date(2026, 11, 23), "partial", (1, 200, 200, 200, 0, 0))]
+        specs = [
+            DaySpec(date(2026, 11, 22), "measured", (1000, 60000, 60, 60, 0, 0)),
+            DaySpec(date(2026, 11, 23), "partial", (1, 200, 200, 200, 0, 0)),
+        ]
         result = self.composed(WEEK, specs)
-        self.assertEqual(result.population.mean_beats_per_minute, Fraction(60200, 1001))
+        self.assertEqual(populated(result.population).mean_beats_per_minute, Fraction(60200, 1001))
         # A derived day and a hand-written day combine the same way.
-        derived = [derived_day(date(2026, 11, 22), "group"), make_day(DaySpec(date(2026, 11, 23), "measured",
-                                                                             (1, 300, 300, 300, 0, 0)))]
+        derived = [
+            derived_day(date(2026, 11, 22), "group"),
+            make_day(DaySpec(date(2026, 11, 23), "measured", (1, 300, 300, 300, 0, 0))),
+        ]
         result = compose(WEEK, derived)
-        self.assertEqual(result.population.mean_beats_per_minute, Fraction(242 + 300, 4))
+        self.assertEqual(populated(result.population).mean_beats_per_minute, Fraction(242 + 300, 4))
 
     def test_duplicate_counts_are_summed(self) -> None:
-        specs = [DaySpec(date(2026, 11, 22), "measured", (3, 200, 60, 80, 1, 2)),
-                 DaySpec(date(2026, 11, 23), "partial", (5, 400, 70, 90, 2, 7)),
-                 DaySpec(date(2026, 11, 24), "measured", (2, 140, 60, 80, 0, 0)),
-                 DaySpec(date(2026, 11, 25), "measured", (4, 300, 70, 80, 4, 8))]
+        specs = [
+            DaySpec(date(2026, 11, 22), "measured", (3, 200, 60, 80, 1, 2)),
+            DaySpec(date(2026, 11, 23), "partial", (5, 400, 70, 90, 2, 7)),
+            DaySpec(date(2026, 11, 24), "measured", (2, 140, 60, 80, 0, 0)),
+            DaySpec(date(2026, 11, 25), "measured", (4, 300, 70, 80, 4, 8)),
+        ]
         result = self.composed(WEEK, specs)
-        self.assertEqual((result.population.duplicate_groups, result.population.duplicate_group_members), (7, 17))
-        derived = [derived_day(date(2026, 11, 22), "group"), derived_day(date(2026, 11, 23), "inside"),
-                   derived_day(date(2026, 11, 24), "three-way")]
+        self.assertEqual(
+            (
+                populated(result.population).duplicate_groups,
+                populated(result.population).duplicate_group_members,
+            ),
+            (7, 17),
+        )
+        derived = [
+            derived_day(date(2026, 11, 22), "group"),
+            derived_day(date(2026, 11, 23), "inside"),
+            derived_day(date(2026, 11, 24), "three-way"),
+        ]
         result = compose(WEEK, derived)
-        self.assertEqual((result.population.duplicate_groups, result.population.duplicate_group_members), (3, 7))
+        self.assertEqual(
+            (
+                populated(result.population).duplicate_groups,
+                populated(result.population).duplicate_group_members,
+            ),
+            (3, 7),
+        )
 
     def test_sums_beyond_2_53_stay_exact(self) -> None:
         big = (2**44 + 12345, 0, 299, 300, 2**43, 2**53 - 1)
@@ -3052,7 +4237,7 @@ class R8RangePopulation(Checks):
         specs = [DaySpec(date(2026, 11, 22) + index * DAY, "measured", big) for index in range(3)]
         specs.append(DaySpec(TODAY, "partial", (3, 201, 1, 100, 1, 3)))
         result = self.composed(WEEK, specs)
-        population = result.population
+        population = populated(result.population)
         self.assertEqual(population.sample_count, 3 * count + 3)
         self.assertEqual(population.sum_beats_per_minute, 3 * total + 201)
         self.assertGreater(population.sum_beats_per_minute, 2**53)
@@ -3066,9 +4251,20 @@ class R8RangePopulation(Checks):
                 self.composed(WEEK, specs)
 
     def test_no_population_without_a_valued_date(self) -> None:
-        for specs in ([], [DaySpec(TODAY, "missing")], [DaySpec(day, "failed") for day in week()],
-                      [DaySpec(date(2026, 11, 23), "unresolved", conditions=frozenset({"equal-time-conflict"}),
-                               publication=("conflicted",)), DaySpec(TODAY, "policy-pending")]):
+        for specs in (
+            [],
+            [DaySpec(TODAY, "missing")],
+            [DaySpec(day, "failed") for day in week()],
+            [
+                DaySpec(
+                    date(2026, 11, 23),
+                    "unresolved",
+                    conditions=frozenset({"equal-time-conflict"}),
+                    publication=("conflicted",),
+                ),
+                DaySpec(TODAY, "policy-pending"),
+            ],
+        ):
             with self.subTest(days=len(specs)):
                 result = self.composed(WEEK, specs)
                 self.assertIsNone(result.population)
@@ -3078,77 +4274,156 @@ class R8RangePopulation(Checks):
 
 # ---- R9 ----
 
+
 class R9DayEntries(Checks):
     def test_one_entry_per_given_day_in_date_order(self) -> None:
-        specs = [DaySpec(date(2026, 11, 22), "missing"), DaySpec(date(2026, 11, 24)),
-                 DaySpec(date(2026, 11, 25), "quarantined"), DaySpec(TODAY, "partial")]
+        specs = [
+            DaySpec(date(2026, 11, 22), "missing"),
+            DaySpec(date(2026, 11, 24)),
+            DaySpec(date(2026, 11, 25), "quarantined"),
+            DaySpec(TODAY, "partial"),
+        ]
         for variant in ([make_day(spec) for spec in specs], (make_day(spec) for spec in specs)):
             result = self.composed(WEEK, specs, days=variant)
-            self.assertEqual([entry.local_date for entry in result.days], [spec.local_date for spec in specs])
-            self.assertEqual(result.range_summary.absent_dates,
-                             (date(2026, 11, 23), date(2026, 11, 26), date(2026, 11, 27)))
-            self.assertTrue(all(entry.local_date not in result.range_summary.absent_dates for entry in result.days))
+            self.assertEqual(
+                [entry.local_date for entry in result.days], [spec.local_date for spec in specs]
+            )
+            self.assertEqual(
+                result.range_summary.absent_dates,
+                (date(2026, 11, 23), date(2026, 11, 26), date(2026, 11, 27)),
+            )
+            self.assertTrue(
+                all(
+                    entry.local_date not in result.range_summary.absent_dates
+                    for entry in result.days
+                )
+            )
         year = range_summary_contract.calendar_year_period(2028, date(2029, 1, 1))
         dates = model_dates(year.first_date, year.last_date)
         self.assertEqual(len(dates), 366)
-        specs = [DaySpec(day, ("measured", "missing", "partial")[index % 3], first_id=index * 10 + 1)
-                 for index, day in enumerate(dates)]
+        specs = [
+            DaySpec(day, ("measured", "missing", "partial")[index % 3], first_id=index * 10 + 1)
+            for index, day in enumerate(dates)
+        ]
         result = self.composed(year, specs)
         self.assertEqual(len(result.days), 366)
-        self.assertEqual(result.population.sample_count, 2 * 244)
+        self.assertEqual(populated(result.population).sample_count, 2 * 244)
 
     def test_entries_carry_state_and_conditions(self) -> None:
         # Every evidence condition the published derive unit reports for Heart Rate, on one partial day.
-        PARTIAL_CONDITIONS = ("duplicate-grouped", "equal-time-conflict", "inferred-attribution", "source-conflict",
-                              "unallocatable-interval")
+        PARTIAL_CONDITIONS = (
+            "duplicate-grouped",
+            "equal-time-conflict",
+            "inferred-attribution",
+            "source-conflict",
+            "unallocatable-interval",
+        )
         specs = [
-            DaySpec(date(2026, 11, 22), "measured", (3, 200, 60, 80, 1, 2),
-                    conditions=frozenset({"duplicate-grouped", "inferred-attribution"}),
-                    publication=("superseded", "conflicted")),
-            DaySpec(date(2026, 11, 23), "partial", (3, 200, 60, 80, 1, 2), conditions=frozenset(PARTIAL_CONDITIONS),
-                    publication=PUBLICATION_NAMES),
+            DaySpec(
+                date(2026, 11, 22),
+                "measured",
+                (3, 200, 60, 80, 1, 2),
+                conditions=frozenset({"duplicate-grouped", "inferred-attribution"}),
+                publication=("superseded", "conflicted"),
+            ),
+            DaySpec(
+                date(2026, 11, 23),
+                "partial",
+                (3, 200, 60, 80, 1, 2),
+                conditions=frozenset(PARTIAL_CONDITIONS),
+                publication=PUBLICATION_NAMES,
+            ),
             DaySpec(date(2026, 11, 24), "missing", publication=("newer-evidence-pending",)),
-            DaySpec(date(2026, 11, 25), "failed", conditions=frozenset({"source-conflict", "unallocatable-interval"})),
-            DaySpec(date(2026, 11, 26), "quarantined", publication=("reconciliation-failed", "refresh-failed")),
-            DaySpec(date(2026, 11, 27), "policy-pending", conditions=frozenset({"equal-time-conflict"})),
-            DaySpec(TODAY, "unresolved", conditions=frozenset({"selection-unresolved", "source-conflict"}),
-                    publication=("reconciliation-pending",)),
+            DaySpec(
+                date(2026, 11, 25),
+                "failed",
+                conditions=frozenset({"source-conflict", "unallocatable-interval"}),
+            ),
+            DaySpec(
+                date(2026, 11, 26),
+                "quarantined",
+                publication=("reconciliation-failed", "refresh-failed"),
+            ),
+            DaySpec(
+                date(2026, 11, 27), "policy-pending", conditions=frozenset({"equal-time-conflict"})
+            ),
+            DaySpec(
+                TODAY,
+                "unresolved",
+                conditions=frozenset({"selection-unresolved", "source-conflict"}),
+                publication=("reconciliation-pending",),
+            ),
         ]
-        given = [["superseded", "conflicted", "superseded"], set(PUBLICATION_NAMES), ("newer-evidence-pending",), [],
-                 frozenset({"reconciliation-failed", "refresh-failed"}), (), ["reconciliation-pending"] * 3]
-        result = self.composed(WEEK, specs, days=[make_day(spec, conditions) for spec, conditions in zip(specs, given)],
-                               publications=given)
-        self.assertEqual([entry.primary_state for entry in result.days], [spec.state for spec in specs])
+        given = [
+            ["superseded", "conflicted", "superseded"],
+            set(PUBLICATION_NAMES),
+            ("newer-evidence-pending",),
+            [],
+            frozenset({"reconciliation-failed", "refresh-failed"}),
+            (),
+            ["reconciliation-pending"] * 3,
+        ]
+        result = self.composed(
+            WEEK,
+            specs,
+            days=[
+                make_day(spec, conditions) for spec, conditions in zip(specs, given, strict=True)
+            ],
+            publications=given,
+        )
+        self.assertEqual(
+            [entry.primary_state for entry in result.days], [spec.state for spec in specs]
+        )
         self.assertEqual(result.days[0].publication_conditions, ("conflicted", "superseded"))
         self.assertEqual(result.days[1].publication_conditions, PUBLICATION_NAMES)
         self.assertEqual(result.days[1].evidence_conditions, PARTIAL_CONDITIONS)
-        self.assertEqual(result.days[6].evidence_conditions, ("selection-unresolved", "source-conflict"))
-        for entry, spec in zip(result.days, specs):
-            self.assertEqual(entry.evidence_conditions, build_day_summary(spec).header.evidence_conditions)
+        self.assertEqual(
+            result.days[6].evidence_conditions, ("selection-unresolved", "source-conflict")
+        )
+        for entry, spec in zip(result.days, specs, strict=True):
+            self.assertEqual(
+                entry.evidence_conditions, build_day_summary(spec).header.evidence_conditions
+            )
 
     def test_entry_populations_equal_their_bodies(self) -> None:
         rng = random.Random(SEED + 4)
         specs = random_specs(rng, week(), 1.0, big=0.3)
         result = self.composed(WEEK, specs)
-        for entry, spec in zip(result.days, specs):
+        for entry, spec in zip(result.days, specs, strict=True):
             figures = figures_in(build_day_summary(spec))
             if spec.state in VALUED_STATES:
                 self.assertEqual(entry.population, population_of([figures]))
             else:
                 self.assertIsNone(entry.population)
-        self.assertEqual(result.population, population_of(
-            [(entry.population.sample_count, entry.population.sum_beats_per_minute,
-              entry.population.minimum_beats_per_minute, entry.population.maximum_beats_per_minute,
-              entry.population.duplicate_groups, entry.population.duplicate_group_members)
-             for entry in result.days if entry.population is not None]))
+        self.assertEqual(
+            result.population,
+            population_of(
+                [
+                    (
+                        entry.population.sample_count,
+                        entry.population.sum_beats_per_minute,
+                        entry.population.minimum_beats_per_minute,
+                        entry.population.maximum_beats_per_minute,
+                        entry.population.duplicate_groups,
+                        entry.population.duplicate_group_members,
+                    )
+                    for entry in result.days
+                    if entry.population is not None
+                ]
+            ),
+        )
 
 
 # ---- R10 ----
 
+
 class R10PlainValue(Checks):
     def test_result_fields_are_exact(self) -> None:
-        for cls, names in ((SamplePopulation, POPULATION_FIELDS), (HeartRateDay, DAY_FIELDS),
-                           (HeartRateRange, RANGE_FIELDS)):
+        for cls, names in (
+            (SamplePopulation, POPULATION_FIELDS),
+            (HeartRateDay, DAY_FIELDS),
+            (HeartRateRange, RANGE_FIELDS),
+        ):
             with self.subTest(cls.__name__):
                 self.assertTrue(dataclasses.is_dataclass(cls))
                 self.assertTrue(cls.__dataclass_params__.frozen)
@@ -3160,41 +4435,64 @@ class R10PlainValue(Checks):
                     self.assertIs(item.default, dataclasses.MISSING, item.name)
                     self.assertIs(item.default_factory, dataclasses.MISSING, item.name)
                 for omitted in names:
-                    with self.subTest(cls=cls.__name__, omitted=omitted):
-                        with self.assertRaises(TypeError):
-                            cls(**{name: None for name in names if name != omitted})
-                self.assertEqual([getattr(cls(*names), name) for name in names], names)
+                    with (
+                        self.subTest(cls=cls.__name__, omitted=omitted),
+                        self.assertRaises(TypeError),
+                    ):
+                        cls(**{name: None for name in names if name != omitted})  # ty: ignore[invalid-argument-type] - one field left out on purpose
+                self.assertEqual([getattr(cls(*names), name) for name in names], names)  # ty: ignore[invalid-argument-type] - unchecked values
         self.assertTrue(issubclass(HeartRateRangeFailure, Exception))
         # The operation takes exactly two required keyword-only arguments. A positional call, a missing argument, or an
         # unknown one is Python's TypeError, raised before the unit runs, never a unit failure.
         parameters = list(inspect.signature(compose_heart_rate_range).parameters.values())
-        self.assertEqual([(item.name, item.kind, item.default) for item in parameters],
-                         [("period", inspect.Parameter.KEYWORD_ONLY, inspect.Parameter.empty),
-                          ("days", inspect.Parameter.KEYWORD_ONLY, inspect.Parameter.empty)])
-        for args, kwargs in (((WEEK, ()), {}), ((WEEK,), {"days": ()}), ((), {"period": WEEK}), ((), {"days": ()}),
-                             ((), {"period": WEEK, "days": (), "extra": 1})):
+        self.assertEqual(
+            [(item.name, item.kind, item.default) for item in parameters],
+            [
+                ("period", inspect.Parameter.KEYWORD_ONLY, inspect.Parameter.empty),
+                ("days", inspect.Parameter.KEYWORD_ONLY, inspect.Parameter.empty),
+            ],
+        )
+        for args, kwargs in (
+            ((WEEK, ()), {}),
+            ((WEEK,), {"days": ()}),
+            ((), {"period": WEEK}),
+            ((), {"days": ()}),
+            ((), {"period": WEEK, "days": (), "extra": 1}),
+        ):
             with self.subTest(args=len(args), kwargs=sorted(kwargs)):
                 with self.assertRaises(TypeError) as caught:
-                    compose_heart_rate_range(*args, **kwargs)
+                    compose_heart_rate_range(*args, **kwargs)  # ty: ignore[too-many-positional-arguments, invalid-argument-type] - a wrong call on purpose
                 self.assertNotIsInstance(caught.exception, HeartRateRangeFailure)
 
     def test_result_value_types_are_exact(self) -> None:
-        specs = [DaySpec(date(2026, 11, 22), "measured", (3, 200, 60, 80, 1, 2), publication=("conflicted",)),
-                 DaySpec(date(2026, 11, 24), "missing"), DaySpec(TODAY, "partial", (1, 1, 1, 1, 0, 0))]
+        specs = [
+            DaySpec(
+                date(2026, 11, 22), "measured", (3, 200, 60, 80, 1, 2), publication=("conflicted",)
+            ),
+            DaySpec(date(2026, 11, 24), "missing"),
+            DaySpec(TODAY, "partial", (1, 1, 1, 1, 0, 0)),
+        ]
         result = self.composed(WEEK, specs)
         self.assertEqual(result.composition_version, COMPOSITION_VERSION)
         for entry in result.days:
             self.assertNotIsInstance(entry.local_date, datetime)
-        for value in (result.population.sample_count, result.population.duplicate_groups):
+        for value in (
+            populated(result.population).sample_count,
+            populated(result.population).duplicate_groups,
+        ):
             self.assertIsNot(type(value), bool)
         self.assertIsNone(result.days[1].population)
-        derived = compose(WEEK, [derived_day(date(2026, 11, 23), "group"), derived_day(date(2026, 11, 24), "empty")])
+        derived = compose(
+            WEEK,
+            [derived_day(date(2026, 11, 23), "group"), derived_day(date(2026, 11, 24), "empty")],
+        )
         self.assert_types(derived)
 
     def test_result_matches_reference_model_on_generated_ranges(self) -> None:
         rng = random.Random(SEED + 5)
         periods = [
-            range_summary_contract.preset_period(7, TODAY), range_summary_contract.preset_period(30, TODAY),
+            range_summary_contract.preset_period(7, TODAY),
+            range_summary_contract.preset_period(30, TODAY),
             range_summary_contract.preset_period(90, date(2028, 3, 1)),
             range_summary_contract.last_year_period(date(2028, 3, 1)),
             range_summary_contract.calendar_year_period(2028, date(2029, 1, 1)),
@@ -3207,80 +4505,132 @@ class R10PlainValue(Checks):
         self.assertEqual({period.kind for period in periods}, set(PERIOD_KIND_NAMES))
         # One whole year composes first, outside any subtest.
         year = range_summary_contract.last_year_period(date(2028, 3, 1))
-        specs = random_specs(random.Random(SEED + 6), model_dates(year.first_date, year.last_date), 1.0, big=0.1)
-        self.assertGreater(self.composed(year, specs).population.sum_beats_per_minute, 2**53)
+        specs = random_specs(
+            random.Random(SEED + 6), model_dates(year.first_date, year.last_date), 1.0, big=0.1
+        )
+        self.assertGreater(
+            populated(self.composed(year, specs).population).sum_beats_per_minute, 2**53
+        )
         over = 0
-        for number, period in enumerate(periods):
+        for _number, period in enumerate(periods):
             for density in (0.0, 0.35, 0.95):
-                with self.subTest(period=period.kind, dates=(period.last_date - period.first_date).days + 1,
-                                  density=density):
+                with self.subTest(
+                    period=period.kind,
+                    dates=(period.last_date - period.first_date).days + 1,
+                    density=density,
+                ):
                     dates = model_dates(period.first_date, period.last_date)
                     specs = random_specs(rng, dates, density, big=0.05)
-                    publications = [list(spec.publication) + list(spec.publication[:1]) if index % 3 == 0 else
-                                    (set(spec.publication) if index % 3 == 1 else tuple(spec.publication))
-                                    for index, spec in enumerate(specs)]
-                    days = [make_day(spec, given) for spec, given in zip(specs, publications)]
+                    publications = [
+                        list(spec.publication) + list(spec.publication[:1])
+                        if index % 3 == 0
+                        else (set(spec.publication) if index % 3 == 1 else tuple(spec.publication))
+                        for index, spec in enumerate(specs)
+                    ]
+                    days = [
+                        make_day(spec, given)
+                        for spec, given in zip(specs, publications, strict=True)
+                    ]
                     result = self.composed(period, specs, days=days, publications=publications)
-                    if result.population is not None and result.population.sum_beats_per_minute > 2**53:
+                    if (
+                        result.population is not None
+                        and populated(result.population).sum_beats_per_minute > 2**53
+                    ):
                         over += 1
         self.assertGreater(over, 3)
 
     def test_reprs_carry_no_dates_or_health_values(self) -> None:
         count, total, minimum, maximum, groups, members = MARKER_FIGURES
-        population = SamplePopulation(count, total, Fraction(total, count), minimum, maximum, groups, members)
-        entry = HeartRateDay(MARKER_DATE, "partial", ("equal-time-conflict", "duplicate-grouped"),
-                             ("refresh-failed", "conflicted"), population)
+        population = SamplePopulation(
+            count, total, Fraction(total, count), minimum, maximum, groups, members
+        )
+        entry = HeartRateDay(
+            MARKER_DATE,
+            "partial",
+            ("equal-time-conflict", "duplicate-grouped"),
+            ("refresh-failed", "conflicted"),
+            population,
+        )
         days = [make_day(marker_spec(), ["superseded"])]
-        summary = summarize_range(measure=HR_MEASURE, record_type=HR_RECORD_TYPE,
-                                  period=custom(MARKER_PERIOD_FIRST, MARKER_DATE), days=days)
+        summary = summarize_range(
+            measure=HR_MEASURE,
+            record_type=HR_RECORD_TYPE,
+            period=custom(MARKER_PERIOD_FIRST, MARKER_DATE),
+            days=days,
+        )
         result = HeartRateRange(V1, summary, (entry, entry), population)
-        expected = {
+        expected: dict[type, str] = {
             SamplePopulation: "SamplePopulation(...)",
             HeartRateDay: "HeartRateDay(...)",
-            HeartRateRange: ("HeartRateRange(composition_version='compose-heart-rate-range@1', "
-                             "measure='heart-rate-summary', record_type='heart-rate', date_count=5, days=2)"),
+            HeartRateRange: (
+                "HeartRateRange(composition_version='compose-heart-rate-range@1', "
+                "measure='heart-rate-summary', record_type='heart-rate', date_count=5, days=2)"
+            ),
         }
         for value in (population, entry, result):
             with self.subTest(type(value).__name__):
                 for text in (repr(value), str(value), f"{value}", repr([value])):
                     self.assert_marker_free(text)
-                    for word in ("1987", "partial", "conflict", "refresh", "superseded", "grouped", "Fraction",
-                                 "datetime", "RangeSummary", "installation"):
+                    for word in (
+                        "1987",
+                        "partial",
+                        "conflict",
+                        "refresh",
+                        "superseded",
+                        "grouped",
+                        "Fraction",
+                        "datetime",
+                        "RangeSummary",
+                        "installation",
+                    ):
                         self.assertNotIn(word, text)
                 self.assertEqual(repr(value), expected[type(value)])
-        empty = HeartRateRange(V1, summarize_range(measure=HR_MEASURE, record_type=HR_RECORD_TYPE, period=WEEK,
-                                                   days=()), (), None)
-        self.assertEqual(repr(empty), "HeartRateRange(composition_version='compose-heart-rate-range@1', "
-                                      "measure='heart-rate-summary', record_type='heart-rate', date_count=7, days=0)")
+        empty = HeartRateRange(
+            V1,
+            summarize_range(measure=HR_MEASURE, record_type=HR_RECORD_TYPE, period=WEEK, days=()),
+            (),
+            None,
+        )
+        self.assertEqual(
+            repr(empty),
+            "HeartRateRange(composition_version='compose-heart-rate-range@1', "
+            "measure='heart-rate-summary', record_type='heart-rate', date_count=7, days=0)",
+        )
         failure = HeartRateRangeFailure(INVALID)
-        self.assertEqual((repr(failure), str(failure)), (f"HeartRateRangeFailure('{INVALID}')", INVALID))
+        self.assertEqual(
+            (repr(failure), str(failure)), (f"HeartRateRangeFailure('{INVALID}')", INVALID)
+        )
 
 
 # ---- R11 ----
+
 
 class R11FailureBoundary(Checks):
     def test_failures_carry_only_their_name(self) -> None:
         # The marker arguments compose; each case below changes one thing.
         valid = compose(**marker_arguments())
-        self.assertEqual(valid.population.sample_count, 2 * MARKER_FIGURES[0])
+        self.assertEqual(populated(valid.population).sample_count, 2 * MARKER_FIGURES[0])
         cases = marker_failure_cases()
         self.assertEqual({case[1] for case in cases}, set(FAILURES))
         for index, (name, expected, _, _, _) in enumerate(cases):
             with self.subTest(name):
-                self.check_in_contexts(lambda index=index: marker_failure_cases()[index][2:], expected)
+                self.check_in_contexts(
+                    lambda index=index: marker_failure_cases()[index][2:], expected
+                )
         # Each failure is fresh: two calls that fail with the same name raise two distinct exceptions, and the second
         # call leaves the first caller's exception, its traceback and attributes, as it was.
         good = make_day(DaySpec(date(2026, 11, 23)))
         unsupported = forged(good, derivation_version="derive-heart-rate-summary@2")
-        for expected, arguments, stand_in in ((INVALID, {"period": WEEK, "days": "abc"}, None),
-                                              (INVALID, {"period": WEEK, "days": [good, good]}, None),
-                                              (UNSUPPORTED, {"period": WEEK, "days": [unsupported]}, None),
-                                              (VIOLATED, {"period": WEEK, "days": [good]},
-                                               raising(lambda: ValueError(MARKER_TEXT)))):
+        for expected, arguments, stand_in in (
+            (INVALID, {"period": WEEK, "days": "abc"}, None),
+            (INVALID, {"period": WEEK, "days": [good, good]}, None),
+            (UNSUPPORTED, {"period": WEEK, "days": [unsupported]}, None),
+            (VIOLATED, {"period": WEEK, "days": [good]}, raising(lambda: ValueError(MARKER_TEXT))),
+        ):
             with self.subTest(fresh=expected, days=type(arguments["days"]).__name__):
                 first = self.captured(arguments, stand_in)
                 self.assertEqual(first.args, (expected,))
-                first.marker = MARKER_TEXT
+                first.marker = MARKER_TEXT  # ty: ignore[missing-attribute] - a caller's own annotation of the failure
                 first_traceback = first.__traceback__
                 first_frames = []
                 tb = first_traceback
@@ -3302,21 +4652,34 @@ class R11FailureBoundary(Checks):
     def test_caller_iterable_failures_are_input_invalid(self) -> None:
         # Every exception is built and type-checked before the call, and the iterable must raise exactly it.
         for payload_kind in ("dict", "text", "subclass", "date"):
-            for raised in (ValueError, TypeError, StopAsyncIteration, OSError, RangeSummaryFailure,
-                           SummaryContractFailure, *module_exception_classes()):
+            for raised in (
+                ValueError,
+                TypeError,
+                StopAsyncIteration,
+                OSError,
+                RangeSummaryFailure,
+                SummaryContractFailure,
+                *module_exception_classes(),
+            ):
                 for stage in ("iter", "next"):
                     with self.subTest(payload=payload_kind, raised=raised.__name__, stage=stage):
                         marker = MARKER_TEXT.encode().decode()
-                        payload = {"dict": {"synthetic": marker}, "text": marker,
-                                   "subclass": NamedFailure(INVALID), "date": MARKER_DATE}[payload_kind]
-                        if payload_kind == "subclass":
-                            payload.marker = marker
+                        named = NamedFailure(INVALID)
+                        named.marker = marker
+                        payload = {
+                            "dict": {"synthetic": marker},
+                            "text": marker,
+                            "subclass": named,
+                            "date": MARKER_DATE,
+                        }[payload_kind]
                         value = self.forged(raised, payload)
                         days = RaisingIterable(value, stage)
                         arguments = {"period": WEEK, "days": days}
                         failure = self.captured(arguments)
                         self.raised_exactly(days, value)
-                        self.assertEqual(days.calls, ["iter"] if stage == "iter" else ["iter", "next"])
+                        self.assertEqual(
+                            days.calls, ["iter"] if stage == "iter" else ["iter", "next"]
+                        )
                         self.check_failure(failure, INVALID, arguments, (payload, value))
         # A caller failure that carries a valid failure name, the unit's own class, is still input-invalid.
         for name in FAILURES:
@@ -3330,14 +4693,20 @@ class R11FailureBoundary(Checks):
                         self.check_failure(failure, INVALID, {"period": WEEK, "days": days})
         # The unit never inspects a caller's exception: its str, repr, attributes, equality, hash, args, and class
         # are never used. The record is checked before anything else touches the exception.
-        for base in (ValueError, OSError, CallerFailure, RangeSummaryFailure, SummaryContractFailure,
-                     *module_exception_classes()):
+        for base in (
+            ValueError,
+            OSError,
+            CallerFailure,
+            RangeSummaryFailure,
+            SummaryContractFailure,
+            *module_exception_classes(),
+        ):
             for stage in ("iter", "next"):
                 with self.subTest(recording=base.__name__, stage=stage):
                     calls = []
                     try:
                         raised = recording_exception(base, calls)
-                    except Exception as error:  # noqa: BLE001 - the reason is reported
+                    except Exception as error:  # the reason is reported
                         if base.__module__ == unit.__name__ and base.__name__.startswith("_"):
                             self.skipTest(f"cannot forge a recording {base.__name__}: {error}")
                         raise
@@ -3351,11 +4720,21 @@ class R11FailureBoundary(Checks):
         builders = []
         for base in bases:
             for name in FAILURES:
-                builders.append((f"forged {base.__name__} {name}", base, lambda base=base, name=name:
-                                 self.forged(base, name)))
+                builders.append(
+                    (
+                        f"forged {base.__name__} {name}",
+                        base,
+                        lambda base=base, name=name: self.forged(base, name),
+                    )
+                )
             for attribute in ("args", "failure", "__str__"):
-                builders.append((f"poisoned {base.__name__}.{attribute}", base,
-                                 lambda base=base, attribute=attribute: poisoned(base, attribute)))
+                builders.append(
+                    (
+                        f"poisoned {base.__name__}.{attribute}",
+                        base,
+                        lambda base=base, attribute=attribute: poisoned(base, attribute),
+                    )
+                )
         for label, base, build in builders:
             for stage in ("iter", "next"):
                 for handler in (False, True):
@@ -3364,7 +4743,7 @@ class R11FailureBoundary(Checks):
                             value = build()
                         except unittest.SkipTest:
                             raise
-                        except Exception as error:  # noqa: BLE001 - the reason is reported
+                        except Exception as error:  # the reason is reported
                             if base.__module__ == unit.__name__ and base.__name__.startswith("_"):
                                 self.skipTest(f"cannot forge {label}: {type(error).__name__}")
                             raise
@@ -3386,7 +4765,9 @@ class R11FailureBoundary(Checks):
             lambda: BaseExceptionGroup(MARKER_TEXT, [CallerFailure(MARKER_TEXT)]),
             lambda: ExceptionGroup(MARKER_TEXT, [ValueError(MARKER_TEXT)]),
             lambda: BaseExceptionGroup(MARKER_TEXT, [KeyboardInterrupt(MARKER_TEXT)]),
-            lambda: BaseExceptionGroup(MARKER_TEXT, [SystemExit(MARKER_TEXT), GeneratorExit(MARKER_TEXT)]),
+            lambda: BaseExceptionGroup(
+                MARKER_TEXT, [SystemExit(MARKER_TEXT), GeneratorExit(MARKER_TEXT)]
+            ),
             lambda: ExceptionGroup(INVALID, [HeartRateRangeFailure(UNSUPPORTED)]),
             lambda: MemoryError(MARKER_TEXT),
             lambda: RecursionError(MARKER_TEXT),
@@ -3417,15 +4798,17 @@ class R11FailureBoundary(Checks):
                         with self.subTest(control=subtype.__name__, phase=phase, handler=handler):
                             raised = subtype(MARKER_TEXT)
 
-                            def call():
+                            def call(phase=phase, raised=raised, subtype=subtype):
                                 if phase == "summarize_range":
-                                    with summarize_stand_in(raising(raised)) as calls:
-                                        with self.assertRaises(subtype) as caught:
-                                            compose(WEEK, [day])
+                                    with (
+                                        summarize_stand_in(raising(raised)) as calls,
+                                        self.assertRaises(subtype) as caught,
+                                    ):
+                                        compose(WEEK, [day])
                                     self.assertEqual(len(calls), 1)
                                 else:
                                     with self.assertRaises(subtype) as caught:
-                                        compose(WEEK, RaisingIterable(lambda: raised, phase))
+                                        compose(WEEK, RaisingIterable(raised, phase))
                                 # Unchanged: the very exception object.
                                 self.assertIs(caught.exception, raised)
 
@@ -3438,8 +4821,15 @@ class R11FailureBoundary(Checks):
                                 call()
 
     def test_subclasses_are_refused_before_their_hooks_run(self) -> None:
-        day = make_day(DaySpec(date(2026, 11, 23), "partial", (3, 200, 60, 80, 1, 2),
-                               conditions=frozenset({"equal-time-conflict"})), ["conflicted"])
+        day = make_day(
+            DaySpec(
+                date(2026, 11, 23),
+                "partial",
+                (3, 200, 60, 80, 1, 2),
+                conditions=frozenset({"equal-time-conflict"}),
+            ),
+            ["conflicted"],
+        )
         # The unchanged day composes first, outside any subtest.
         self.assertEqual(compose(WEEK, [day]).population, population_of([(3, 200, 60, 80, 1, 2)]))
         cases = 0
@@ -3466,9 +4856,13 @@ class R11FailureBoundary(Checks):
             for label, period, days in variants:
                 with self.subTest(exact=label, version=version):
                     self.refused(INVALID, period, days)
-                    with summarize_stand_in(raising(lambda: ValueError(MARKER_TEXT))) as stand_in_calls:
+                    with summarize_stand_in(
+                        raising(lambda: ValueError(MARKER_TEXT))
+                    ) as stand_in_calls:
                         self.refused(INVALID, period, days)
-                    self.assertEqual(stand_in_calls, [], "refused only after summarize_range was called")
+                    self.assertEqual(
+                        stand_in_calls, [], "refused only after summarize_range was called"
+                    )
                     checked += 1
         self.assertGreater(checked, 200)
 
@@ -3491,57 +4885,108 @@ class R11FailureBoundary(Checks):
         class LaterDatetime(datetime):
             pass
 
-        zones = [UtcLike(), timezone(timedelta(hours=1)), timezone(timedelta(hours=-5)),
-                 timezone(timedelta(0), "UTC"), ZoneInfo("UTC"), None]
-        bad_times = [moment.replace(tzinfo=zone) for zone in zones]
+        zones = [
+            UtcLike(),
+            timezone(timedelta(hours=1)),
+            timezone(timedelta(hours=-5)),
+            timezone(timedelta(0), "UTC"),
+            ZoneInfo("UTC"),
+            None,
+        ]
+        bad_times: list[object] = [moment.replace(tzinfo=zone) for zone in zones]
         bad_times.append(LaterDatetime(2026, 1, 16, 6, tzinfo=UTC))
         bad_times.extend(["2026-01-16T06:00:00Z", date(2026, 1, 16), 1768543200])
         for field in ("receipt_time", "processed_at"):
             for bad in bad_times:
                 with self.subTest(field=field, value=repr(bad)[:80]):
                     changed = dataclasses.replace(position, **{field: bad})
-                    self.refused(INVALID, WEEK, [forged(day, watermark=dataclasses.replace(
-                        day.summary.header.watermark, positions=(changed,)))])
+                    self.refused(
+                        INVALID,
+                        WEEK,
+                        [
+                            forged(
+                                day,
+                                watermark=dataclasses.replace(
+                                    day.summary.header.watermark, positions=(changed,)
+                                ),
+                            )
+                        ],
+                    )
         # timezone(timedelta(0)) is the UTC object itself in CPython; any UTC datetime built by summary-contract@1
         # composes.
-        same = dataclasses.replace(position, receipt_time=moment.replace(tzinfo=timezone(timedelta(0))))
+        same = dataclasses.replace(
+            position, receipt_time=moment.replace(tzinfo=timezone(timedelta(0)))
+        )
         self.assertIs(same.receipt_time.tzinfo, UTC)
-        result = compose(WEEK, [forged(day, watermark=dataclasses.replace(day.summary.header.watermark,
-                                                                           positions=(same,)))])
+        result = compose(
+            WEEK,
+            [
+                forged(
+                    day,
+                    watermark=dataclasses.replace(day.summary.header.watermark, positions=(same,)),
+                )
+            ],
+        )
         self.assertEqual(result.population, population_of([DEFAULT_FIGURES]))
         self.composed(WEEK, [DaySpec(date(2026, 11, 23))])
 
     def test_range_contract_refusal_is_input_invalid(self) -> None:
         good = make_day(DaySpec(date(2026, 11, 23)))
-        unsupported = forged(make_day(DaySpec(date(2026, 11, 24))), derivation_version="derive-heart-rate-summary@2")
+        unsupported = forged(
+            make_day(DaySpec(date(2026, 11, 24))), derivation_version="derive-heart-rate-summary@2"
+        )
         # The real range contract's refusals, for the period and for the days.
-        for period, days in ((RangePeriod("iso-week", date(2026, 11, 24), TODAY), [good]),
-                             (custom(date(2026, 11, 24), TODAY), [good]),
-                             (WEEK, [unsupported, good]),
-                             (WEEK, [RangeDay(good.summary, ["superseded", "source-conflict"])])):
+        for period, days in (
+            (RangePeriod("iso-week", date(2026, 11, 24), TODAY), [good]),
+            (custom(date(2026, 11, 24), TODAY), [good]),
+            (WEEK, [unsupported, good]),
+            (WEEK, [RangeDay(good.summary, ["superseded", "source-conflict"])]),
+        ):
             with self.subTest(period=period.kind, days=len(days)):
-                self.check_failure(self.captured({"period": period, "days": days}), INVALID,
-                                   {"period": period, "days": days})
+                self.check_failure(
+                    self.captured({"period": period, "days": days}),
+                    INVALID,
+                    {"period": period, "days": days},
+                )
         # A stand-in that raises exactly RangeSummaryFailure, whatever it carries, is input-invalid, unread. Each one
-        # is built through the documented constructor before the call; malformed ones then lose their args or failure.
+        # is built through the documented constructor, with a name from the range contract's published vocabulary,
+        # before the call; other payloads are then installed through the base descriptor.
         payload = {"synthetic": MARKER_TEXT}
+
         def empty_args():
-            # (a) An exact refusal whose args are empty, its failure attribute, where stored, kept.
+            # (a) An exact refusal whose args are empty. Always run.
             value = RangeSummaryFailure("range-input-invalid")
-            BaseException.args.__set__(value, ())
+            BASE_ARGS.__set__(value, ())
             return value
 
         def no_failure_attribute():
-            # (b) An exact refusal whose stored failure attribute, where its representation has one, is removed.
+            # (b) An exact refusal whose failure attribute is removed, wherever it lives: in the instance dictionary, a
+            # slot, or a property. A representation that cannot lose it skips this sub-case with its reason.
             value = RangeSummaryFailure("range-input-invalid")
-            if stored_failure(value):
-                object.__delattr__(value, "failure")
+            try:
+                delattr(value, "failure")
+            except (
+                Exception
+            ) as error:  # any refusal of the optional operation is reported as a skip
+                self.skipTest(
+                    f"this RangeSummaryFailure cannot lose its failure attribute: {type(error).__name__}"
+                )
+            if hasattr(value, "failure"):
+                self.skipTest(
+                    "this RangeSummaryFailure still has a failure attribute after deleting it"
+                )
             return value
 
-        builders = [lambda: RangeSummaryFailure("range-input-invalid"), lambda: RangeSummaryFailure("range-period-invalid"),
-                    lambda: forge(RangeSummaryFailure, payload), lambda: forge(RangeSummaryFailure),
-                    lambda: forge(RangeSummaryFailure, MARKER_TEXT, MARKER_DATE),
-                    lambda: forge(RangeSummaryFailure, VIOLATED), empty_args, no_failure_attribute]
+        builders = [
+            lambda: RangeSummaryFailure("range-input-invalid"),
+            lambda: RangeSummaryFailure("range-period-invalid"),
+            lambda: forge(RangeSummaryFailure, payload),
+            lambda: forge(RangeSummaryFailure),
+            lambda: forge(RangeSummaryFailure, MARKER_TEXT, MARKER_DATE),
+            lambda: forge(RangeSummaryFailure, VIOLATED),
+            empty_args,
+            no_failure_attribute,
+        ]
         for number, build in enumerate(builders):
             for days in ([good], [good, unsupported]):
                 with self.subTest(stand_in=number, days=len(days)):
@@ -3554,21 +4999,30 @@ class R11FailureBoundary(Checks):
                     self.assertEqual(len(calls), 1)
                     self.raised_exactly(behaviour, value)
                     self.check_failure(failure, INVALID, arguments, (payload,))
-        # An exact RangeSummaryFailure whose args and failure hold an object that records its str, repr, equality,
-        # hash, and attribute reads: the unit classifies it by type alone and never touches the payload.
+        # An exact RangeSummaryFailure whose args hold an object that records its str, repr, equality, hash, and
+        # attribute reads: the unit classifies it by type alone and never touches the payload. Always run. A second
+        # case also puts the recorder in its failure attribute, where the representation accepts the assignment.
         for days in ([good], [good, unsupported]):
-            with self.subTest(recording_payload=len(days)):
-                calls = []
-                value = RangeSummaryFailure("range-input-invalid")
-                recorder = recording_object(calls)
-                BaseException.args.__set__(value, (recorder,))
-                if stored_failure(value):
-                    object.__setattr__(value, "failure", recorder)
-                behaviour = raising(value)
-                with summarize_stand_in(behaviour):
-                    self.refused(INVALID, WEEK, days)
-                self.assertEqual(calls, [])
-                self.raised_exactly(behaviour, value)
+            for also_failure in (False, True):
+                with self.subTest(recording_payload=len(days), failure_attribute=also_failure):
+                    calls = []
+                    value = RangeSummaryFailure("range-input-invalid")
+                    recorder = recording_object(calls)
+                    BASE_ARGS.__set__(value, (recorder,))
+                    if also_failure:
+                        try:
+                            setattr(value, "failure", recorder)  # noqa: B010 - the attribute name is the case under test
+                        except (
+                            Exception
+                        ) as error:  # any refusal of the optional operation is a skip
+                            self.skipTest(
+                                f"this RangeSummaryFailure refuses a failure attribute: {type(error).__name__}"
+                            )
+                    behaviour = raising(value)
+                    with summarize_stand_in(behaviour):
+                        self.refused(INVALID, WEEK, days)
+                    self.assertEqual(calls, [])
+                    self.raised_exactly(behaviour, value)
 
     def test_dependency_refusal_subclass_or_wrong_result_is_invariant_violated(self) -> None:
         good = make_day(DaySpec(date(2026, 11, 23)))
@@ -3594,8 +5048,11 @@ class R11FailureBoundary(Checks):
             lambda: HeartRateRangeFailure(INVALID),
             lambda: HeartRateRangeFailure(UNSUPPORTED),
         ]
-        raised += [lambda cls=cls, name=name: self.forged(cls, name)
-                   for cls in module_exception_classes() for name in FAILURES]
+        raised += [
+            lambda cls=cls, name=name: self.forged(cls, name)
+            for cls in module_exception_classes()
+            for name in FAILURES
+        ]
         for number, build in enumerate(raised):
             for handler in (False, True):
                 with self.subTest(raised=number, handler=handler):
@@ -3611,21 +5068,35 @@ class R11FailureBoundary(Checks):
                         failure = self.captured(arguments, behaviour)
                     self.raised_exactly(behaviour, value)
                     self.check_failure(failure, VIOLATED, arguments, (payload,))
-        results = [as_subclass, lambda result: dataclasses.astuple(result), lambda result: None,
-                   lambda result: dataclasses.asdict(result), lambda result: namespace_of(result),
-                   lambda result: (result,), lambda result: payload]
+        results = [
+            as_subclass,
+            lambda result: dataclasses.astuple(result),
+            lambda result: None,
+            lambda result: dataclasses.asdict(result),
+            lambda result: namespace_of(result),
+            lambda result: (result,),
+            lambda result: payload,
+        ]
         for number, convert in enumerate(results):
             with self.subTest(result=number):
                 arguments = {"period": WEEK, "days": [good]}
-                self.check_failure(self.captured(arguments, returning(convert)), VIOLATED, arguments, (payload,))
+                self.check_failure(
+                    self.captured(arguments, returning(convert)), VIOLATED, arguments, (payload,)
+                )
         # Nor a dependency's exception: only its exact type is checked.
-        for base in (ValueError, OSError, CallerFailure, RangeSummaryFailure, SummaryContractFailure,
-                     *module_exception_classes()):
+        for base in (
+            ValueError,
+            OSError,
+            CallerFailure,
+            RangeSummaryFailure,
+            SummaryContractFailure,
+            *module_exception_classes(),
+        ):
             with self.subTest(recording=base.__name__):
                 calls = []
                 try:
                     raised = recording_exception(base, calls)
-                except Exception as error:  # noqa: BLE001 - the reason is reported
+                except Exception as error:  # the reason is reported
                     if base.__module__ == unit.__name__ and base.__name__.startswith("_"):
                         self.skipTest(f"cannot forge a recording {base.__name__}: {error}")
                     raise
@@ -3640,18 +5111,26 @@ class R11FailureBoundary(Checks):
         good = make_day(DaySpec(date(2026, 11, 23)))
         missing = make_day(DaySpec(date(2026, 11, 24), "missing"))
         payload = {"synthetic": MARKER_TEXT}
-        factories = [lambda: ValueError(MARKER_TEXT, payload), lambda: TypeError(MARKER_TEXT),
-                     lambda: CallerFailure(MARKER_TEXT), lambda: ExceptionGroup(MARKER_TEXT, [ValueError(MARKER_TEXT)]),
-                     lambda: BaseExceptionGroup(MARKER_TEXT, [KeyboardInterrupt()]),
-                     lambda: HeartRateRangeFailure(INVALID), lambda: RangeSummaryFailure("range-input-invalid"),
-                     lambda: ZeroDivisionError(MARKER_TEXT)]
+        factories = [
+            lambda: ValueError(MARKER_TEXT, payload),
+            lambda: TypeError(MARKER_TEXT),
+            lambda: CallerFailure(MARKER_TEXT),
+            lambda: ExceptionGroup(MARKER_TEXT, [ValueError(MARKER_TEXT)]),
+            lambda: BaseExceptionGroup(MARKER_TEXT, [KeyboardInterrupt()]),
+            lambda: HeartRateRangeFailure(INVALID),
+            lambda: RangeSummaryFailure("range-input-invalid"),
+            lambda: ZeroDivisionError(MARKER_TEXT),
+        ]
         expected = {
             "good": expected_range(WEEK, [DaySpec(date(2026, 11, 23))]),
             "missing": expected_range(WEEK, [DaySpec(date(2026, 11, 24), "missing")]),
-            "both": expected_range(WEEK, [DaySpec(date(2026, 11, 23)), DaySpec(date(2026, 11, 24), "missing")]),
+            "both": expected_range(
+                WEEK, [DaySpec(date(2026, 11, 23)), DaySpec(date(2026, 11, 24), "missing")]
+            ),
             "none": expected_range(WEEK, []),
         }
         given = {"good": [good], "missing": [missing], "both": [good, missing], "none": []}
+
         # Conditional probes of the unit's own code. hashlib.sha256, which R6 names for the digest, raises only when the
         # unit's own module calls it, so a dependency that hashes is unaffected; a unit that bound it at import never
         # reaches the replacement and must compose normally. Constructing the unit's own value classes raises through
@@ -3662,8 +5141,14 @@ class R11FailureBoundary(Checks):
                 return digest_raising(factory)
             return construction_raising(getattr(unit, name), factory)
 
-        probes = [("sha256", "good"), ("sha256", "both"), ("SamplePopulation", "good"), ("HeartRateDay", "missing"),
-                  ("HeartRateRange", "missing"), ("HeartRateRange", "none")]
+        probes = [
+            ("sha256", "good"),
+            ("sha256", "both"),
+            ("SamplePopulation", "good"),
+            ("HeartRateDay", "missing"),
+            ("HeartRateRange", "missing"),
+            ("HeartRateRange", "none"),
+        ]
         for name, key in probes:
             for number, factory in enumerate(factories):
                 with self.subTest(name=name, raised=number, days=key):
@@ -3675,11 +5160,17 @@ class R11FailureBoundary(Checks):
                         except HeartRateRangeFailure as failure:
                             outcome = failure
                     if calls:
-                        self.assertIsInstance(outcome, HeartRateRangeFailure, f"{name} raised, yet the call composed")
-                        self.check_failure(outcome, VIOLATED, arguments, (payload,))
+                        self.assertIsInstance(
+                            outcome, HeartRateRangeFailure, f"{name} raised, yet the call composed"
+                        )
+                        self.check_failure(
+                            cast(HeartRateRangeFailure, outcome), VIOLATED, arguments, (payload,)
+                        )
                     else:
-                        self.assertNotIsInstance(outcome, HeartRateRangeFailure, f"{name} was never reached")
-                        self.assert_types(outcome)
+                        self.assertNotIsInstance(
+                            outcome, HeartRateRangeFailure, f"{name} was never reached"
+                        )
+                        self.assert_types(cast(HeartRateRange, outcome))
                         self.assertEqual(outcome, expected[key])
         # Process control from the unit's own code still propagates, as the very object raised, when it is reached.
         for name in ("sha256", "HeartRateRange"):
@@ -3687,7 +5178,7 @@ class R11FailureBoundary(Checks):
                 raised = control(MARKER_TEXT)
                 with self.subTest(control=control.__name__, name=name):
                     outcome = None
-                    with probe(name, lambda: raised) as calls:
+                    with probe(name, lambda raised=raised: raised) as calls:
                         try:
                             outcome = compose(WEEK, [good])
                         except control as caught:
@@ -3700,18 +5191,28 @@ class R11FailureBoundary(Checks):
     def test_failure_precedence_is_fixed(self) -> None:
         good = make_day(DaySpec(date(2026, 11, 23)))
         later = make_day(DaySpec(date(2026, 11, 25)))
-        unsupported = forged(make_day(DaySpec(date(2026, 11, 24))), derivation_version="derive-heart-rate-summary@2")
-        unsupported_late = forged(make_day(DaySpec(TODAY, "missing")), derivation_version="derive-heart-rate-summary@3")
+        unsupported = forged(
+            make_day(DaySpec(date(2026, 11, 24))), derivation_version="derive-heart-rate-summary@2"
+        )
+        unsupported_late = forged(
+            make_day(DaySpec(TODAY, "missing")), derivation_version="derive-heart-rate-summary@3"
+        )
         bad_body = with_body(make_day(DaySpec(date(2026, 11, 26))), body_of(1, 70, 60, 80))
         bad_digest = forged(make_day(DaySpec(date(2026, 11, 26))), digest=sha(b"other"))
-        phase_one = [forged(make_day(DaySpec(date(2026, 11, 27))), primary_state=NamedFailure("measured")),
-                     forged(make_day(DaySpec(date(2026, 11, 27))), coverage=Coverage(True, 0, 0, 0, 0, 0)),
-                     RangeDay(make_day(DaySpec(date(2026, 11, 27))).summary, iter(()))]
+        phase_one = [
+            forged(make_day(DaySpec(date(2026, 11, 27))), primary_state=NamedFailure("measured")),
+            forged(make_day(DaySpec(date(2026, 11, 27))), coverage=Coverage(True, 0, 0, 0, 0, 0)),
+            RangeDay(make_day(DaySpec(date(2026, 11, 27))).summary, iter(())),
+        ]
         # A phase 1 fault comes first, whatever follows it, and summarize_range is then never called.
         for number, fault in enumerate(phase_one):
-            for days in ([unsupported, fault], [fault, unsupported], [good, bad_body, fault], [unsupported, bad_digest,
-                                                                                               fault],
-                         [later, good, fault]):
+            for days in (
+                [unsupported, fault],
+                [fault, unsupported],
+                [good, bad_body, fault],
+                [unsupported, bad_digest, fault],
+                [later, good, fault],
+            ):
                 with self.subTest(phase_one=number, days=len(days)):
                     self.refused(INVALID, WEEK, days)
                     with summarize_stand_in(raising(lambda: ValueError(MARKER_TEXT))) as calls:
@@ -3723,8 +5224,12 @@ class R11FailureBoundary(Checks):
             with self.subTest(phase_one=number, period="invalid"):
                 self.refused(INVALID, ("custom", date(2026, 11, 22), TODAY), [unsupported])
         # The range contract's refusal comes before an unsupported version and before body faults.
-        for days in ([unsupported, good], [good, unsupported, unsupported], [unsupported, bad_body, good],
-                     [RangeDay(unsupported.summary, ["source-conflict"])]):
+        for days in (
+            [unsupported, good],
+            [good, unsupported, unsupported],
+            [unsupported, bad_body, good],
+            [RangeDay(unsupported.summary, ["source-conflict"])],
+        ):
             with self.subTest(range_refusal=len(days)):
                 self.refused(INVALID, WEEK, days)
         self.refused(INVALID, custom(date(2026, 11, 25), TODAY), [unsupported])
@@ -3742,9 +5247,17 @@ class R11FailureBoundary(Checks):
             self.refused(VIOLATED, WEEK, [unsupported])
         self.raised_exactly(behaviour, defect)
         # An unsupported version comes before every body or digest fault, on any day, in either order.
-        for fault in (bad_body, bad_digest, forged(later, body=None, digest=None),
-                      with_body(make_day(DaySpec(date(2026, 11, 26), "missing")), body_of(1, 70, 70, 70))):
-            for days in ([fault, unsupported_late], [unsupported, fault], [good, unsupported, fault, unsupported_late]):
+        for fault in (
+            bad_body,
+            bad_digest,
+            forged(later, body=None, digest=None),
+            with_body(make_day(DaySpec(date(2026, 11, 26), "missing")), body_of(1, 70, 70, 70)),
+        ):
+            for days in (
+                [fault, unsupported_late],
+                [unsupported, fault],
+                [good, unsupported, fault, unsupported_late],
+            ):
                 with self.subTest(body_fault=fault.summary.header.local_date, days=len(days)):
                     self.refused(UNSUPPORTED, WEEK, days)
         # With no unsupported version, the body fault is reported.
@@ -3754,12 +5267,28 @@ class R11FailureBoundary(Checks):
     def test_active_handler_throw_and_exit_contexts_are_discarded(self) -> None:
         good = make_day(DaySpec(date(2026, 11, 23)))
         cases = [
-            (INVALID, lambda: {"period": WEEK, "days": RaisingIterable(forge(HeartRateRangeFailure, UNSUPPORTED),
-                                                                       "next")}, None),
-            (INVALID, lambda: {"period": WEEK, "days": [with_body(good, body_of(1, 70, 60, 80))]}, None),
+            (
+                INVALID,
+                lambda: {
+                    "period": WEEK,
+                    "days": RaisingIterable(forge(HeartRateRangeFailure, UNSUPPORTED), "next"),
+                },
+                None,
+            ),
+            (
+                INVALID,
+                lambda: {"period": WEEK, "days": [with_body(good, body_of(1, 70, 60, 80))]},
+                None,
+            ),
             (INVALID, lambda: {"period": WEEK, "days": [good, good]}, None),
-            (UNSUPPORTED, lambda: {"period": WEEK, "days": [forged(good, derivation_version=MARKER_DERIVATION)]},
-             None),
+            (
+                UNSUPPORTED,
+                lambda: {
+                    "period": WEEK,
+                    "days": [forged(good, derivation_version=MARKER_DERIVATION)],
+                },
+                None,
+            ),
             (VIOLATED, lambda: {"period": WEEK, "days": [good]}, raising(ValueError(MARKER_TEXT))),
         ]
         for expected, arguments_factory, stand_in in cases:
@@ -3767,7 +5296,7 @@ class R11FailureBoundary(Checks):
                 arguments = arguments_factory()
                 outcomes = []
 
-                def suspended():
+                def suspended(outcomes=outcomes, arguments=arguments, stand_in=stand_in):
                     try:
                         yield
                     except ValueError:
@@ -3785,7 +5314,14 @@ class R11FailureBoundary(Checks):
                     def __enter__(self):
                         return self
 
-                    def __exit__(self, *exception):
+                    def __exit__(
+                        self,
+                        *exception,
+                        outcomes=outcomes,
+                        test=test,
+                        arguments=arguments,
+                        stand_in=stand_in,
+                    ):
                         outcomes.append(test.captured(arguments, stand_in))
                         return True
 

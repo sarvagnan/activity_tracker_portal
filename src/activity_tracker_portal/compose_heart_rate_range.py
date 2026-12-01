@@ -28,8 +28,16 @@ FAILURES: tuple[str, ...] = (
 )
 
 __all__ = [
-    "COMPOSITION_VERSION", "FAILURES", "MEASURE", "RECORD_TYPE", "SUPPORTED_DERIVATION_VERSIONS",
-    "HeartRateDay", "HeartRateRange", "HeartRateRangeFailure", "SamplePopulation", "compose_heart_rate_range",
+    "COMPOSITION_VERSION",
+    "FAILURES",
+    "MEASURE",
+    "RECORD_TYPE",
+    "SUPPORTED_DERIVATION_VERSIONS",
+    "HeartRateDay",
+    "HeartRateRange",
+    "HeartRateRangeFailure",
+    "SamplePopulation",
+    "compose_heart_rate_range",
 ]
 
 # The Interface's dependencies: the shared range result and the Health Summary classes.
@@ -46,6 +54,7 @@ class HeartRateRangeFailure(Exception):
 
 # Representations show only the class name and, for HeartRateRange, the composition version, the measure, the
 # record type, and two counts: never a date, instant, health value, record identity, or condition text (R10).
+
 
 @dataclass(frozen=True, repr=False)
 class SamplePopulation:
@@ -87,9 +96,11 @@ class HeartRateRange:
     population: SamplePopulation | None
 
     def __repr__(self) -> str:
-        return (f"HeartRateRange(composition_version={self.composition_version!r}, measure={MEASURE!r}, "
-                f"record_type={RECORD_TYPE!r}, date_count={self.range_summary.date_count!r}, "
-                f"days={len(self.days)!r})")
+        return (
+            f"HeartRateRange(composition_version={self.composition_version!r}, measure={MEASURE!r}, "
+            f"record_type={RECORD_TYPE!r}, date_count={self.range_summary.date_count!r}, "
+            f"days={len(self.days)!r})"
+        )
 
 
 def compose_heart_rate_range(
