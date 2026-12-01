@@ -281,7 +281,7 @@ def revision_of(r: Rec) -> StepsRevision:
         1,
         data,
     )
-    result = interpret(item, interpret_steps.PROCESSOR, [])
+    result = interpret(item, interpret_steps.PROCESSOR, [])  # ty: ignore[invalid-argument-type]  # Frozen processor attributes satisfy the protocol read-only use at runtime.
     assert type(result) is CanonicalRevision, result
     return StepsRevision(
         outcome,

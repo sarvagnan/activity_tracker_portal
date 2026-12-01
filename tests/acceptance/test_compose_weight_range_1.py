@@ -325,7 +325,7 @@ def revision(
             1,
             data,
         ),
-        PROCESSOR,
+        PROCESSOR,  # ty: ignore[invalid-argument-type]  # Frozen processor attributes satisfy the protocol read-only use at runtime.
         [],
     )
     assert type(result) is CanonicalRevision, result

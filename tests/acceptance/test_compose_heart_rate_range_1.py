@@ -841,7 +841,7 @@ def revision(
         projection_schema_version=1,
         projection=data,
     )
-    result = interpret(given, PROCESSOR, [])
+    result = interpret(given, PROCESSOR, [])  # ty: ignore[invalid-argument-type]  # Frozen processor attributes satisfy the protocol read-only use at runtime.
     assert type(result) is CanonicalRevision, result
     endpoints = result.header.time
     return Outcome(
