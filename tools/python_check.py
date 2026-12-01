@@ -24,7 +24,7 @@ def eligible_python_files(root: Path, exclusions: list[str]) -> list[str]:
         path
         for path in paths
         if path.endswith(".py")
-        and not FIXED_EXCLUSIONS.intersection(Path(path).parts)
+        and not any(path == fixed or path.startswith(fixed + "/") for fixed in FIXED_EXCLUSIONS)
         and path not in exclusions
     )
 
@@ -47,15 +47,22 @@ def checker_python_files(root: Path, exclusions: list[str], *, mutating: bool) -
         if relative not in inventory or not target.is_file():
             print(f"Excluding ineligible Python target: {name!r}", file=sys.stderr)
             continue
+        if mutating and target.stat().st_nlink > 1:
+            raise ValueError(f"Refusing to fix hard-linked Python path: {name!r}")
         paths.add(relative)
     return sorted(paths)
 
 
+def validate_tool_environment() -> None:
+    """Refuse inherited tool settings, including redirected diagnostic output."""
+    for tool in ("ruff", "ty"):
+        overrides = sorted(name for name in os.environ if name.startswith(tool.upper() + "_"))
+        if overrides:
+            raise ValueError(f"Competing {tool} environment overrides: {', '.join(overrides)}")
+
+
 def validate_ty_sources(root: Path) -> None:
     """Discovery may use only the root pyproject policy validated below."""
-    overrides = sorted(name for name in os.environ if name.startswith("TY_"))
-    if overrides:
-        raise ValueError(f"Competing ty environment overrides: {', '.join(overrides)}")
     user_directories = {
         Path.home() / ".config/ty",
         Path.home() / "Library/Application Support/ty",
@@ -68,7 +75,12 @@ def validate_ty_sources(root: Path) -> None:
             if (directory / name).exists():
                 raise ValueError(f"Competing user-level ty configuration: {directory / name}")
     for directory, children, files in os.walk(root):
-        children[:] = [name for name in children if name not in FIXED_EXCLUSIONS | {".git"}]
+        children[:] = [
+            name
+            for name in children
+            if (Path(directory) / name).relative_to(root).as_posix()
+            not in FIXED_EXCLUSIONS | {".git"}
+        ]
         for name in ("ty.toml", ".ty.toml"):
             if name in files:
                 raise ValueError(f"Competing ty configuration: {Path(directory) / name}")
@@ -88,6 +100,7 @@ def main(arguments: list[str] | None = None) -> int:
         "--fix" in arguments or (arguments[0] == "format" and "--check" not in arguments)
     )
     try:
+        validate_tool_environment()
         paths = checker_python_files(ROOT, exclusions, mutating=mutating)
         if tool == "ty":
             validate_ty_sources(ROOT)

@@ -60,6 +60,14 @@ def main(arguments: Sequence[str] | None = None) -> int:
                 if options.junit_report
                 else None
             )
+            if json_path and junit_path:
+                json_file, junit_file = json_path.path, junit_path.path
+                if json_file == junit_file or (
+                    json_file.exists() and junit_file.exists() and json_file.samefile(junit_file)
+                ):
+                    raise GitStateError(
+                        "JSON and JUnit report destinations must be different files"
+                    )
             result = run_pipeline(
                 pipelines[options.pipeline],
                 root,

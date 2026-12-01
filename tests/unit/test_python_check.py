@@ -149,6 +149,47 @@ class PythonCheckTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, result.stdout)
                 self.assertEqual(target.read_bytes(), original)
 
+    def test_fix_refuses_hard_link_to_bound_bytes(self) -> None:
+        protected = self.root / "bound.py"
+        protected.write_text('import os\nvalue:int = "bad"\n', encoding="utf-8")
+        original = protected.read_bytes()
+        (self.root / "alias.py").hardlink_to(protected)
+        (self.root / "pyproject.toml").write_text(
+            '[tool.codecheck-python]\nbound-exclusions = ["bound.py"]\n', encoding="utf-8"
+        )
+        for arguments in (("ruff", "check", "--fix"), ("ruff", "format")):
+            with self.subTest(arguments=arguments):
+                result = self.run_checker(*arguments)
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn("Refusing to fix hard-linked Python path", result.stdout)
+                self.assertEqual(protected.read_bytes(), original)
+                self.assertEqual((self.root / "alias.py").read_bytes(), original)
+
+    def test_tool_environment_cannot_redirect_output_outside_repository(self) -> None:
+        with tempfile.TemporaryDirectory() as external:
+            outside = Path(external) / "diagnostics.txt"
+            outside.write_bytes(b"preserve outside bytes\n")
+            for variable in ("RUFF_OUTPUT_FILE", "TY_OUTPUT_FILE"):
+                for arguments in (("ruff", "check"), ("ty", "check")):
+                    with self.subTest(variable=variable, arguments=arguments):
+                        with patch.dict(os.environ, {variable: str(outside)}):
+                            result = self.run_checker(*arguments)
+                        self.assertEqual(result.returncode, 2, result.stdout)
+                        self.assertIn("environment overrides", result.stdout)
+                        self.assertEqual(outside.read_bytes(), b"preserve outside bytes\n")
+
+    def test_fixed_exclusions_apply_only_to_exact_root_trees(self) -> None:
+        nested = {
+            f"src/activity_tracker_portal/{name}/x.py" for name in python_check.FIXED_EXCLUSIONS
+        }
+        for name in nested | {f"{name}/x.py" for name in python_check.FIXED_EXCLUSIONS}:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("answer: int = 1\n", encoding="utf-8")
+        expected = nested | {"tools/python_check.py"}
+        self.assertEqual(set(python_check.eligible_python_files(self.root, [])), expected)
+        assert_checker_coverage(self, self.root, expected)
+
     def test_read_only_symlinks_check_only_eligible_real_target_once(self) -> None:
         (self.root / "kept.py").write_text("value: int = 1\n", encoding="utf-8")
         (self.root / "alias.py").symlink_to("kept.py")

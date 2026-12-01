@@ -134,7 +134,10 @@ class LintExclusionsTest(unittest.TestCase):
             os.fsdecode(path)
             for path in listed.stdout.split(b"\0")
             if path.endswith(b".py")
-            and not FIXED_EXCLUSIONS.intersection(Path(os.fsdecode(path)).parts)
+            and not any(
+                os.fsdecode(path) == fixed or os.fsdecode(path).startswith(fixed + "/")
+                for fixed in FIXED_EXCLUSIONS
+            )
             and os.fsdecode(path) not in exemptions
         }
         # Read-only checks canonicalize aliases, omitting ineligible targets.

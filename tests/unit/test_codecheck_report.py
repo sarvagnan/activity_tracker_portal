@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
+from dataclasses import replace
 from pathlib import Path
 
 from codecheck.model import RunResult, StepResult
@@ -54,6 +55,40 @@ class CodecheckTests(unittest.TestCase):
         assert suite.attrib["failures"] == "2"
         assert suite.find("./testcase[@name='lint']/failure") is not None
         assert suite.find("./testcase[@name='read-only guard']/failure") is not None
+
+    def test_junit_sanitizes_coloured_output_and_all_dynamic_text(self) -> None:
+        text = "\x1b[31mfailed\x1b[0m\x00\x0b\ud800\ufffe\uffff"
+        result = replace(
+            _result(),
+            pipeline=text,
+            runner_version=text,
+            started_at=text,
+            source_digest_before=text,
+            changed_paths=(text,),
+            steps=(
+                StepResult(text, ("tool", text), "failed", 1, 1.0, text),
+                StepResult("skipped", (text,), "skipped", None, 0.0, text),
+            ),
+        )
+        path = self.tmp_path / "coloured.xml"
+        write_junit_report(result, path)
+        suite = ET.parse(path).getroot()
+        cleaned = "\ufffd[31mfailed\ufffd[0m" + "\ufffd" * 5
+        self.assertEqual(suite.attrib["name"], "codecheck." + cleaned)
+        self.assertEqual(suite.attrib["timestamp"], cleaned)
+        property_element = suite.find("./properties/property")
+        assert property_element is not None
+        self.assertEqual(property_element.attrib["value"], cleaned)
+        cases = suite.findall("testcase")
+        self.assertEqual(cases[0].attrib["name"], cleaned)
+        self.assertEqual(cases[0].findtext("failure"), cleaned)
+        self.assertEqual(cases[0].findtext("system-out"), cleaned)
+        command = cases[0].find("./properties/property")
+        skipped = cases[1].find("skipped")
+        assert command is not None and skipped is not None
+        self.assertIn(cleaned, command.attrib["value"])
+        self.assertEqual(skipped.attrib["message"], cleaned)
+        self.assertEqual(cases[2].findtext("failure"), cleaned)
 
     def test_direct_writers_accept_both_macos_temporary_path_spellings(self) -> None:
         with tempfile.TemporaryDirectory(dir="/tmp") as temporary:

@@ -32,6 +32,15 @@ Vouch pack objects to reject unbound, nonexistent and duplicate exemptions and
 checks that the manifest uses the shared adapter. Neither the adapter nor its
 governance test writes Vouch state.
 
+## Threat model
+
+The read-only guard is not an OS sandbox. codecheck guards against accidental
+source mutation and silent coverage loss by ordinary development tools. It is
+not a defence against a deliberately hostile local environment, including
+crafted links, environment variables or races by a concurrent process. For this
+repository, the binding guarantee for frozen files is Vouch's
+`check.pack-files-match`, which CI runs on every push.
+
 See [PROVENANCE.md](PROVENANCE.md) and [LICENSE](LICENSE) for the upstream source
 and MIT license. The upstream pytest tests are ported to unittest under
 `tests/unit/test_codecheck_*.py`.

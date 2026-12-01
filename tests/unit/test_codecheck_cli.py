@@ -94,6 +94,49 @@ class CodecheckTests(unittest.TestCase):
         )
         self.assertEqual(external.read_text(), "original\n")
 
+    def test_cli_rejects_report_symlink_leaf_and_parent_before_pipeline(self) -> None:
+        root = make_git_repository(self.tmp_path / "repo")
+        config = _config(root)
+        (root / ".results").mkdir()
+        target = root / ".results/actual.json"
+        target.write_text("original\n", encoding="utf-8")
+        (root / ".results/latest.json").symlink_to("actual.json")
+        (root / ".results/alias").symlink_to(".", target_is_directory=True)
+        for option in ("--json-report", "--junit-report"):
+            for name in (".results/latest.json", ".results/alias/actual.json"):
+                with self.subTest(option=option, name=name):
+                    with patch.object(codecheck.cli, "run_pipeline") as run:
+                        self.assertEqual(main(["check", "--config", str(config), option, name]), 2)
+                    run.assert_not_called()
+                    self.assertEqual(target.read_text(), "original\n")
+
+    def test_cli_rejects_colliding_reports_before_pipeline(self) -> None:
+        root = make_git_repository(self.tmp_path / "repo")
+        config = _config(root)
+        (root / ".results").mkdir()
+        target = root / ".results/out"
+        target.write_text("original\n", encoding="utf-8")
+        (root / ".results/alias").hardlink_to(target)
+        for junit in (".results/../.results/out", ".results/alias"):
+            with self.subTest(junit=junit):
+                with patch.object(codecheck.cli, "run_pipeline") as run:
+                    self.assertEqual(
+                        main(
+                            [
+                                "check",
+                                "--config",
+                                str(config),
+                                "--json-report",
+                                ".results/out",
+                                "--junit-report",
+                                junit,
+                            ]
+                        ),
+                        2,
+                    )
+                run.assert_not_called()
+                self.assertEqual(target.read_text(), "original\n")
+
     def test_report_leaf_swapped_to_tracked_symlink_during_step(self) -> None:
         for option in ("--json-report", "--junit-report"):
             with self.subTest(option=option):

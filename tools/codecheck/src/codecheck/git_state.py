@@ -73,9 +73,16 @@ def snapshot_repository(root: Path) -> RepositoryState:
 
 
 def validate_report_path(root: Path, path: Path) -> Path:
-    """Resolve once, retaining the named-path check for tracked symlinks."""
-    named = Path(os.path.abspath(path))
-    resolved = path.resolve()
+    """Reject repository symlinks before resolving and validating the destination."""
+    requested = path.absolute()
+    if requested.is_relative_to(root):
+        component = root
+        for part in requested.relative_to(root).parts:
+            component = component / part
+            if component.is_symlink():
+                raise GitStateError(f"Report path contains a symlink: {component}")
+    named = Path(os.path.abspath(requested))
+    resolved = named.resolve()
     if not all(report_destination_is_safe(root, candidate) for candidate in (named, resolved)):
         raise GitStateError(
             f"Report path {path} must be untracked and Git-ignored inside the repository"

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import shlex
 import xml.etree.ElementTree as ET
@@ -52,9 +53,21 @@ def write_junit_report(result: RunResult, path: Path | ReportDestination) -> Non
         failure = ET.SubElement(case, "failure", {"message": "verification modified repository"})
         failure.text = "\n".join(result.changed_paths)
 
+    # ElementTree escapes markup but does not reject XML 1.0-illegal code points.
+    # Sanitize the entire tree so commands, paths, attributes and output stay parseable.
+    for element in suite.iter():
+        element.attrib.update({key: _xml_text(value) for key, value in element.attrib.items()})
+        if element.text is not None:
+            element.text = _xml_text(element.text)
+        if element.tail is not None:
+            element.tail = _xml_text(element.tail)
     ET.indent(suite, space="  ")
     data = ET.tostring(suite, encoding="utf-8", xml_declaration=True)
     _atomic_write(path, data)
+
+
+def _xml_text(value: str) -> str:
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", "\ufffd", value)
 
 
 def _add_step_case(suite: ET.Element, step: StepResult) -> None:
