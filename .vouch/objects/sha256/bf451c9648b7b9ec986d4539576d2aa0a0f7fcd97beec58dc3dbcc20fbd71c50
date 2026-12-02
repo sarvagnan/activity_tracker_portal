@@ -1,0 +1,1 @@
+{"actor":"operator","event":"UnitInvalidated","event_format":2,"pack_digest":"","payload":{"name":"compose-weight-range","trigger_deviation_id":"DEV-cwr-01"},"prev":"6864ce0c504289bd1e4c094a01794cd61c7ee0514f7d7a2234ba28900f76d32c","recorded_at":"2026-12-02T10:13:31+00:00","revision":829,"run_id":""}

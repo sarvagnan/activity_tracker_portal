@@ -1,0 +1,1 @@
+{"actor":"operator","event":"UnitInvalidated","event_format":2,"pack_digest":"","payload":{"name":"compose-sleep-range","trigger_deviation_id":"DEV-csl-01"},"prev":"7c9e59ee1e87d2580901004dcc90a9f1d406724b9c8a7e938aa50996f9cdc428","recorded_at":"2026-12-02T10:13:29+00:00","revision":823,"run_id":""}
