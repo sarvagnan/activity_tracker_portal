@@ -85,12 +85,19 @@ only JS/TS paths are ever passed to it. The Sender compiler project adds strict
 previous app and bound app-test coverage. Governance fails if a new unbound
 Git-visible Sender source is missing from that project.
 
-The adapter prints `tsc --showConfig` and forces `noCheck: false` and
-`noEmit: true` on the command line, regardless of inherited config settings.
+Both codecheck and `npm run typecheck --prefix sender` use the same adapter.
+It prints `tsc --showConfig` with the verification command's exact arguments and
+compares every effective compiler option with the canonical
+`sender/tsconfig.effective.json` snapshot. Any difference fails with a unified
+diff; intentional compiler policy changes must update the snapshot in the same
+review. The effective root files must also match the Git-derived inventory plus
+the previously covered bound app tests. Command-line pins for `noCheck: false`,
+`noEmit: true` and the entire strict family remain as defence in depth.
 Expo's `skipLibCheck` remains enabled for dependency declarations: disabling it
 exposes conflicting React Native/DOM/Node globals and missing upstream `xcode`
 types with the pinned dependencies. `sender/scripts/check-declarations.cjs`
-therefore builds the same project with `skipLibCheck: false` and explicitly
-requests syntactic and semantic diagnostics for every project-owned declaration
-file, including imported declarations. Dependency declaration diagnostics are
-outside this companion pass. Both codecheck and `npm run typecheck` run it.
+therefore consumes the adapter's verified effective options and exact root-file
+list, changing only `skipLibCheck` to `false`. It explicitly requests syntactic
+and semantic diagnostics for every project-owned declaration file, including
+imported declarations. Dependency declaration diagnostics are outside this
+companion pass; it never reparses inherited configuration.

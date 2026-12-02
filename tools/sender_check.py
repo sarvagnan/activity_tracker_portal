@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import difflib
 import json
 import os
 import subprocess
@@ -120,6 +121,9 @@ def main(arguments: list[str] | None = None) -> int:
         return 2
     binary = str(ROOT / "sender/node_modules/.bin" / tool)
     if tool == "tsc":
+        # Coverage listing is an observation of the verified command, not a policy option.
+        list_files_only = "--listFilesOnly" in arguments
+        arguments = [argument for argument in arguments if argument != "--listFilesOnly"]
         # Command-line policy wins over every inherited tsconfig (and caller flag).
         command = [
             binary,
@@ -139,22 +143,57 @@ def main(arguments: list[str] | None = None) -> int:
         if effective.returncode:
             print(effective.stderr, end="", file=sys.stderr)
             return effective.returncode
-        options = json.loads(effective.stdout)["compilerOptions"]
-        weakened = [option for option in STRICT_OPTIONS if options.get(option) is not True]
-        if options.get("noCheck") or options.get("noEmit") is not True or weakened:
+        config = json.loads(effective.stdout)
+        options = config["compilerOptions"]
+        snapshot_path = ROOT / "sender/tsconfig.effective.json"
+        expected = json.loads(snapshot_path.read_text())
+        if options != expected:
+            print("Sender compiler options differ from snapshot:", file=sys.stderr)
             print(
-                "Sender verification requires noCheck=false, noEmit=true and every strict "
-                f"option enabled; not enabled: {weakened}",
+                "".join(
+                    difflib.unified_diff(
+                        json.dumps(expected, indent=2, sort_keys=True).splitlines(keepends=True),
+                        json.dumps(options, indent=2, sort_keys=True).splitlines(keepends=True),
+                        fromfile="sender/tsconfig.effective.json",
+                        tofile="tsc --showConfig compilerOptions",
+                    )
+                ),
+                file=sys.stderr,
+            )
+            return 2
+        # Keep bound app tests covered, and reject narrowing or widening root-file coverage.
+        expected_files = set(paths) | {
+            name for name in exclusions if name.startswith("sender/app/")
+        }
+        actual_files = {
+            (ROOT / "sender" / name).resolve().relative_to(ROOT).as_posix()
+            for name in config["files"]
+        }
+        if actual_files != expected_files:
+            print(
+                "Sender compiler files differ from Git inventory: "
+                f"missing={sorted(expected_files - actual_files)}, "
+                f"extra={sorted(actual_files - expected_files)}",
                 file=sys.stderr,
             )
             return 2
         # tsc also reads the bound tests previously covered by the app project.
-        checked = subprocess.run(command, cwd=ROOT, check=False)
-        if checked.returncode or "--listFilesOnly" in arguments:
+        checked = subprocess.run(
+            [*command, *(["--listFilesOnly"] if list_files_only else [])],
+            cwd=ROOT,
+            check=False,
+        )
+        if checked.returncode or list_files_only:
             return checked.returncode
         # Expo skips dependency declarations; the companion pass checks our own.
         return subprocess.run(
-            ["node", str(ROOT / "sender/scripts/check-declarations.cjs")],
+            [
+                "node",
+                str(ROOT / "sender/scripts/check-declarations.cjs"),
+                "--verified-config-stdin",
+            ],
+            input=effective.stdout,
+            text=True,
             cwd=ROOT,
             check=False,
         ).returncode

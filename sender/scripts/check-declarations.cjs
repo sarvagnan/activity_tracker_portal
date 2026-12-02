@@ -1,3 +1,4 @@
+const fs = require("node:fs");
 const path = require("node:path");
 const ts = require("typescript");
 
@@ -11,18 +12,19 @@ const formatHost = {
   getCanonicalFileName: (name) => name,
   getNewLine: () => "\n",
 };
-const config = ts.getParsedCommandLineOfConfigFile(
-  path.join(senderRoot, "tsconfig.json"),
-  { noCheck: false, noEmit: true, skipLibCheck: false },
-  {
-    ...ts.sys,
-    onUnRecoverableConfigFileDiagnostic: (diagnostic) => {
-      console.error(ts.formatDiagnostics([diagnostic], formatHost));
-      process.exit(1);
-    },
-  },
+// The adapter supplies the exact --showConfig output it verified. Never re-read
+// inherited options here, since that could relax the declaration program.
+if (process.argv[2] !== "--verified-config-stdin") {
+  throw new Error("Run typecheck through tools/sender_check.py tsc");
+}
+const effective = JSON.parse(fs.readFileSync(0, "utf8"));
+const config = ts.parseJsonConfigFileContent(
+  { compilerOptions: effective.compilerOptions, files: effective.files },
+  ts.sys,
+  senderRoot,
 );
-if (!config) throw new Error("Sender compiler configuration could not be read");
+// Request diagnostics for authored declarations despite Expo's dependency skip.
+config.options.skipLibCheck = false;
 const program = ts.createProgram(config.fileNames, config.options);
 const diagnostics = [...config.errors];
 for (const source of program.getSourceFiles()) {

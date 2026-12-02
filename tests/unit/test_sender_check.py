@@ -171,7 +171,7 @@ class SenderCheckTest(unittest.TestCase):
                 {
                     "compilerOptions": {
                         "types": ["node"],
-                        "lib": ["esnext"],
+                        "lib": ["esnext", "dom"],
                         **(inherited_options or {}),
                     }
                 }
@@ -182,6 +182,106 @@ class SenderCheckTest(unittest.TestCase):
             ROOT / "sender/scripts/check-declarations.cjs",
             self.root / "sender/scripts/check-declarations.cjs",
         )
+
+        shutil.copyfile(ROOT / "sender/package.json", self.root / "sender/package.json")
+        # Snapshot the clean fixture before introducing inherited configuration drift.
+        effective = subprocess.run(
+            [
+                str(self.root / "sender/node_modules/.bin/tsc"),
+                "--project",
+                str(self.root / "sender/tsconfig.json"),
+                "--noCheck",
+                "false",
+                "--noEmit",
+                "true",
+                *(
+                    flag
+                    for option in sender_check.STRICT_OPTIONS
+                    for flag in (f"--{option}", "true")
+                ),
+                "--showConfig",
+            ],
+            cwd=self.root,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        (self.root / "sender/tsconfig.effective.json").write_text(
+            json.dumps(json.loads(effective.stdout)["compilerOptions"], indent=2, sort_keys=True)
+            + "\n"
+        )
+
+    def typecheck_entries(self) -> list[subprocess.CompletedProcess[str]]:
+        return [
+            run_checker(self.root, "tsc"),
+            subprocess.run(
+                ["npm", "run", "typecheck", "--prefix", "sender"],
+                cwd=self.root,
+                check=False,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+            ),
+        ]
+
+    def test_relaxed_variance_cannot_hide_ts_or_declaration_errors(self) -> None:
+        self.compiler_project({"strictFunctionTypes": False})
+        for extension, body, diagnostic in (
+            (
+                ".ts",
+                "const onlyStrings = (value: string): number => value.length;\n"
+                "export const callback: (value: string | number) => number = onlyStrings;\n",
+                "TS2322",
+            ),
+            (
+                ".d.ts",
+                "type Callback<T extends (value: string | number) => number> = T;\n"
+                "export type Invalid = Callback<(value: string) => number>;\n",
+                "TS2344",
+            ),
+        ):
+            source = self.bad_source("sender/app/src/variance" + extension)
+            source.write_text(body)
+            for checked in self.typecheck_entries():
+                with self.subTest(extension=extension, command=checked.args):
+                    self.assertNotEqual(checked.returncode, 0, checked.stdout)
+                    self.assertIn(diagnostic, checked.stdout)
+            source.unlink()
+
+    def test_compiler_files_must_match_git_inventory(self) -> None:
+        self.compiler_project()
+        self.bad_source("sender/uncovered.ts").write_text("export const value = 1;\n")
+        for checked in self.typecheck_entries():
+            with self.subTest(command=checked.args):
+                self.assertNotEqual(checked.returncode, 0, checked.stdout)
+                self.assertIn("Sender compiler files differ from Git inventory", checked.stdout)
+                self.assertIn("sender/uncovered.ts", checked.stdout)
+
+    def test_any_effective_option_drift_fails_both_entry_points(self) -> None:
+        self.compiler_project({"erasableSyntaxOnly": True})
+        config_path = self.root / "sender/app/tsconfig.json"
+        baseline = config_path.read_text()
+        for option, value, body in (
+            ("erasableSyntaxOnly", False, "export enum State { Pending }\n"),
+            (
+                "lib",
+                ["esnext", "dom", "dom.iterable"],
+                "export const entries = new FormData().entries();\n",
+            ),
+            ("types", ["node", "react"], "export const value = 1;\n"),
+        ):
+            source = self.bad_source("sender/app/src/config-drift.ts")
+            source.write_text(body)
+            config = json.loads(baseline)
+            config["compilerOptions"][option] = value
+            config_path.write_text(json.dumps(config))
+            for checked in self.typecheck_entries():
+                with self.subTest(option=option, command=checked.args):
+                    self.assertNotEqual(checked.returncode, 0, checked.stdout)
+                    self.assertIn("Sender compiler options differ from snapshot", checked.stdout)
+                    self.assertIn(option, checked.stdout)
+            config_path.write_text(baseline)
+            source.unlink()
 
     def test_semantic_error_fails_even_with_inherited_no_check(self) -> None:
         self.compiler_project({"noCheck": True, "noEmit": False})

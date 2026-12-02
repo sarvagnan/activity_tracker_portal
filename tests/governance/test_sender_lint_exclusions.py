@@ -176,6 +176,13 @@ class SenderLintExclusionsTest(unittest.TestCase):
             self.assertEqual(
                 actual, [["python", "tools/sender_check.py", *args] for args in commands]
             )
+        workspace = json.loads((ROOT / "sender/package.json").read_text())
+        self.assertEqual(workspace["scripts"]["typecheck"], "python3 ../tools/sender_check.py tsc")
+        snapshot = ROOT / "sender/tsconfig.effective.json"
+        self.assertEqual(
+            snapshot.read_text(),
+            json.dumps(json.loads(snapshot.read_text()), indent=2, sort_keys=True) + "\n",
+        )
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         python_job = workflow.split("  sender:\n", 1)[0]
         self.assertLess(
