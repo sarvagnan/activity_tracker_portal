@@ -208,6 +208,10 @@ def main(arguments: list[str] | None = None) -> int:
                 "--deny-warnings",
                 "--report-unused-disable-directives-severity",
                 "error",
+                # Pin the output format: oxlint switches to GitHub annotations under
+                # GITHUB_ACTIONS, which percent-encodes paths and changes the report.
+                "--format",
+                "default",
             ]
         )
     else:
