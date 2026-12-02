@@ -5,16 +5,18 @@ the shared range result with `range_summary_contract.summarize_range`, refuses a
 cannot read, checks every day's body and body digest, and combines the daily exact sums, sample counts, minima,
 maxima, and Duplicate Group counts into one sample population whose mean is the exact fraction of the summed sum and
 count (packs/compose-heart-rate-range-1.spec.md).
-
-Interface stub: the constants, values, and failure are real; the operation is not implemented yet.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import hashlib
+import json
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime
 from fractions import Fraction
+from types import MappingProxyType
+from typing import Any, NoReturn
 
 from . import range_summary_contract, summary_contract
 from .derive_heart_rate_summary import DERIVATION_VERSION, MEASURE, RECORD_TYPE
@@ -109,4 +111,267 @@ def compose_heart_rate_range(
     days: Iterable[range_summary_contract.RangeDay],
 ) -> HeartRateRange:
     """Compose the Heart Rate range result for one period (R2-R11)."""
-    raise NotImplementedError("compose-heart-rate-range@1")
+    trusted = False
+    try:
+        days = _prepare_inputs(period, days)
+        trusted = True
+        return _compose(period, days)
+    except KeyboardInterrupt, SystemExit, GeneratorExit:
+        raise
+    except BaseException as exc:
+        failure = FAILURES[2] if trusted else FAILURES[0]
+        if trusted and type(exc) is _Refusal:
+            failure = exc.args[0]
+    # Discard every input-bearing frame and reference before creating a fresh
+    # public failure, including when the caller already has an active handler.
+    del period, days
+    try:
+        raise HeartRateRangeFailure(failure)
+    except HeartRateRangeFailure as exc:
+        exc.__cause__ = None
+        exc.__context__ = None
+        raise
+
+
+class _Refusal(Exception):
+    """A plain internal signal, trusted only when raised during calculation."""
+
+    def __repr__(self) -> str:
+        return "_Refusal(...)"
+
+
+def _require(condition: bool, failure: str = FAILURES[0]) -> None:
+    if not condition:
+        raise _Refusal(failure)
+
+
+def _string_tuple(value: Any) -> None:
+    _require(type(value) is tuple)
+    for item in value:
+        _require(type(item) is str)
+
+
+def _check_summary(summary: summary_contract.HealthSummary) -> None:
+    """Check each field's exact type without comparing or hashing its content."""
+    _require(type(summary) is summary_contract.HealthSummary)
+    _require(type(summary.header_bytes) is bytes)
+    _require(type(summary.evidence_bytes) is bytes)
+    _require(summary.body_bytes is None or type(summary.body_bytes) is bytes)
+    _require(type(summary.summary_sha256) is str)
+    header = summary.header
+    _require(type(header) is summary_contract.SummaryHeader)
+    for name in (
+        "contract_version",
+        "derivation_version",
+        "measure",
+        "record_type",
+        "processor_version",
+        "primary_state",
+    ):
+        _require(type(getattr(header, name)) is str)
+    _require(type(header.local_date) is date)
+    _require(header.source_selection_policy is None or type(header.source_selection_policy) is int)
+    _require(header.body_sha256 is None or type(header.body_sha256) is str)
+    _string_tuple(header.fallback_timezone_identities)
+    _string_tuple(header.evidence_conditions)
+    coverage = header.coverage
+    _require(type(coverage) is summary_contract.Coverage)
+    for name in (
+        "contributing",
+        "unresolved",
+        "in_conflict",
+        "policy_pending",
+        "failed",
+        "quarantined",
+    ):
+        _require(type(getattr(coverage, name)) is int)
+    watermark = header.watermark
+    _require(type(watermark) is summary_contract.DataWatermark)
+    _require(type(watermark.evidence_set_sha256) is str)
+    _require(type(watermark.positions) is tuple)
+    for position in watermark.positions:
+        _require(type(position) is summary_contract.DeliveryPosition)
+        _require(type(position.installation_id) is str)
+        _require(type(position.sequence) is int)
+        for instant in (position.receipt_time, position.processed_at):
+            _require(type(instant) is datetime)
+            _require(instant.tzinfo is UTC)
+
+
+def _prepare_inputs(
+    period: range_summary_contract.RangePeriod,
+    days: Iterable[range_summary_contract.RangeDay],
+) -> tuple[range_summary_contract.RangeDay, ...]:
+    _require(days is not None)
+    # Read the actual MRO without invoking metaclass hooks or the ABC cache's class hashing.
+    for base in type.__dict__["__mro__"].__get__(type(days)):
+        _require(
+            base is not str
+            and base is not bytes
+            and base is not bytearray
+            and base is not Mapping
+            and base is not dict
+            and base is not MappingProxyType
+            and base is not range_summary_contract.RangeDay
+        )
+    # ABC checks hash the class. Use them only when that hash cannot invoke caller code.
+    for base in type.__dict__["__mro__"].__get__(type(type(days))):
+        namespace = vars(base)
+        if "__hash__" in namespace:
+            if namespace["__hash__"] is type.__hash__:
+                _require(not isinstance(days, Mapping))
+            break
+    copied = tuple(days)
+    _require(type(period) is range_summary_contract.RangePeriod)
+    _require(type(period.kind) is str)
+    _require(type(period.first_date) is date)
+    _require(type(period.last_date) is date)
+    for day in copied:
+        _require(type(day) is range_summary_contract.RangeDay)
+        _check_summary(day.summary)
+        conditions = day.publication_conditions
+        _require(any(type(conditions) is kind for kind in (list, tuple, set, frozenset)))
+        for condition in conditions:
+            _require(type(condition) is str)
+    # Constructors see only checked facts. Preserve each caller's summary object.
+    return tuple(
+        range_summary_contract.RangeDay(day.summary, tuple(day.publication_conditions))
+        for day in copied
+    )
+
+
+_BODY_FIELDS = (
+    "duplicate_group_members",
+    "duplicate_groups",
+    "maximum_beats_per_minute",
+    "minimum_beats_per_minute",
+    "sample_count",
+    "sum_beats_per_minute",
+)
+
+
+def _integer_token(token: str) -> int:
+    # Bound token length before int(), including inputs past Python's digit limit.
+    _require(len(token) <= 16 and token.isascii() and token.isdecimal())
+    value = int(token)
+    _require(value <= 2**53 - 1)
+    return value
+
+
+def _reject_number(token: str) -> NoReturn:
+    raise _Refusal(FAILURES[0])
+
+
+def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = {}
+    for name, value in pairs:
+        _require(name not in result)
+        result[name] = value
+    return result
+
+
+def _read_population(body: bytes) -> SamplePopulation:
+    try:
+        parsed = json.loads(
+            body.decode("utf-8"),
+            parse_int=_integer_token,
+            parse_float=_reject_number,
+            parse_constant=_reject_number,
+            object_pairs_hook=_unique_object,
+        )
+    except UnicodeDecodeError, json.JSONDecodeError, RecursionError:
+        # Decoder faults are known body refusals, not unexpected calculation faults.
+        raise _Refusal(FAILURES[0]) from None
+    _require(type(parsed) is dict and set(parsed) == set(_BODY_FIELDS))
+    _require(all(type(value) is int for value in parsed.values()))
+    # On this restricted domain (fixed ASCII keys and unsigned safe integers),
+    # sorted keys, decimal integers and no whitespace are precisely RFC 8785.
+    canonical = json.dumps(parsed, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    _require(canonical == body)
+    count = parsed["sample_count"]
+    total = parsed["sum_beats_per_minute"]
+    minimum = parsed["minimum_beats_per_minute"]
+    maximum = parsed["maximum_beats_per_minute"]
+    groups = parsed["duplicate_groups"]
+    members = parsed["duplicate_group_members"]
+    _require(count >= 1 and 1 <= minimum <= maximum <= 300)
+    if count == 1:
+        _require(minimum == maximum == total)
+    else:
+        _require(
+            minimum + maximum + (count - 2) * minimum
+            <= total
+            <= minimum + maximum + (count - 2) * maximum
+        )
+    _require(groups <= count)
+    _require(members == 0 if groups == 0 else members >= 2 * groups)
+    return SamplePopulation(count, total, Fraction(total, count), minimum, maximum, groups, members)
+
+
+def _combine(populations: list[SamplePopulation]) -> SamplePopulation | None:
+    if not populations:
+        return None
+    count = sum(item.sample_count for item in populations)
+    total = sum(item.sum_beats_per_minute for item in populations)
+    return SamplePopulation(
+        count,
+        total,
+        Fraction(total, count),
+        min(item.minimum_beats_per_minute for item in populations),
+        max(item.maximum_beats_per_minute for item in populations),
+        sum(item.duplicate_groups for item in populations),
+        sum(item.duplicate_group_members for item in populations),
+    )
+
+
+def _compose(
+    period: range_summary_contract.RangePeriod,
+    days: tuple[range_summary_contract.RangeDay, ...],
+) -> HeartRateRange:
+    # Isolate this dependency call: even an exact private refusal from a stand-in
+    # is unexpected here, and no exception payload from the dependency is read.
+    try:
+        result = range_summary_contract.summarize_range(
+            measure=MEASURE, record_type=RECORD_TYPE, period=period, days=days
+        )
+    except KeyboardInterrupt, SystemExit, GeneratorExit:
+        raise
+    except BaseException as exc:
+        failure = (
+            FAILURES[0] if type(exc) is range_summary_contract.RangeSummaryFailure else FAILURES[2]
+        )
+        raise _Refusal(failure) from None
+    _require(type(result) is range_summary_contract.RangeSummary, FAILURES[2])
+    for day in days:
+        _require(
+            day.summary.header.derivation_version in SUPPORTED_DERIVATION_VERSIONS, FAILURES[1]
+        )
+    valued = set(result.valued_dates)
+    entries = []
+    populations = []
+    for day in days:
+        header = day.summary.header
+        body = day.summary.body_bytes
+        population = None
+        if header.local_date in valued:
+            if body is None:
+                raise _Refusal(FAILURES[0])
+            _require(hashlib.sha256(body).hexdigest() == header.body_sha256)
+            population = _read_population(body)
+            populations.append(population)
+        else:
+            _require(body is None and header.body_sha256 is None)
+        entries.append(
+            HeartRateDay(
+                header.local_date,
+                header.primary_state,
+                header.evidence_conditions,
+                tuple(
+                    condition
+                    for condition in summary_contract.PUBLICATION_CONDITIONS
+                    if condition in day.publication_conditions
+                ),
+                population,
+            )
+        )
+    return HeartRateRange(COMPOSITION_VERSION, result, tuple(entries), _combine(populations))
