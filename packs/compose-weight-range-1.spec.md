@@ -464,7 +464,7 @@ Conforming and idiomatic implementations pass, among them:
 - private refusals with two-argument constructors or allocators, based on `OSError`, or subclassing `WeightRangeFailure`;
 - published refusals whose constructors accept only documented names.
 
-Implementations whose private exception classes fail the fixture prerequisite (Freeze prerequisites, plain exception classes), and suites run against hypothetical rewrites of a published dependency's refusal class, fail by design. Other non-plain designs, such as a read-only `args` property, may pass the suite, so implementation review enforces the requirement for them. The review log lists the examples.
+The suite fails when it cannot build a required fixture, for example a private exception class that fails the fixture prerequisite (Freeze prerequisites, plain exception classes) or a published refusal class that cannot take the suite's payloads. Other non-plain designs, such as a read-only `args` property, may pass the suite, so implementation review enforces the requirement for them. The review log lists the examples.
 
 Gate B's round-by-round history, replay ledgers, and earlier counts are in the unbound review log, `docs/governance/reviews/compose-weight-range-1-gateb-log.md`.
 
