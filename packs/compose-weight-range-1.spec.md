@@ -431,54 +431,8 @@ The daily summaries are built before the guarded phase.
 - **The purity test** installs the `os.environ` and `os.environb` guards before the unit is first imported, recording reads only during the calls, so a mapping the unit binds at import, such as `from os import environb`, is the guarded one. Whole-mapping reads are recorded too: `copy`, `keys`, `values`, `items`, iteration, `len`, `in`, `==`, `get`, `repr`, `dict(...)`, and `{**m}`. It preloads `summary_contract`, `range_summary_contract`, `derive_weight_series`, `duplicate_observation_contract`, `interpret_weight`, `interpret_source_projection`, and `tzdata`. It runs 12 scenarios twice: 4 valid ranges and 8 refusals, one of each kind. Both runs must give exactly 8 refusals and equal text.
 - **Published Interfaces only:** the suite reads dependency values through their public dataclass fields and published signatures, never their `repr` text, `vars()`, `__dict__`, slots, private constructors, or call order inside them. Scenario output and the not-mutated check render values field by field. Hostile and forged values are built with `dataclasses.replace`, `object.__new__` with `object.__setattr__` over `dataclasses.fields`, or direct construction.
 - **Timing:** no test has a time limit. The subprocesses' 600 s timeout only guards against a hang.
-
-**Passability.** A throwaway reference implementation, kept outside the repository, passes all 58 tests: the runner takes about 2 s to 5 s on the drafting machine. Of 120 incorrect implementations, 117 fail at least one test. Three pass:
-- one keeps the input in an `itertools.chain` in the raising frame. The walker cannot open it (Residuals);
-- one keeps a lambda that closes over the inputs, which `del` then empties. It holds nothing, so it is not a leak;
-- one reaches `summary_contract._encode` through `getattr` with a name built at run time. The static check does not see a computed name (Residuals).
-
-Twenty-one correct variants must pass and do:
-- a public dependency class imported by an absolute spelling, and the same class by a relative one;
-- `hashlib.sha256` bound at import;
-- the decoder called as `decode_weight_series_body(summary=summary)`;
-- private refusals of five kinds: one whose `__init__` takes two arguments; one whose `__new__` and `__init__` take two arguments; one based on `OSError`; one with its own read-only `args` property; and one subclassing `WeightRangeFailure`;
-- `except _Refusal as state` in one function while `state` names `summary_contract` in another;
-- three with changed dependencies: a `RangeSummaryFailure` whose `__new__` takes the documented `failure` argument, and a decoder that prefilters bodies with `hashlib.sha256`, with the unit's digest looked up at call time or bound at import;
-- two more with changed dependencies:
-  - a `RangeSummaryFailure` whose `failure` property has a validating setter. Its 75 sub-cases that assign another name are skipped with their reason;
-  - a `WeightSeriesFailure` that keeps `failure` in a slot;
-- three more changed range refusals, for the shared guard of round 5:
-  - `failure` as a read-only property, with 81 sub-cases skipped with their reason;
-  - a property whose getter raises `IndexError` after its deletion, with 81 skipped;
-  - a constructor that reassigns `self.args`, with none skipped;
-- a module alias rebound to the unit's own helper, then used for that helper's private name;
-- underscore separators in the representations;
-- `SUPPORTED_DERIVATION_VERSIONS` built from an equal literal.
-
-The approver's 95 round-three cases were also replayed, unchanged, against this suite, and every one lands on its expected side. All 66 faults fail, among them X12, X18, N11, and R44. All 29 controls pass, among them:
-- X09, whose private refusal declines subclassing, with its 32 recording sub-cases skipped with their reason;
-- X10, X11, X13, X20, and X21;
-- X16, whose private group refusal needs a message and children to allocate, with its 78 sub-cases skipped with their reason.
-
-The approver's 16 round-four variants were replayed too:
-- C01–C08, D01, and D02 pass;
-- M01–M05 fail;
-- M06 passes because its name is uncertain, and is listed under the Gate B round 4 resolutions as moved to review.
-
-The 95 round-three cases were replayed again against the round-four suite, and all still land on their expected side.
-
-The approver's 88 round-five cases were replayed against the round-five suite, and every one lands on its expected side:
-- All 72 faults fail. They include A01–A17, the replayed R, N, and X faults, M01–M05, V01, and V03 combined with the M04 and X04 mutants.
-- All 16 controls pass: C01–C08, D01, D02, and V02–V06, with M06 passing as left to review.
-- V03, whose range refusal answers optional attribute edits with a non-control `BaseExceptionGroup`, skips 81 sub-cases with their reason. V04, whose property raises on read after a deletion, skips 1. Both pass.
-
-The 95 round-three cases were replayed once more against the round-five suite, and all still land on their expected side.
-
-One gap was found and closed while drafting: an implementation without the bare-`RangeDay` refusal passed, because an iterable `RangeDay` subclass was still refused later by its item type. The suite now records any iteration of it.
-
-The 117 are:
 - **Forged private refusals** (*settles*): this module's private exception classes, and the suite's recording subclasses of them, are allocated through the first C-level `__new__` in their own MRO, so no Python-level `__new__` or `__init__` the unit defines ever runs. Their `args` are set and read back only through `BaseException.args`'s own descriptor. A forged private refusal or recording subclass the suite cannot build fails the test with a message naming the class; it is never skipped.
-- **Plain exception classes** (requirement): the unit's exception classes, `WeightRangeFailure` and any private refusal, must be plain. They allow subclassing, so they define no `__init_subclass__` that refuses it and no metaclass. They do not replace `args`, `__class__`, or `__getattribute__` with descriptors. Constructors and allocators may take any arguments, and a private refusal may derive from any built-in exception class, `WeightRangeFailure` included.
+- **Plain exception classes** (requirement): the unit's exception classes, `WeightRangeFailure` and any private refusal, must be plain. They allow subclassing, so they define no `__init_subclass__` that refuses it and no metaclass, and they do not replace `args`, `__class__`, or `__getattribute__` with descriptors. The suite itself depends only on this prerequisite: for each private exception class, the first C-level `__new__` in its MRO must accept the class alone and return an instance of exactly that class, and the class must allow the suite's recording subclass. Constructors and Python-level allocators may take any arguments. A private refusal may derive from `WeightRangeFailure` or from any built-in exception class whose C-level allocator meets that prerequisite; `ExceptionGroup` does not, because its allocator needs a message and children. The suite does not detect every breach of the remaining restrictions, for example a read-only `args` property. Those restrictions are implementation-review obligations.
 - **Published refusals** (*settles*): `WeightRangeFailure`, `RangeSummaryFailure`, `WeightSeriesFailure`, and `SummaryContractFailure`, and the suite's subclasses of them, are built only through their documented constructors, with a failure name from their own published vocabulary. Any other payload is installed with `BaseException.args.__set__`, and as the failure attribute by plain assignment. These cases run unconditionally against the published dependencies, which are plain classes; a fixture that cannot be built fails the test:
   - an exact refusal of each dependency with empty arguments, with its failure attribute deleted, and with a falsey first argument (`None`, `0`, `""`, `False`, or `()`). Each must be `weight-range-input-invalid`, classified by type alone;
   - an exact refusal of each dependency carrying a recording payload, in its arguments and as its failure attribute. It must be `weight-range-input-invalid` with nothing inspected, the payload's truth value included.
@@ -510,7 +464,7 @@ Conforming and idiomatic implementations pass, among them:
 - private refusals with two-argument constructors or allocators, based on `OSError`, or subclassing `WeightRangeFailure`;
 - published refusals whose constructors accept only documented names.
 
-Implementations whose exception classes are not plain (Freeze prerequisites, plain exception classes), and suites run against hypothetical rewrites of a published dependency's refusal class, fail by design. The review log lists them.
+Implementations whose private exception classes fail the fixture prerequisite (Freeze prerequisites, plain exception classes), and suites run against hypothetical rewrites of a published dependency's refusal class, fail by design. Other non-plain designs, such as a read-only `args` property, may pass the suite, so implementation review enforces the requirement for them. The review log lists the examples.
 
 Gate B's round-by-round history, replay ledgers, and earlier counts are in the unbound review log, `docs/governance/reviews/compose-weight-range-1-gateb-log.md`.
 

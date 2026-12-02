@@ -107,8 +107,15 @@ def violations(source: str, own: str, allowed: frozenset[str]) -> list[str]:
                     found.append(f"private name {alias.name} from {base}")
         elif isinstance(node, ast.Name) and node.id in FORBIDDEN_NAMES:
             found.append(f"use of {node.id}")
-        elif isinstance(node, ast.Attribute) and node.attr == "__import__":
-            found.append("use of __import__")
+        elif isinstance(node, ast.Attribute) and (
+            node.attr == "__import__"
+            or (
+                isinstance(node.value, ast.Name)
+                and node.value.id == "builtins"
+                and node.attr in FORBIDDEN_NAMES
+            )
+        ):
+            found.append(f"use of {node.attr}")
 
     def package_module(expr: ast.expr) -> bool:
         """A name bound by a package import, or the fully qualified `activity_tracker_portal.<module>`."""
@@ -263,9 +270,13 @@ REFUSED = (
     "exec('x = 1')",
     "eval('1')",
     "compile('1', 'x', 'eval')",
+    "import builtins\nbuiltins.exec('x = 1')",
+    "import builtins\nbuiltins.eval('1')",
+    "import builtins\nbuiltins.compile('1', 'x', 'eval')",
 )
 # Idiomatic conforming code must be permitted.
 PERMITTED = (
+    "import re\nPATTERN = re.compile('[0-9]+')",
     "from __future__ import annotations\nimport hashlib\nfrom collections.abc import Iterable, Mapping\n"
     "from dataclasses import dataclass\nfrom datetime import date, datetime, timezone",
     "from . import derive_weight_series, range_summary_contract, summary_contract",
