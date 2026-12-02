@@ -42,7 +42,9 @@ export interface ConditionRecord {
 }
 
 export type StorageFailed = { readonly outcome: "storage-failed" };
-export type ObserveResult = { readonly outcome: "observed"; readonly conditions: readonly OperatorCondition[] } | StorageFailed;
+export type ObserveResult =
+  | { readonly outcome: "observed"; readonly conditions: readonly OperatorCondition[] }
+  | StorageFailed;
 
 export interface OperatorConditionsOptions {
   readonly database: SenderDatabase;
@@ -80,9 +82,17 @@ function hasMethods(value: unknown, methods: readonly string[]): boolean {
 }
 
 function checkObservation(observation: ConditionObservation): void {
-  if (!object(observation) ||
-      !(observation.enrollment === null || object(observation.enrollment) && typeof observation.enrollment.phase === "string") ||
-      !(observation.keyStatus === undefined || ["present", "missing", "unusable", "unavailable"].includes(observation.keyStatus))) {
+  if (
+    !object(observation) ||
+    !(
+      observation.enrollment === null ||
+      (object(observation.enrollment) && typeof observation.enrollment.phase === "string")
+    ) ||
+    !(
+      observation.keyStatus === undefined ||
+      ["present", "missing", "unusable", "unavailable"].includes(observation.keyStatus)
+    )
+  ) {
     throw new TypeError("Invalid condition observation");
   }
   if (observation.summary !== undefined) {
@@ -90,7 +100,11 @@ function checkObservation(observation: ConditionObservation): void {
       throw new TypeError("Invalid condition run summary");
     }
     for (const entry of observation.summary.recordTypes) {
-      if (!object(entry) || typeof entry.outcome !== "string" || entry.reason !== undefined && typeof entry.reason !== "string") {
+      if (
+        !object(entry) ||
+        typeof entry.outcome !== "string" ||
+        (entry.reason !== undefined && typeof entry.reason !== "string")
+      ) {
         throw new TypeError("Invalid condition run outcome");
       }
     }
@@ -98,18 +112,40 @@ function checkObservation(observation: ConditionObservation): void {
 }
 
 /** An absent entry keeps a condition without advancing its last seen time. */
-function observedConditions(observation: ConditionObservation): ReadonlyMap<OperatorCondition, boolean> {
+function observedConditions(
+  observation: ConditionObservation,
+): ReadonlyMap<OperatorCondition, boolean> {
   const states = new Map<OperatorCondition, boolean>();
   const { summary, enrollment, keyStatus } = observation;
   if (summary !== undefined) {
-    states.set("permission-missing", summary.recordTypes.some((entry) => entry.outcome === "not-permitted" || entry.reason === "permission-missing"));
-    states.set("screen-lock-removed", summary.recordTypes.some((entry) => entry.reason === "screen-lock-removed"));
-    states.set("storage-pressure", summary.recordTypes.some((entry) => entry.reason === "storage-pressure"));
-    states.set("record-too-large", summary.recordTypes.some((entry) => entry.reason === "record-too-large"));
-    states.set("projection-refused", summary.recordTypes.some((entry) => entry.reason === "projection-refusal"));
+    states.set(
+      "permission-missing",
+      summary.recordTypes.some(
+        (entry) => entry.outcome === "not-permitted" || entry.reason === "permission-missing",
+      ),
+    );
+    states.set(
+      "screen-lock-removed",
+      summary.recordTypes.some((entry) => entry.reason === "screen-lock-removed"),
+    );
+    states.set(
+      "storage-pressure",
+      summary.recordTypes.some((entry) => entry.reason === "storage-pressure"),
+    );
+    states.set(
+      "record-too-large",
+      summary.recordTypes.some((entry) => entry.reason === "record-too-large"),
+    );
+    states.set(
+      "projection-refused",
+      summary.recordTypes.some((entry) => entry.reason === "projection-refusal"),
+    );
   }
   states.set("enrollment-refused", enrollment?.phase === "refused");
-  states.set("drain-complete", enrollment?.phase === "draining" && enrollment.finalSequence != null);
+  states.set(
+    "drain-complete",
+    enrollment?.phase === "draining" && enrollment.finalSequence != null,
+  );
   if (enrollment === null || enrollment.phase === "refused" || keyStatus === "present") {
     states.set("installation-key-unusable", false);
   } else if (keyStatus === "missing" || keyStatus === "unusable") {
@@ -119,10 +155,21 @@ function observedConditions(observation: ConditionObservation): ReadonlyMap<Oper
 }
 
 async function readConditions(database: SenderDatabase): Promise<ConditionRecord[]> {
-  const rows = await database.query("SELECT condition, first_seen_ms, last_seen_ms, notified FROM operator_conditions");
+  const rows = await database.query(
+    "SELECT condition, first_seen_ms, last_seen_ms, notified FROM operator_conditions",
+  );
   return OPERATOR_CONDITIONS.flatMap((condition) => {
     const row = rows.find((entry) => entry.condition === condition);
-    return row ? [{ condition, firstSeenMs: row.first_seen_ms as number, lastSeenMs: row.last_seen_ms as number, notified: row.notified === 1 }] : [];
+    return row
+      ? [
+          {
+            condition,
+            firstSeenMs: row.first_seen_ms as number,
+            lastSeenMs: row.last_seen_ms as number,
+            notified: row.notified === 1,
+          },
+        ]
+      : [];
   });
 }
 
@@ -131,8 +178,12 @@ async function readConditions(database: SenderDatabase): Promise<ConditionRecord
 const notificationClaims = new WeakMap<SenderDatabase, Set<string>>();
 
 export function createOperatorConditions(options: OperatorConditionsOptions): OperatorConditions {
-  if (!object(options) || !hasMethods(options.database, ["execute", "query", "transaction", "close"]) ||
-      !hasMethods(options.notifier, ["notify"]) || typeof options.now !== "function") {
+  if (
+    !object(options) ||
+    !hasMethods(options.database, ["execute", "query", "transaction", "close"]) ||
+    !hasMethods(options.notifier, ["notify"]) ||
+    typeof options.now !== "function"
+  ) {
     throw new TypeError("Invalid Operator conditions options");
   }
   const { database, notifier, now } = options;
@@ -141,24 +192,36 @@ export function createOperatorConditions(options: OperatorConditionsOptions): Op
   notificationClaims.set(database, claims);
   let observations: Promise<void> = Promise.resolve();
 
-  async function observe(states: ReadonlyMap<OperatorCondition, boolean>, instant: number): Promise<ObserveResult> {
+  async function observe(
+    states: ReadonlyMap<OperatorCondition, boolean>,
+    instant: number,
+  ): Promise<ObserveResult> {
     try {
-      const active = await lane(() => database.transaction(async (transaction) => {
-        const previous = await readConditions(transaction);
-        for (const condition of OPERATOR_CONDITIONS) {
-          const state = states.get(condition);
-          const row = previous.find((entry) => entry.condition === condition);
-          if (state === false && row) {
-            await transaction.execute("DELETE FROM operator_conditions WHERE condition = ?", [condition]);
-          } else if (state === true && !row) {
-            await transaction.execute("INSERT INTO operator_conditions (condition, first_seen_ms, last_seen_ms, notified) VALUES (?, ?, ?, 0)",
-              [condition, instant, instant]);
-          } else if (state === true && row && instant > row.lastSeenMs) {
-            await transaction.execute("UPDATE operator_conditions SET last_seen_ms = ? WHERE condition = ?", [instant, condition]);
+      const active = await lane(() =>
+        database.transaction(async (transaction) => {
+          const previous = await readConditions(transaction);
+          for (const condition of OPERATOR_CONDITIONS) {
+            const state = states.get(condition);
+            const row = previous.find((entry) => entry.condition === condition);
+            if (state === false && row) {
+              await transaction.execute("DELETE FROM operator_conditions WHERE condition = ?", [
+                condition,
+              ]);
+            } else if (state === true && !row) {
+              await transaction.execute(
+                "INSERT INTO operator_conditions (condition, first_seen_ms, last_seen_ms, notified) VALUES (?, ?, ?, 0)",
+                [condition, instant, instant],
+              );
+            } else if (state === true && row && instant > row.lastSeenMs) {
+              await transaction.execute(
+                "UPDATE operator_conditions SET last_seen_ms = ? WHERE condition = ?",
+                [instant, condition],
+              );
+            }
           }
-        }
-        return readConditions(transaction);
-      }));
+          return readConditions(transaction);
+        }),
+      );
       for (const row of active) {
         if (row.notified) continue;
         const claim = `${row.condition}:${row.firstSeenMs}`;
@@ -167,36 +230,54 @@ export function createOperatorConditions(options: OperatorConditionsOptions): Op
         try {
           // Claim before the guard: a prior claimant records success before releasing it.
           // Another instance may also clear or replace an onset while a notifier is pending.
-          const current = await lane(() => database.query(
-            "SELECT condition FROM operator_conditions WHERE condition = ? AND first_seen_ms = ? AND notified = 0",
-            [row.condition, row.firstSeenMs],
-          ));
+          const current = await lane(() =>
+            database.query(
+              "SELECT condition FROM operator_conditions WHERE condition = ? AND first_seen_ms = ? AND notified = 0",
+              [row.condition, row.firstSeenMs],
+            ),
+          );
           if (current.length === 0) continue;
-          try { await notifier.notify(row.condition); }
-          catch { continue; }
-          await lane(() => database.execute(
-            "UPDATE operator_conditions SET notified = 1 WHERE condition = ? AND first_seen_ms = ? AND notified = 0",
-            [row.condition, row.firstSeenMs],
-          ));
-        } finally { claims.delete(claim); }
+          try {
+            await notifier.notify(row.condition);
+          } catch {
+            continue;
+          }
+          await lane(() =>
+            database.execute(
+              "UPDATE operator_conditions SET notified = 1 WHERE condition = ? AND first_seen_ms = ? AND notified = 0",
+              [row.condition, row.firstSeenMs],
+            ),
+          );
+        } finally {
+          claims.delete(claim);
+        }
       }
       return { outcome: "observed", conditions: active.map((row) => row.condition) };
-    } catch { return { outcome: "storage-failed" }; }
+    } catch {
+      return { outcome: "storage-failed" };
+    }
   }
 
   return {
     async observe(observation) {
       checkObservation(observation);
       const instant = now();
-      if (!Number.isSafeInteger(instant)) throw new TypeError("Condition time must be a safe integer");
+      if (!Number.isSafeInteger(instant))
+        throw new TypeError("Condition time must be a safe integer");
       const states = observedConditions(observation);
       const result = observations.then(() => observe(states, instant));
-      observations = result.then(() => undefined, () => undefined);
+      observations = result.then(
+        () => undefined,
+        () => undefined,
+      );
       return result;
     },
     async conditions() {
-      try { return await lane(() => readConditions(database)); }
-      catch { return { outcome: "storage-failed" }; }
+      try {
+        return await lane(() => readConditions(database));
+      } catch {
+        return { outcome: "storage-failed" };
+      }
     },
   };
 }

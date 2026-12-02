@@ -44,3 +44,40 @@ repository, the binding guarantee for frozen files is Vouch's
 See [PROVENANCE.md](PROVENANCE.md) and [LICENSE](LICENSE) for the upstream source
 and MIT license. The upstream pytest tests are ported to unittest under
 `tests/unit/test_codecheck_*.py`.
+
+## Sender verification
+
+The same manifest runs syntactic Oxlint fixes followed by Oxfmt in `fix`, and
+Oxfmt verification, zero-warning Oxlint and TypeScript 5.9.3 in `check-fast`.
+Install the pinned Node from `.node-version` and run `npm ci --prefix sender`
+first. The Python CI job installs those dependencies before running the complete
+manifest, keeping Python and Sender coverage governance together.
+
+`tools/sender_check.py` passes explicit Git-derived `.ts`, `.tsx`, `.js`, `.cjs`
+and `.mjs` paths to both Oxc tools. Generated `node_modules`, `android`, `ios`,
+`build`, `dist`, `.cache` and `.expo` directories are outside the source set.
+The permanent exact-path list `sender/codecheck-bound-exclusions.json` protects
+published Sender acceptance bytes; Sender packs will not be rebound for this
+lint migration. Governance derives that list from the Vouch object store and
+compares actual lint listings, formatter file counts and compiler coverage with
+the Git inventory. Mutating runs reject symlinks, linked parents and hard links.
+Explicit root policies and disabled nested configuration prevent local tool
+configs and ignore files from silently narrowing the gate. The threat model
+above also applies to this adapter.
+
+Oxlint enables correctness and suspicious errors across the TypeScript,
+Unicorn, import, React and Oxc plugins. Additional checks reject type-import
+side effects, unnecessary generic constraints, non-`node:` built-in imports,
+duplicate or self imports, and missing or duplicated JSX keys/props. Type-aware
+lint and tsgolint are not used. The one global rule exception is
+`react/react-in-jsx-scope`: Expo uses the automatic `react-jsx` transform, so a
+React binding is unnecessary. Local exceptions explain why existing allocation
+scopes, in-place sorting, task registration, opaque storage errors, sparse test
+input and mount-only subscriptions must remain unchanged.
+
+Oxfmt keeps double quotes, two-space indentation, semicolons, trailing commas and
+a 100-column target. Import sorting and embedded-language formatting are off;
+only JS/TS paths are ever passed to it. The Sender compiler project adds strict
+`checkJs` for Expo plugins, protocol sources and scripts while retaining the
+previous app and bound app-test coverage. Governance fails if a new unbound
+Git-visible Sender source is missing from that project.

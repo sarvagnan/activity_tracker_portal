@@ -16,15 +16,18 @@ export interface PlatformDependencies {
 
 /** Platform failures propagate to the polling module's conservative observation. */
 export function schedulingPlatform({
-  taskManager, backgroundTask, nativeRestriction,
+  taskManager,
+  backgroundTask,
+  nativeRestriction,
 }: PlatformDependencies): SchedulingPlatform {
   return {
     isRegistered: (name) => taskManager.isTaskRegisteredAsync(name),
-    register: (name, minutes) => backgroundTask.registerTaskAsync(name, { minimumInterval: minutes }),
+    register: (name, minutes) =>
+      backgroundTask.registerTaskAsync(name, { minimumInterval: minutes }),
     async restriction() {
       const status = await backgroundTask.getStatusAsync();
       if (status === backgroundTask.BackgroundTaskStatus.Restricted) return "restricted";
-      return await nativeRestriction.isBackgroundRestricted() ? "restricted" : "available";
+      return (await nativeRestriction.isBackgroundRestricted()) ? "restricted" : "available";
     },
   };
 }

@@ -8,7 +8,9 @@ export function startForegroundLifecycle(
   onError: () => void,
 ): () => void {
   let previous = appState.currentState;
-  const invoke = () => { void Promise.resolve().then(foreground).catch(onError); };
+  const invoke = () => {
+    void Promise.resolve().then(foreground).catch(onError);
+  };
   const subscription = appState.addEventListener("change", (state) => {
     const returned = state === "active" && previous !== "active";
     previous = state;

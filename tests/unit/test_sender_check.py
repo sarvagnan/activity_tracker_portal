@@ -1,0 +1,156 @@
+"""Exercise Sender source discovery, config isolation and frozen-file alias guards."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from tests.governance.test_sender_lint_exclusions import assert_sender_coverage, run_checker
+from tools import sender_check
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+class SenderCheckTest(unittest.TestCase):
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        subprocess.run(["git", "init", "--quiet", str(self.root)], check=True)
+        (self.root / "tools").mkdir()
+        shutil.copyfile(sender_check.__file__, self.root / "tools/sender_check.py")
+        (self.root / "sender/app").mkdir(parents=True)
+        for name in (".oxlintrc.json", ".oxfmtrc.json"):
+            shutil.copyfile(ROOT / "sender" / name, self.root / "sender" / name)
+        (self.root / "sender/node_modules").symlink_to(
+            ROOT / "sender/node_modules", target_is_directory=True
+        )
+        self.bound = self.root / "sender/app/bound.ts"
+        self.bound.write_text("const unused=1\n", encoding="utf-8")
+        (self.root / "sender/codecheck-bound-exclusions.json").write_text(
+            json.dumps(["sender/app/bound.ts"]), encoding="utf-8"
+        )
+
+    def bad_source(self, name: str = "sender/app/bad.ts") -> Path:
+        source = self.root / name
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text("const value=1;console.log(value==NaN)\n", encoding="utf-8")
+        return source
+
+    def assert_bad_source_checked(self, name: str) -> None:
+        source = self.bad_source(name)
+        original = source.read_bytes()
+        for tool, arguments in (("oxlint", []), ("oxfmt", ["--check"])):
+            with self.subTest(tool=tool, path=name):
+                checked = run_checker(self.root, tool, *arguments)
+                self.assertEqual(checked.returncode, 1, checked.stdout)
+                self.assertIn(name, checked.stdout)
+                self.assertEqual(source.read_bytes(), original)
+                self.assertEqual(self.bound.read_text(), "const unused=1\n")
+        assert_sender_coverage(self, self.root, {name})
+
+    def test_all_source_extensions_are_checked(self) -> None:
+        for extension in sender_check.EXTENSIONS:
+            with self.subTest(extension=extension):
+                name = "sender/app/bad" + extension
+                self.assert_bad_source_checked(name)
+                (self.root / name).unlink()
+
+    def test_nested_configs_and_ignore_files_cannot_hide_source(self) -> None:
+        app = self.root / "sender/app"
+        (app / ".oxlintrc.json").write_text('{"categories":{"correctness":"off"}}')
+        (app / ".oxfmtrc.json").write_text('{"ignorePatterns":["**/*"]}')
+        for name in (".eslintignore", ".prettierignore"):
+            (self.root / name).write_text("**/*\n")
+            (app / name).write_text("**/*\n")
+        self.assert_bad_source_checked("sender/app/bad.ts")
+
+    def test_tracked_source_stays_checked_when_gitignored(self) -> None:
+        name = "sender/app/ignored/bad.ts"
+        self.bad_source(name)
+        (self.root / ".gitignore").write_text("ignored/\n")
+        subprocess.run(["git", "-C", str(self.root), "add", "--force", name], check=True)
+        self.assert_bad_source_checked(name)
+
+    def test_newline_filename_stays_checked(self) -> None:
+        self.assert_bad_source_checked("sender/app/line\nbreak.ts")
+
+    def test_discovery_excludes_only_generated_directories_and_exact_bound_paths(self) -> None:
+        kept = {"sender/other.js", "sender/app/bound.ts.extra.ts", "sender/protocol/src/index.ts"}
+        for name in kept | {
+            f"sender/app/{directory}/out.ts" for directory in sender_check.GENERATED_DIRECTORIES
+        }:
+            # node_modules is shared tool installation, never write into it.
+            if "/node_modules/" not in name:
+                self.bad_source(name)
+        self.assertEqual(
+            set(sender_check.eligible_sender_files(self.root, ["sender/app/bound.ts"])), kept
+        )
+
+    def test_fix_rejects_file_and_parent_symlinks_and_hard_links(self) -> None:
+        alias = self.root / "sender/app/alias.ts"
+        for kind in ("file", "parent", "hard"):
+            with self.subTest(kind=kind):
+                if kind == "file":
+                    alias.symlink_to(self.bound)
+                elif kind == "parent":
+                    linked = self.root / "sender/linked"
+                    linked.mkdir()
+                    (linked / "bound.ts").write_bytes(self.bound.read_bytes())
+                    subprocess.run(
+                        ["git", "-C", str(self.root), "add", "sender/linked/bound.ts"], check=True
+                    )
+                    (linked / "bound.ts").unlink()
+                    linked.rmdir()
+                    linked.symlink_to(self.root / "sender/app", target_is_directory=True)
+                else:
+                    os.link(self.bound, alias)
+                try:
+                    for tool, arguments in (("oxlint", ["--fix"]), ("oxfmt", [])):
+                        result = run_checker(self.root, tool, *arguments)
+                        self.assertEqual(result.returncode, 2, result.stdout)
+                        self.assertIn("Refusing to fix", result.stdout)
+                        self.assertEqual(self.bound.read_text(), "const unused=1\n")
+                finally:
+                    (self.root / "sender/linked" if kind == "parent" else alias).unlink()
+                    if kind == "parent":
+                        subprocess.run(
+                            [
+                                "git",
+                                "-C",
+                                str(self.root),
+                                "rm",
+                                "--cached",
+                                "--quiet",
+                                "sender/linked/bound.ts",
+                            ],
+                            check=True,
+                        )
+
+    def test_read_only_alias_cannot_reach_bound_or_external_source(self) -> None:
+        alias = self.root / "sender/app/alias.ts"
+        alias.symlink_to(self.bound)
+        result = run_checker(self.root, "oxlint")
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn("Ineligible Sender target", result.stdout)
+
+    def test_empty_inventory_does_not_fall_back_to_directory_discovery(self) -> None:
+        for tool, arguments in (("oxlint", []), ("oxfmt", ["--check"]), ("oxfmt", [])):
+            result = run_checker(self.root, tool, *arguments)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            self.assertEqual(result.stdout, "")
+            self.assertEqual(self.bound.read_text(), "const unused=1\n")
+
+    def test_environment_overrides_are_rejected(self) -> None:
+        from unittest.mock import patch
+
+        for name in ("OXLINT_CONFIG", "OXFMT_CONFIG"):
+            with self.subTest(variable=name), patch.dict(os.environ, {name: "other.json"}):
+                result = run_checker(self.root, "oxlint")
+                self.assertEqual(result.returncode, 2, result.stdout)
+                self.assertIn("Competing Oxc environment overrides", result.stdout)

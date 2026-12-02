@@ -1,0 +1,23 @@
+{
+  "extends": "./app/tsconfig.json",
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "strict": true,
+    "noEmit": true
+  },
+  "include": [
+    "app/**/*",
+    "protocol/src/**/*",
+    "scripts/**/*"
+  ],
+  "exclude": [
+    "**/node_modules/**",
+    "**/android/**",
+    "**/ios/**",
+    "**/build/**",
+    "**/dist/**",
+    "**/.cache/**",
+    "**/.expo/**"
+  ]
+}

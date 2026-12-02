@@ -14,7 +14,10 @@ export function storageLane(database: SenderDatabase): Lane {
     let tail: Promise<unknown> = Promise.resolve();
     lane = <T>(operation: () => Promise<T>): Promise<T> => {
       const result = tail.then(operation);
-      tail = result.then(() => undefined, () => undefined);
+      tail = result.then(
+        () => undefined,
+        () => undefined,
+      );
       return result;
     };
     lanes.set(database, lane);

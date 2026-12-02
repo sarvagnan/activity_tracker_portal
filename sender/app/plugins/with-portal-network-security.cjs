@@ -20,20 +20,32 @@ const developmentNetworkSecurityConfig = networkSecurityConfig.replace(
   '<base-config cleartextTrafficPermitted="true" />',
 );
 
+/** @param {import("expo/config").ExpoConfig} config */
 module.exports = function withPortalNetworkSecurity(config) {
-  config = withAndroidManifest(config, (config) => {
-    const application = config.modResults.manifest.application?.[0];
+  config = withAndroidManifest(config, (modConfig) => {
+    const application = modConfig.modResults.manifest.application?.[0];
     if (!application) throw new Error("Portal network security requires an Android application");
     application.$["android:networkSecurityConfig"] = "@xml/network_security_config";
-    return config;
+    return modConfig;
   });
-  return withDangerousMod(config, ["android", async (config) => {
-    for (const sourceSet of ["main", "debug", "debugOptimized"]) {
-      const directory = path.join(config.modRequest.platformProjectRoot, "app/src", sourceSet, "res/xml");
-      await mkdir(directory, { recursive: true });
-      await writeFile(path.join(directory, "network_security_config.xml"),
-        sourceSet === "main" ? networkSecurityConfig : developmentNetworkSecurityConfig, "utf8");
-    }
-    return config;
-  }]);
+  return withDangerousMod(config, [
+    "android",
+    async (modConfig) => {
+      for (const sourceSet of ["main", "debug", "debugOptimized"]) {
+        const directory = path.join(
+          modConfig.modRequest.platformProjectRoot,
+          "app/src",
+          sourceSet,
+          "res/xml",
+        );
+        await mkdir(directory, { recursive: true });
+        await writeFile(
+          path.join(directory, "network_security_config.xml"),
+          sourceSet === "main" ? networkSecurityConfig : developmentNetworkSecurityConfig,
+          "utf8",
+        );
+      }
+      return modConfig;
+    },
+  ]);
 };
