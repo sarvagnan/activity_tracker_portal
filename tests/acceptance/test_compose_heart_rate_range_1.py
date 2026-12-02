@@ -35,6 +35,7 @@ import sys
 import traceback
 import types
 import unittest
+import unittest.mock
 import weakref
 from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
 from fractions import Fraction
@@ -2933,6 +2934,23 @@ class R4SharedResultAndArguments(Checks):
         for cls in (HashingRegistered, ComparingRegistered):
             collections.abc.Mapping.register(cls)
         self.assertIsNone(vars(UnhashableMeta)["__hash__"])
+
+        # The Mapping test applies to the actual type of `days`, never to what `days.__class__` reports: an iterable
+        # that claims to be a dict is read once, and its `__class__` is never consulted.
+        class ClaimsDict(Unread):
+            @property
+            def __class__(self):
+                if armed[0]:
+                    hooks.append(("ClaimsDict", "__class__"))
+                return dict
+
+        mock_dict = unittest.mock.MagicMock(spec=dict)
+
+        def read_mock():
+            reads.append(type(mock_dict).__name__)
+            return iter(())
+
+        mock_dict.__iter__.side_effect = read_mock
         expected = expected_range(WEEK, [])
         for days in (
             HashingRegistered(),
@@ -2940,6 +2958,8 @@ class R4SharedResultAndArguments(Checks):
             ComparingRegistered(),
             ComparingUnregistered(),
             Unhashable(),
+            ClaimsDict(),
+            mock_dict,
         ):
             for call in ("first", "second"):
                 with self.subTest(days=type(days).__name__, call=call):

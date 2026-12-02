@@ -32,6 +32,7 @@ import sys
 import traceback
 import types
 import unittest
+import unittest.mock
 import weakref
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta, timezone, tzinfo
@@ -2670,6 +2671,24 @@ class R4AcceptedInputs(Checks):
         for cls in (HashingRegistered, ComparingRegistered):
             collections.abc.Mapping.register(cls)
         self.assertIsNone(vars(UnhashableMeta)["__hash__"])
+
+        # The Mapping test applies to the actual type of `days`, never to what `days.__class__` reports: an iterable
+        # that claims to be a dict is read once, and its `__class__` is never consulted.
+        class ClaimsDict(Unread):
+            @property
+            def __class__(self):
+                if ARMED[0]:
+                    HOOK_CALLS.append(("ClaimsDict", "__class__"))
+                return dict
+
+        mock_dict = unittest.mock.MagicMock(spec=dict)
+
+        def read_mock():
+            if ARMED[0]:
+                mapping_reads.append(type(mock_dict).__name__)
+            return iter(())
+
+        mock_dict.__iter__.side_effect = read_mock
         expected = expected_range(WEEK, [])
         for name, given in (
             ("registered, metaclass hash", HashingRegistered()),
@@ -2677,6 +2696,8 @@ class R4AcceptedInputs(Checks):
             ("registered, metaclass equality", ComparingRegistered()),
             ("unregistered, metaclass equality", ComparingUnregistered()),
             ("unhashable metaclass", Unhashable()),
+            ("__class__ reports dict", ClaimsDict()),
+            ("MagicMock(spec=dict)", mock_dict),
         ):
             for call in ("first", "second"):
                 with self.subTest(name, call=call):

@@ -103,13 +103,13 @@ The operation works in two phases (Decision 8).
   - each `DeliveryPosition` holds a `str`, an `int`, and two `datetime`s whose `tzinfo` is exactly `datetime.timezone.utc`, by identity. `summary_contract` always writes UTC;
   - the three byte fields are `bytes`, the body's may be `None`, and `summary_sha256` is a `str`.
 - A subclass of any of these is refused, including of `str`, `int`, `date`, `datetime`, or `tuple`. So is a `bool` where an `int` is expected.
-- Phase 1 runs no caller-defined comparison, hash, or ordering. Classifying `days` runs no caller-defined `__hash__`, `__eq__`, `__instancecheck__`, or class-attribute hook, and does not depend on what earlier calls cached: repeated calls with the same valid input behave identically. No caller code runs after phase 1.
+- Phase 1 runs no caller-defined comparison, hash, or ordering. Classifying `days` runs no caller-defined `__hash__`, `__eq__`, `__instancecheck__`, or class-attribute hook, and does not depend on what earlier calls cached: repeated calls with the same valid input behave identically. The Mapping test applies to the actual type of `days`, not to anything `days.__class__` reports. No caller code runs after phase 1.
 
 **Any failure in phase 1 is `weight-range-input-invalid`.** That includes an exception the caller's iterable raises while it is copied, whatever its class, name, or arguments, and a non-control `BaseException` or exception group. The exception is never inspected.
 
 With no days, every date is absent.
 
-*Amended by DEV-cwr-01 to `compose-weight-range-pack/1.1`, on the Operator's ruling of 2026-12-02. Refusing every registered `collections.abc.Mapping` could require the membership check to run a caller metaclass's `__hash__` or `__eq__`; the no-caller-code rule wins.*
+*Amended by DEV-cwr-01 to `compose-weight-range-pack/1.1`, on the Operator's ruling of 2026-12-02. Refusing every registered `collections.abc.Mapping` could require the membership check to run a caller metaclass's `__hash__` or `__eq__`; the no-caller-code rule wins. A second ruling the same day applies the Mapping test to the actual type of `days`, not to what `days.__class__` reports, and accepts one residual (Residuals).*
 
 Proposed tests: `test_days_may_be_any_other_iterable_read_once`, `test_days_that_are_not_a_list_of_days_are_refused`, `test_items_must_be_exact_range_days`, `test_nested_values_must_be_exact_types`, `test_watermark_times_must_be_exactly_utc`, `test_subclasses_are_refused_without_running_their_code`, `test_publication_conditions_must_be_a_plain_collection`.
 
@@ -410,7 +410,7 @@ The daily summaries are built before the guarded phase.
   - any `Mapping` is R4's: a nominal subclass of `collections.abc.Mapping`; `dict` and its subclasses, `OrderedDict`, `Counter`, and `MappingProxyType`; and a class registered as a `collections.abc.Mapping`, directly, through a registered parent, or under `abc.ABCMeta`, whose metaclass keeps `type`'s own `__hash__` and `__eq__`;
   - a `RangeDay` subclass counts as a bare `RangeDay`, even when it is iterable.
 
-  Each is refused before it is iterated or any of its hooks runs. A registered class whose metaclass overrides `__hash__`, one that inherits its registration and whose metaclass overrides `__hash__`, a registered class whose metaclass overrides `__eq__`, an unregistered class whose metaclass keeps `type.__hash__` but overrides `__eq__`, and a class whose metaclass is unhashable are ordinary iterables (DEV-cwr-01). Each, empty, is read once and gives the all-absent range on each of two calls with the same object, and none of those metaclass hooks runs. A value that is not iterable is `weight-range-input-invalid`. The suite puts no `__getattribute__` hook on `days` itself, because `isinstance` reads `__class__` through it (Residuals).
+  Each is refused before it is iterated or any of its hooks runs. A registered class whose metaclass overrides `__hash__`, one that inherits its registration and whose metaclass overrides `__hash__`, a registered class whose metaclass overrides `__eq__`, an unregistered class whose metaclass keeps `type.__hash__` but overrides `__eq__`, a class whose metaclass is unhashable, an empty `unittest.mock.MagicMock(spec=dict)`, and a class whose `__class__` property reports `dict` are ordinary iterables (DEV-cwr-01). Each, empty, is read once and gives the all-absent range on each of two calls with the same object, and none of those metaclass hooks runs, nor that `__class__` property. A value that is not iterable is `weight-range-input-invalid`. The suite puts no `__getattribute__` hook on `days` itself (Residuals).
 - **`publication_conditions`** (*settles*): exactly a `list`, `tuple`, `set`, or `frozenset`. Subclasses of them, generators, iterators, a `dict` or its views, a `deque`, a `UserList`, a `range`, `str`, and `bytes` are refused without being iterated. So the approved list's hostile iterable for one day's `publication_conditions` is refused unread: it can raise nothing, and process control can come only from `days` and the two dependency calls. Each name must be an exact `str`. Names outside the vocabulary are `summarize_range`'s to refuse, and it is called once.
 - **UTC by identity** (*settles*): `timezone(timedelta(0))` is the very object `timezone.utc` in CPython and is accepted. These are refused:
   - `timezone(timedelta(0), "UTC")`, `ZoneInfo("UTC")`, and `ZoneInfo("Etc/UTC")`;
@@ -445,15 +445,15 @@ The daily summaries are built before the guarded phase.
   - the three R1 tests;
   - both R3 tests;
   - `test_values_are_frozen`, `test_result_fields_are_exact`, `test_no_aggregate_or_judgement_names`, and `test_reprs_carry_no_dates_or_health_values`.
-- The other 49 fail, with 1,667 failing entries, counting subtests: 1,584 failures and 83 errors, and no skips. Every one comes from the stub's `NotImplementedError("compose-weight-range@1")`:
-  - the 83 errors are the `NotImplementedError` itself;
+- The other 49 fail, with 1,671 failing entries, counting subtests: 1,584 failures and 87 errors, and no skips. Every one comes from the stub's `NotImplementedError("compose-weight-range@1")`:
+  - the 87 errors are the `NotImplementedError` itself;
   - 1,535 failures come from the suite's refusal check, which catches any exception and then finds a `NotImplementedError` where it expects a `WeightRangeFailure`;
   - 48 failures are `test_process_control_propagates`, which catches a `NotImplementedError` where it expects the very `KeyboardInterrupt`, `SystemExit`, or `GeneratorExit` it raised;
   - 1 failure is the check in `test_days_may_be_any_other_iterable_read_once` that a generator was read to its end, which the stub never reads.
 
   The two subprocess tests run their scenarios in the test process first, so they fail there with the stub's error.
 
-**Passability.** A throwaway reference implementation, kept outside the repository, passed all 58 tests of `/1` with no skips. Under `/1.1` (DEV-cwr-01), a throwaway copy of the implementation whose `days` check also requires the metaclass to keep `type`'s own `__eq__` passes all 58 tests with no skips. Every behavioural fault tried fails the bound suite:
+**Passability.** A throwaway reference implementation, kept outside the repository, passed all 58 tests of `/1` with no skips. Under `/1.1` (DEV-cwr-01), a throwaway copy of the implementation whose `days` check also requires the metaclass to keep `type`'s own `__eq__`, and tests the actual type of `days` rather than `days.__class__`, passes all 58 tests with no skips. Every behavioural fault tried fails the bound suite:
 - the approver's 155 behavioural faults from rounds 3 to 6;
 - 105 of the drafter's 120 faults. Of the other 15, twelve are source-hygiene faults that `tests/governance/test_compose_source_hygiene.py` refuses. The remaining three are residuals: a private name computed at run time, a closure that holds nothing once `del` empties it, and input kept in an `itertools.chain` the walker cannot open.
 
@@ -483,8 +483,8 @@ Not mechanically provable here; the approver confirms these in implementation re
 - summaries are trusted as `build_summary` or `decode_summary` returned them (`range-summary-contract@1` Decision 8). R7's body checks catch the body cases above, but a hand-built `HealthSummary` whose header disagrees with its own header bytes or manifest is not caught;
 - `RangeSummary` and the decoder's `WeightPoint` keep their own representations. Printed directly, they show dates and record identities. R13 covers only this unit's classes;
 - no failure's traceback keeps input inside an object the walker cannot open, such as an itertools iterator.
-- a `days` object whose own `__getattribute__` or `__class__` runs caller code. An `isinstance` check on `days` reads `__class__` through it, so the suite places hostile hooks only inside `days`, on `days`' iteration hooks, and on its metaclass's `__hash__` and `__eq__`, never on its attribute lookup. Which registered classes are Mappings is no longer a residual: R4 states it (DEV-cwr-01);
-- such an `isinstance` check also consults the process-wide ABC registry: a metaclass `__subclasscheck__` on another class registered as, or nominally derived from, a `collections.abc.Mapping` can run during it. The suite does not probe this.
+- a `days` object whose own `__getattribute__` runs caller code. The suite places hostile hooks inside `days`, on `days`' iteration hooks, on its metaclass's `__hash__` and `__eq__`, and on its `__class__` property, never on its general attribute lookup;
+- accepted by the Operator on 2026-12-02 (DEV-cwr-01): when classifying `days` needs a fresh ABC registry lookup, Python may call `__subclasscheck__` on the metaclass of another class registered as, or nominally derived from, a `collections.abc.Mapping`. That runs caller code only if other code in the Portal process defines such a class with a hostile metaclass. The suite does not probe it.
 
 Upgrades:
 - From the first `derive-weight-series@2` summary a caller passes, every Weight range refuses with `weight-range-derivation-unsupported`. That lasts until a `compose-weight-range@2` that reads it is published. `activate-processor-generation` and `refresh-summary-state` should not activate a new Weight derivation before then.
