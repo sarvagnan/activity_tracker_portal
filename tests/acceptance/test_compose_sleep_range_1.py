@@ -3309,6 +3309,32 @@ class R7ReadingABody(Checks):
             "coverage_of",
             "primary_state",
         )
+        # A reference the unit binds at import, such as `from .summary_contract import check_publication_conditions`,
+        # would survive the replacement below, so the module must hold none: not in its globals, its classes, or its
+        # functions' defaults and closures.
+        forbidden = [(name, getattr(summary_contract, name)) for name in documented]
+
+        def references(owner: object) -> list[object]:
+            found: list[object] = []
+            for value in vars(owner).values():
+                found.append(value)
+                if isinstance(value, (staticmethod, classmethod)):
+                    value = value.__func__
+                    found.append(value)
+                if isinstance(value, type) and value.__module__ == unit.__name__ and owner is unit:
+                    found.extend(references(value))
+                if isinstance(value, types.FunctionType) and value.__module__ == unit.__name__:
+                    found.extend(value.__defaults__ or ())
+                    found.extend((value.__kwdefaults__ or {}).values())
+                    for cell in value.__closure__ or ():
+                        with contextlib.suppress(ValueError):
+                            found.append(cell.cell_contents)
+            return found
+
+        held = sorted(
+            {name for name, function in forbidden for ref in references(unit) if ref is function}
+        )
+        self.assertEqual(held, [], "the unit holds a reference to a summary_contract function")
         inputs = scenario_inputs()
         large = large_fixture()
         cases = [
