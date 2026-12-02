@@ -16,6 +16,7 @@ identities, and versions show that failures carry no input.
 
 from __future__ import annotations
 
+import abc
 import collections
 import collections.abc
 import contextlib
@@ -2826,6 +2827,30 @@ class R4SharedResultAndArguments(Checks):
                 reads.append("iter")
                 return iter([day])
 
+        # DEV-chr-01 (the Operator's ruling of 2026-12-02): a class registered as a Mapping, directly or through a
+        # registered parent, whose metaclass keeps type's own __hash__ and __eq__, is a Mapping.
+        class Unread:
+            """An empty iterable that records each read."""
+
+            def __iter__(self):
+                reads.append(type(self).__name__)
+                return iter(())
+
+        class Registered(Unread):
+            pass
+
+        class RegisteredParent(Unread):
+            pass
+
+        class RegisteredChild(RegisteredParent):
+            pass
+
+        class RegisteredWithABCMeta(Unread, metaclass=abc.ABCMeta):
+            pass
+
+        for cls in (Registered, RegisteredParent, RegisteredWithABCMeta):
+            collections.abc.Mapping.register(cls)
+
         containers = [
             "",
             "conflicted",
@@ -2841,6 +2866,9 @@ class R4SharedResultAndArguments(Checks):
             collections.UserDict(),
             RecordingMapping({}),
             RecordingMapping({0: day}),
+            Registered(),
+            RegisteredChild(),
+            RegisteredWithABCMeta(),
             None,
             day,
             recording(str)("x"),
@@ -2856,6 +2884,76 @@ class R4SharedResultAndArguments(Checks):
                 self.refused(INVALID, WEEK, days)
         # Refused before iterating: neither the mapping nor the subclasses were read.
         self.assertEqual(reads, [])
+
+        # Classifying `days` runs no caller code. A class whose metaclass overrides __hash__ or __eq__ is not
+        # recognised as a Mapping, even when registered: it is an ordinary iterable, read once. Repeated calls with the
+        # same object agree, whatever an earlier call left cached.
+        armed = [False]
+        hooks = []
+
+        class HashingMeta(type):
+            def __hash__(cls):
+                if armed[0]:
+                    hooks.append((cls.__name__, "__hash__"))
+                    raise ValueError(MARKER_TEXT)
+                return type.__hash__(cls)
+
+        class ComparingMeta(type):
+            __hash__ = type.__hash__
+
+            def __eq__(cls, other):
+                if armed[0]:
+                    hooks.append((cls.__name__, "__eq__"))
+                    raise ValueError(MARKER_TEXT)
+                return type.__eq__(cls, other)
+
+        class UnhashableMeta(type):
+            # Defining __eq__ alone sets __hash__ to None, so its classes cannot be hashed.
+            def __eq__(cls, other):
+                if armed[0]:
+                    hooks.append((cls.__name__, "__eq__"))
+                    raise ValueError(MARKER_TEXT)
+                return type.__eq__(cls, other)
+
+        class HashingRegistered(Unread, metaclass=HashingMeta):
+            pass
+
+        class HashingRegisteredChild(RegisteredParent, metaclass=HashingMeta):
+            pass
+
+        class ComparingRegistered(Unread, metaclass=ComparingMeta):
+            pass
+
+        class ComparingUnregistered(Unread, metaclass=ComparingMeta):
+            pass
+
+        class Unhashable(Unread, metaclass=UnhashableMeta):
+            pass
+
+        for cls in (HashingRegistered, ComparingRegistered):
+            collections.abc.Mapping.register(cls)
+        self.assertIsNone(vars(UnhashableMeta)["__hash__"])
+        expected = expected_range(WEEK, [])
+        for days in (
+            HashingRegistered(),
+            HashingRegisteredChild(),
+            ComparingRegistered(),
+            ComparingUnregistered(),
+            Unhashable(),
+        ):
+            for call in ("first", "second"):
+                with self.subTest(days=type(days).__name__, call=call):
+                    reads.clear()
+                    hooks.clear()
+                    armed[0] = True
+                    try:
+                        result = compose(WEEK, days)
+                    finally:
+                        armed[0] = False
+                    self.assert_types(result)
+                    self.assertEqual(result, expected)
+                    self.assertEqual(reads, [type(days).__name__])
+                    self.assertEqual(hooks, [])
 
     def test_publication_condition_containers_are_checked(self) -> None:
         spec = DaySpec(date(2026, 11, 23))

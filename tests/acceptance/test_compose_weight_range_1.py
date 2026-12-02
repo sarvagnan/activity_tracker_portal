@@ -13,6 +13,7 @@ identities, versions, and text prove that failures, tracebacks, and representati
 
 from __future__ import annotations
 
+import abc
 import collections
 import collections.abc
 import contextlib
@@ -2555,6 +2556,33 @@ class R4AcceptedInputs(Checks):
                     day_iterations.append("iter")
                 return iter([self])
 
+        # DEV-cwr-01 (the Operator's ruling of 2026-12-02): a class registered as a Mapping, directly or through a
+        # registered parent, whose metaclass keeps type's own __hash__ and __eq__, is a Mapping.
+        mapping_reads = []
+
+        class Unread:
+            """An empty iterable that records each read while the operation runs."""
+
+            def __iter__(self):
+                if ARMED[0]:
+                    mapping_reads.append(type(self).__name__)
+                return iter(())
+
+        class Registered(Unread):
+            pass
+
+        class RegisteredParent(Unread):
+            pass
+
+        class RegisteredChild(RegisteredParent):
+            pass
+
+        class RegisteredWithABCMeta(Unread, metaclass=abc.ABCMeta):
+            pass
+
+        for cls in (Registered, RegisteredParent, RegisteredWithABCMeta):
+            collections.abc.Mapping.register(cls)
+
         cases = [
             ("empty text", ""),
             ("text", "2026-01-15"),
@@ -2569,6 +2597,9 @@ class R4AcceptedInputs(Checks):
             ("mapping proxy", types.MappingProxyType({D: days[3]})),
             ("mapping", Lookup({D: days[3]})),
             ("empty mapping", Lookup({})),
+            ("registered mapping", Registered()),
+            ("mapping registered through its parent", RegisteredChild()),
+            ("registered mapping with ABCMeta", RegisteredWithABCMeta()),
             ("none", None),
             ("bare day", days[0]),
             ("iterable day", IterableDay(days[0].summary, ())),
@@ -2592,6 +2623,73 @@ class R4AcceptedInputs(Checks):
                 self.refused_before_range(INVALID, WEEK, given, armed=True)
         self.assertEqual([calls for calls in recorded if calls], [])
         self.assertEqual(day_iterations, [])
+        self.assertEqual(mapping_reads, [])
+
+        # Classifying `days` runs no caller code. A class whose metaclass overrides __hash__ or __eq__ is not
+        # recognised as a Mapping, even when registered: it is an ordinary iterable, read once. Repeated calls with the
+        # same object agree, whatever an earlier call left cached.
+        class HashingMeta(type):
+            def __hash__(cls):
+                if ARMED[0]:
+                    HOOK_CALLS.append((cls.__name__, "__hash__"))
+                    raise ValueError(MARKER_TEXT)
+                return type.__hash__(cls)
+
+        class ComparingMeta(type):
+            __hash__ = type.__hash__
+
+            def __eq__(cls, other):
+                if ARMED[0]:
+                    HOOK_CALLS.append((cls.__name__, "__eq__"))
+                    raise ValueError(MARKER_TEXT)
+                return type.__eq__(cls, other)
+
+        class UnhashableMeta(type):
+            # Defining __eq__ alone sets __hash__ to None, so its classes cannot be hashed.
+            def __eq__(cls, other):
+                if ARMED[0]:
+                    HOOK_CALLS.append((cls.__name__, "__eq__"))
+                    raise ValueError(MARKER_TEXT)
+                return type.__eq__(cls, other)
+
+        class HashingRegistered(Unread, metaclass=HashingMeta):
+            pass
+
+        class HashingRegisteredChild(RegisteredParent, metaclass=HashingMeta):
+            pass
+
+        class ComparingRegistered(Unread, metaclass=ComparingMeta):
+            pass
+
+        class ComparingUnregistered(Unread, metaclass=ComparingMeta):
+            pass
+
+        class Unhashable(Unread, metaclass=UnhashableMeta):
+            pass
+
+        for cls in (HashingRegistered, ComparingRegistered):
+            collections.abc.Mapping.register(cls)
+        self.assertIsNone(vars(UnhashableMeta)["__hash__"])
+        expected = expected_range(WEEK, [])
+        for name, given in (
+            ("registered, metaclass hash", HashingRegistered()),
+            ("registered through its parent, metaclass hash", HashingRegisteredChild()),
+            ("registered, metaclass equality", ComparingRegistered()),
+            ("unregistered, metaclass equality", ComparingUnregistered()),
+            ("unhashable metaclass", Unhashable()),
+        ):
+            for call in ("first", "second"):
+                with self.subTest(name, call=call):
+                    mapping_reads.clear()
+                    HOOK_CALLS.clear()
+                    ARMED[0] = True
+                    try:
+                        result = compose(WEEK, given)
+                    finally:
+                        ARMED[0] = False
+                    self.assertEqual(result, expected)
+                    self.assertEqual(mapping_reads, [type(given).__name__])
+                    self.assertEqual(HOOK_CALLS, [])
 
     def test_items_must_be_exact_range_days(self) -> None:
         week = week_fixtures()

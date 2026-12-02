@@ -13,6 +13,7 @@ that failures, tracebacks, and reprs carry no input.
 
 from __future__ import annotations
 
+import abc
 import collections
 import collections.abc
 import contextlib
@@ -2344,6 +2345,30 @@ class R4InputsAndExactTypes(Checks):
                 opened.append("len")
                 return 1
 
+        # DEV-csr-01 (the Operator's ruling of 2026-12-02): a class registered as a Mapping, directly or through a
+        # registered parent, whose metaclass keeps type's own __hash__ and __eq__, is a mapping.
+        class Unread:
+            """An empty iterable that records each read."""
+
+            def __iter__(self):
+                opened.append(type(self).__name__)
+                return iter(())
+
+        class Registered(Unread):
+            pass
+
+        class RegisteredParent(Unread):
+            pass
+
+        class RegisteredChild(RegisteredParent):
+            pass
+
+        class RegisteredWithABCMeta(Unread, metaclass=abc.ABCMeta):
+            pass
+
+        for cls in (Registered, RegisteredParent, RegisteredWithABCMeta):
+            collections.abc.Mapping.register(cls)
+
         refused = [
             ("empty str", ""),
             ("str", "measured"),
@@ -2356,6 +2381,9 @@ class R4InputsAndExactTypes(Checks):
             ("ordered dict", collections.OrderedDict()),
             ("mapping proxy", types.MappingProxyType({day: 1})),
             ("caller mapping", CallerMapping()),
+            ("registered mapping", Registered()),
+            ("mapping registered through its parent", RegisteredChild()),
+            ("registered mapping with ABCMeta", RegisteredWithABCMeta()),
             ("dict subclass", recording(dict)({day: 1})),
             ("str subclass", recording(str)("measured")),
             ("bytes subclass", recording(bytes)(b"\x01")),
@@ -2369,6 +2397,74 @@ class R4InputsAndExactTypes(Checks):
             with self.subTest(label):
                 self.refused_before_range_checks(INVALID, period, days)
         self.assertEqual(opened, [])
+
+        # Classifying `days` runs no caller code. A class whose metaclass overrides __hash__ or __eq__ is not
+        # recognised as a mapping, even when registered: it is an ordinary iterable, read once. Repeated calls with the
+        # same object agree, whatever an earlier call left cached.
+        armed = [False]
+        hooks = []
+
+        class HashingMeta(type):
+            def __hash__(cls):
+                if armed[0]:
+                    hooks.append((cls.__name__, "__hash__"))
+                    raise ValueError(MARKER_TEXT)
+                return type.__hash__(cls)
+
+        class ComparingMeta(type):
+            __hash__ = type.__hash__
+
+            def __eq__(cls, other):
+                if armed[0]:
+                    hooks.append((cls.__name__, "__eq__"))
+                    raise ValueError(MARKER_TEXT)
+                return type.__eq__(cls, other)
+
+        class UnhashableMeta(type):
+            # Defining __eq__ alone sets __hash__ to None, so its classes cannot be hashed.
+            def __eq__(cls, other):
+                if armed[0]:
+                    hooks.append((cls.__name__, "__eq__"))
+                    raise ValueError(MARKER_TEXT)
+                return type.__eq__(cls, other)
+
+        class HashingRegistered(Unread, metaclass=HashingMeta):
+            pass
+
+        class HashingRegisteredChild(RegisteredParent, metaclass=HashingMeta):
+            pass
+
+        class ComparingRegistered(Unread, metaclass=ComparingMeta):
+            pass
+
+        class ComparingUnregistered(Unread, metaclass=ComparingMeta):
+            pass
+
+        class Unhashable(Unread, metaclass=UnhashableMeta):
+            pass
+
+        for cls in (HashingRegistered, ComparingRegistered):
+            collections.abc.Mapping.register(cls)
+        self.assertIsNone(vars(UnhashableMeta)["__hash__"])
+        for label, days in (
+            ("registered, metaclass hash", HashingRegistered()),
+            ("registered through its parent, metaclass hash", HashingRegisteredChild()),
+            ("registered, metaclass equality", ComparingRegistered()),
+            ("unregistered, metaclass equality", ComparingUnregistered()),
+            ("unhashable metaclass", Unhashable()),
+        ):
+            for call in ("first", "second"):
+                with self.subTest(label, call=call):
+                    opened.clear()
+                    hooks.clear()
+                    armed[0] = True
+                    try:
+                        result = compose_steps_range(period=period, days=days)
+                    finally:
+                        armed[0] = False
+                    self.check_result(result, period, [])
+                    self.assertEqual(opened, [type(days).__name__])
+                    self.assertEqual(hooks, [])
 
     def test_inputs_must_have_exact_types(self) -> None:
         period, givens = base_range()
