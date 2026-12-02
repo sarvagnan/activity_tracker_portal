@@ -453,9 +453,27 @@ After Gate A, the executable pack adds:
 - Representation independence: the suite renders published values through their public dataclass fields only. It relies on no dependency's `repr`, `vars()`, `__all__`, slots, private constructor signature, `__new__`, or internal call order; it checks the published vocabulary by its documented constant names. The suite replaces no dependency class. Its only replacements are the function `range_summary_contract.summarize_range`, the function `hashlib.sha256`, and, in `test_body_reader_uses_no_summary_contract_helpers`, the documented `summary_contract` functions, each restored after the call.
 - Not pinned: whether `days` with a hostile `__getattribute__` is touched before it is refused, since phase one may run caller code; any duration (R13).
 
-@@RED@@
+**RED, against the stub.**
+- 9 of the 60 tests pass, because they read only the contract, the effects declaration, the scope map, the constants, the dataclasses, which they build directly, or the Interface's public names:
+  - the three R1 tests;
+  - both R3 tests;
+  - `test_values_are_frozen`, `test_sleep_range_fields_are_exact`, `test_reprs_carry_no_dates_or_health_values`, and `test_no_public_name_offers_bytes_mean_or_score`.
+- The other 51 fail, with 1,099 failing entries, counting subtests: 1,063 errors and 36 failures, and no skips. Every one comes from the stub's `NotImplementedError("compose-sleep-range@1")`:
+  - the 1,063 errors are the `NotImplementedError` itself;
+  - the 36 failures are the subtests of `test_process_control_propagates`, which catches any exception and finds a `NotImplementedError` where it expects the very `KeyboardInterrupt`, `SystemExit`, or `GeneratorExit`, or subclass of one, that it raised.
 
-@@PASSABILITY@@
+**Passability.** A throwaway reference implementation, kept outside the repository, passes all 60 tests with no skips. Every behavioural fault tried fails the bound suite:
+- the approver's 113 behavioural faults from rounds 3 to 6;
+- 77 of the drafter's 101 faults. The other 24 are source-hygiene faults. `tests/governance/test_compose_source_hygiene.py` refuses 23 of them; the review log names the one it does not.
+
+Conforming and idiomatic implementations pass, among them:
+- the approver's independent implementations from rounds 3 to 6;
+- `hashlib.sha256` looked up at call time or bound at import, and a `RangeDay` that takes a digest during its own construction;
+- slotted dataclasses, exact-type dispatch through a table, and local names that shadow a module name;
+- private refusals with one- or two-argument constructors or allocators, or based on `OSError`;
+- the published `RangeSummaryFailure`, and a compatible one whose constructor requires a string or which keeps `failure` in a slot.
+
+Implementations whose private exception classes fail the fixture prerequisite (Refinements, plain exception classes), such as a private refusal that refuses subclassing or a private signal derived from `ExceptionGroup`, fail by design. So do suites run against hypothetical rewrites of the published `RangeSummaryFailure` whose `failure` is a read-only property, absent, validated by its setter, kept after deletion, or raising from its getter or deleter. Other non-plain designs, such as a private refusal with its own `args` property, may pass the suite, so implementation review enforces the requirement for them. The review log lists the examples.
 
 Gate B's round-by-round history, replay ledgers, and earlier counts are in the unbound review log, `docs/governance/reviews/compose-sleep-range-1-gateb-log.md`.
 
