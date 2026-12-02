@@ -13,7 +13,30 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 EXTENSIONS = {".ts", ".tsx", ".js", ".cjs", ".mjs"}
-GENERATED = {"node_modules", "android", "ios", "build", "dist", ".cache", ".expo"}
+GENERATED_ROOTS = {
+    "sender/.cache",
+    "sender/build",
+    "sender/dist",
+    "sender/app/android",
+    "sender/app/ios",
+    "sender/app/build",
+    "sender/app/dist",
+    "sender/app/.expo",
+    "sender/protocol/build",
+    "sender/protocol/dist",
+}
+
+
+def is_generated(name: str) -> bool:
+    parts = Path(name).parts
+    return (
+        "node_modules" in parts[1:-1]
+        or any(name.startswith(directory + "/") for directory in GENERATED_ROOTS)
+        or (
+            parts[:3] == ("sender", "app", "modules")
+            and parts[4:6] in (("android", "build"), ("ios", "build"))
+        )
+    )
 
 
 def git_sources(root: Path) -> set[str]:
@@ -28,7 +51,7 @@ def git_sources(root: Path) -> set[str]:
         if raw
         and (name := os.fsdecode(raw)).startswith("sender/")
         and Path(name).suffix in EXTENSIONS
-        and not GENERATED.intersection(Path(name).parts[1:-1])
+        and not is_generated(name)
     }
 
 
@@ -99,7 +122,7 @@ class SenderLintExclusionsTest(unittest.TestCase):
             if (name := Path(line)).is_absolute()
             and name.is_relative_to(ROOT / "sender")
             and name.suffix in EXTENSIONS
-            and not GENERATED.intersection(name.relative_to(ROOT).parts[1:-1])
+            and not is_generated(name.relative_to(ROOT).as_posix())
         }
         # Preserve the old app test coverage; the protocol's frozen test was
         # never in the Expo project and uses a different Node-only type context.
@@ -124,7 +147,13 @@ class SenderLintExclusionsTest(unittest.TestCase):
         )
         self.assertFalse(lint.get("options", {}).get("typeAware", False))
         tsconfig = json.loads((ROOT / "sender/tsconfig.json").read_text())
-        self.assertEqual(set(tsconfig["exclude"]), {f"**/{name}/**" for name in GENERATED})
+        self.assertEqual(
+            set(tsconfig["exclude"]),
+            {"**/node_modules/**", "app/modules/*/android/build/**", "app/modules/*/ios/build/**"}
+            | {name.removeprefix("sender/") + "/**" for name in GENERATED_ROOTS},
+        )
+        self.assertFalse(tsconfig["compilerOptions"]["noCheck"])
+        self.assertTrue(tsconfig["compilerOptions"]["noEmit"])
         self.assertTrue(tsconfig["compilerOptions"]["checkJs"])
         self.assertTrue(tsconfig["compilerOptions"]["strict"])
         app = json.loads((ROOT / "sender/app/package.json").read_text())

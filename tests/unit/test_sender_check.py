@@ -81,10 +81,19 @@ class SenderCheckTest(unittest.TestCase):
         self.assert_bad_source_checked("sender/app/line\nbreak.ts")
 
     def test_discovery_excludes_only_generated_directories_and_exact_bound_paths(self) -> None:
-        kept = {"sender/other.js", "sender/app/bound.ts.extra.ts", "sender/protocol/src/index.ts"}
-        for name in kept | {
-            f"sender/app/{directory}/out.ts" for directory in sender_check.GENERATED_DIRECTORIES
-        }:
+        kept = {
+            "sender/other.js",
+            "sender/app/bound.ts.extra.ts",
+            "sender/protocol/src/index.ts",
+            "sender/app/src/android/platform-name.ts",
+            "sender/app/src/ios/platform-name.ts",
+            "sender/app/src/build/authored.ts",
+        }
+        generated = {f"{directory}/out.ts" for directory in sender_check.GENERATED_ROOTS} | {
+            "sender/app/modules/example/android/build/generated/out.ts",
+            "sender/app/modules/example/ios/build/generated/out.ts",
+        }
+        for name in kept | generated:
             # node_modules is shared tool installation, never write into it.
             if "/node_modules/" not in name:
                 self.bad_source(name)
@@ -154,3 +163,63 @@ class SenderCheckTest(unittest.TestCase):
                 result = run_checker(self.root, "oxlint")
                 self.assertEqual(result.returncode, 2, result.stdout)
                 self.assertIn("Competing Oxc environment overrides", result.stdout)
+
+    def compiler_project(self, inherited_options: dict[str, object] | None = None) -> None:
+        shutil.copyfile(ROOT / "sender/tsconfig.json", self.root / "sender/tsconfig.json")
+        (self.root / "sender/app/tsconfig.json").write_text(
+            json.dumps(
+                {
+                    "compilerOptions": {
+                        "types": ["node"],
+                        "lib": ["esnext"],
+                        **(inherited_options or {}),
+                    }
+                }
+            )
+        )
+        (self.root / "sender/scripts").mkdir()
+        shutil.copyfile(
+            ROOT / "sender/scripts/check-declarations.cjs",
+            self.root / "sender/scripts/check-declarations.cjs",
+        )
+
+    def test_semantic_error_fails_even_with_inherited_no_check(self) -> None:
+        self.compiler_project({"noCheck": True, "noEmit": False})
+        # Remove the local setting too, so this actually exercises inherited noCheck.
+        config_path = self.root / "sender/tsconfig.json"
+        config = json.loads(config_path.read_text())
+        del config["compilerOptions"]["noCheck"]
+        del config["compilerOptions"]["noEmit"]
+        config_path.write_text(json.dumps(config))
+        source = self.bad_source("sender/app/src/semantic-error.ts")
+        source.write_text('export const value: number = "wrong";\n')
+        checked = run_checker(self.root, "tsc", "--noCheck", "true", "--noEmit", "false")
+        self.assertNotEqual(checked.returncode, 0, checked.stdout)
+        self.assertIn("TS2322", checked.stdout)
+        effective, _ = json.JSONDecoder().raw_decode(checked.stdout)
+        self.assertFalse(effective["compilerOptions"]["noCheck"])
+        self.assertTrue(effective["compilerOptions"]["noEmit"])
+        self.assertFalse(source.with_suffix(".js").exists())
+
+    def test_authored_platform_directory_is_checked_by_all_tools(self) -> None:
+        name = "sender/app/src/android/platform-name.ts"
+        self.assert_bad_source_checked(name)
+        self.compiler_project()
+        source = self.root / name
+        source.write_text('export const platform: number = "android";\n')
+        checked = run_checker(self.root, "tsc")
+        self.assertNotEqual(checked.returncode, 0, checked.stdout)
+        self.assertIn("TS2322", checked.stdout)
+        self.assertIn("platform-name.ts", checked.stdout)
+
+    def test_project_declaration_body_is_checked(self) -> None:
+        self.compiler_project({"skipLibCheck": True})
+        source = self.bad_source("sender/app/src/bridge-contract.d.ts")
+        source.write_text("export declare const bridge: MissingBridgeContract;\n")
+        checked = run_checker(self.root, "tsc")
+        self.assertNotEqual(checked.returncode, 0, checked.stdout)
+        self.assertIn("TS2304", checked.stdout)
+        self.assertIn("bridge-contract.d.ts", checked.stdout)
+        source.write_text("export declare const bridge: string;\n")
+        checked = run_checker(self.root, "tsc")
+        self.assertEqual(checked.returncode, 0, checked.stdout)

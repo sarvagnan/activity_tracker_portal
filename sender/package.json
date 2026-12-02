@@ -12,7 +12,7 @@
     "protocol"
   ],
   "scripts": {
-    "typecheck": "tsc --noEmit --project tsconfig.json",
+    "typecheck": "tsc --noEmit --noCheck false --project tsconfig.json && node scripts/check-declarations.cjs",
     "test": "npm run test --workspaces",
     "prebuild": "npm run prebuild --workspace @activity-tracker-portal/sender",
     "test:kotlin": "./scripts/gradle.sh :health-connect:testDebugUnitTest :installation-key:testDebugUnitTest :background-scheduling:testDebugUnitTest",

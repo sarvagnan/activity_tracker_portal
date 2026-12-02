@@ -10,7 +10,30 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 EXTENSIONS = {".ts", ".tsx", ".js", ".cjs", ".mjs"}
-GENERATED_DIRECTORIES = {"node_modules", "android", "ios", "build", "dist", ".cache", ".expo"}
+GENERATED_ROOTS = {
+    "sender/.cache",
+    "sender/build",
+    "sender/dist",
+    "sender/app/android",
+    "sender/app/ios",
+    "sender/app/build",
+    "sender/app/dist",
+    "sender/app/.expo",
+    "sender/protocol/build",
+    "sender/protocol/dist",
+}
+
+
+def is_generated(name: str) -> bool:
+    parts = Path(name).parts
+    return (
+        "node_modules" in parts[1:-1]
+        or any(name.startswith(directory + "/") for directory in GENERATED_ROOTS)
+        or (
+            parts[:3] == ("sender", "app", "modules")
+            and parts[4:6] in (("android", "build"), ("ios", "build"))
+        )
+    )
 
 
 def eligible_sender_files(root: Path, exclusions: list[str]) -> list[str]:
@@ -26,7 +49,7 @@ def eligible_sender_files(root: Path, exclusions: list[str]) -> list[str]:
         for name in inventory
         if Path(name).parts[0] == "sender"
         and Path(name).suffix in EXTENSIONS
-        and not GENERATED_DIRECTORIES.intersection(Path(name).parts[1:-1])
+        and not is_generated(name)
         and name not in exclusions
     )
 
@@ -82,9 +105,35 @@ def main(arguments: list[str] | None = None) -> int:
         return 2
     binary = str(ROOT / "sender/node_modules/.bin" / tool)
     if tool == "tsc":
+        # Command-line policy wins over every inherited tsconfig (and caller flag).
+        command = [
+            binary,
+            "--project",
+            str(ROOT / "sender/tsconfig.json"),
+            *arguments,
+            "--noCheck",
+            "false",
+            "--noEmit",
+            "true",
+        ]
+        effective = subprocess.run(
+            [*command, "--showConfig"], cwd=ROOT, check=False, capture_output=True, text=True
+        )
+        print(effective.stdout, end="", flush=True)
+        if effective.returncode:
+            print(effective.stderr, end="", file=sys.stderr)
+            return effective.returncode
+        options = json.loads(effective.stdout)["compilerOptions"]
+        if options.get("noCheck") or options.get("noEmit") is not True:
+            print("Sender verification requires noCheck=false and noEmit=true", file=sys.stderr)
+            return 2
         # tsc also reads the bound tests previously covered by the app project.
+        checked = subprocess.run(command, cwd=ROOT, check=False)
+        if checked.returncode or "--listFilesOnly" in arguments:
+            return checked.returncode
+        # Expo skips dependency declarations; the companion pass checks our own.
         return subprocess.run(
-            [binary, "--project", str(ROOT / "sender/tsconfig.json"), *arguments],
+            ["node", str(ROOT / "sender/scripts/check-declarations.cjs")],
             cwd=ROOT,
             check=False,
         ).returncode

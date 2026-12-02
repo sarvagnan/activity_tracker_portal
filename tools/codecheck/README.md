@@ -54,8 +54,11 @@ first. The Python CI job installs those dependencies before running the complete
 manifest, keeping Python and Sender coverage governance together.
 
 `tools/sender_check.py` passes explicit Git-derived `.ts`, `.tsx`, `.js`, `.cjs`
-and `.mjs` paths to both Oxc tools. Generated `node_modules`, `android`, `ios`,
-`build`, `dist`, `.cache` and `.expo` directories are outside the source set.
+and `.mjs` paths to both Oxc tools. Dependencies under `node_modules` and the
+anchored generated roots in `sender/tsconfig.json` are outside the source set:
+Expo's `app/android`, `app/ios` and `app/.expo`, Sender's `.cache`, workspace
+`build`/`dist` outputs, and native module `android/build` and `ios/build` outputs.
+Authored platform directories such as `app/src/android` remain checked.
 The permanent exact-path list `sender/codecheck-bound-exclusions.json` protects
 published Sender acceptance bytes; Sender packs will not be rebound for this
 lint migration. Governance derives that list from the Vouch object store and
@@ -81,3 +84,13 @@ only JS/TS paths are ever passed to it. The Sender compiler project adds strict
 `checkJs` for Expo plugins, protocol sources and scripts while retaining the
 previous app and bound app-test coverage. Governance fails if a new unbound
 Git-visible Sender source is missing from that project.
+
+The adapter prints `tsc --showConfig` and forces `noCheck: false` and
+`noEmit: true` on the command line, regardless of inherited config settings.
+Expo's `skipLibCheck` remains enabled for dependency declarations: disabling it
+exposes conflicting React Native/DOM/Node globals and missing upstream `xcode`
+types with the pinned dependencies. `sender/scripts/check-declarations.cjs`
+therefore builds the same project with `skipLibCheck: false` and explicitly
+requests syntactic and semantic diagnostics for every project-owned declaration
+file, including imported declarations. Dependency declaration diagnostics are
+outside this companion pass. Both codecheck and `npm run typecheck` run it.

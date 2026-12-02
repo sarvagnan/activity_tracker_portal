@@ -4,7 +4,9 @@
     "allowJs": true,
     "checkJs": true,
     "strict": true,
-    "noEmit": true
+    "noEmit": true,
+    "noCheck": false,
+    "skipLibCheck": true
   },
   "include": [
     "app/**/*",
@@ -13,11 +15,17 @@
   ],
   "exclude": [
     "**/node_modules/**",
-    "**/android/**",
-    "**/ios/**",
-    "**/build/**",
-    "**/dist/**",
-    "**/.cache/**",
-    "**/.expo/**"
+    ".cache/**",
+    "app/.expo/**",
+    "app/android/**",
+    "app/build/**",
+    "app/dist/**",
+    "app/ios/**",
+    "build/**",
+    "dist/**",
+    "protocol/build/**",
+    "protocol/dist/**",
+    "app/modules/*/android/build/**",
+    "app/modules/*/ios/build/**"
   ]
 }

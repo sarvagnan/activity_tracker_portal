@@ -20,15 +20,18 @@ const developmentNetworkSecurityConfig = networkSecurityConfig.replace(
   '<base-config cleartextTrafficPermitted="true" />',
 );
 
-/** @param {import("expo/config").ExpoConfig} config */
+/** @param {any} config */
 module.exports = function withPortalNetworkSecurity(config) {
-  config = withAndroidManifest(config, (modConfig) => {
-    const application = modConfig.modResults.manifest.application?.[0];
-    if (!application) throw new Error("Portal network security requires an Android application");
-    application.$["android:networkSecurityConfig"] = "@xml/network_security_config";
-    return modConfig;
-  });
-  return withDangerousMod(config, [
+  config = withAndroidManifest(
+    /** @type {import("expo/config").ExpoConfig} */ (config),
+    (modConfig) => {
+      const application = modConfig.modResults.manifest.application?.[0];
+      if (!application) throw new Error("Portal network security requires an Android application");
+      application.$["android:networkSecurityConfig"] = "@xml/network_security_config";
+      return modConfig;
+    },
+  );
+  return withDangerousMod(/** @type {import("expo/config").ExpoConfig} */ (config), [
     "android",
     async (modConfig) => {
       for (const sourceSet of ["main", "debug", "debugOptimized"]) {
