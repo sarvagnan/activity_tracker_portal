@@ -5,8 +5,14 @@ export async function refreshAroundForeground(
   checkPermissions: () => Promise<unknown>,
 ): Promise<void> {
   // The async wrapper also isolates synchronous throws so every observation starts.
-  const observe = async (check: () => Promise<unknown>) => { await check(); };
+  // oxlint-disable-next-line unicorn/consistent-function-scoping -- Keep this helper in its existing allocation scope; lint setup must preserve runtime structure.
+  const observe = async (check: () => Promise<unknown>) => {
+    await check();
+  };
   void Promise.allSettled([observe(refresh), observe(checkPermissions)]);
-  try { await foreground(); }
-  finally { await Promise.all([observe(refresh), observe(checkPermissions)]); }
+  try {
+    await foreground();
+  } finally {
+    await Promise.all([observe(refresh), observe(checkPermissions)]);
+  }
 }

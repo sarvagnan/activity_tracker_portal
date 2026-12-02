@@ -18,7 +18,9 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
-      - name: Check Python with codecheck
+      - name: Install pinned Sender dependencies for codecheck
+        run: npm ci --prefix sender
+      - name: Check Python and Sender with codecheck
         env:
           PYTHONDONTWRITEBYTECODE: "1"
           NO_COLOR: "1"

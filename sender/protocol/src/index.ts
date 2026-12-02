@@ -82,7 +82,12 @@ function utf8Encode(text: string): Uint8Array {
     } else if (code < 0x10000) {
       bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
     } else {
-      bytes.push(0xf0 | (code >> 18), 0x80 | ((code >> 12) & 0x3f), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+      bytes.push(
+        0xf0 | (code >> 18),
+        0x80 | ((code >> 12) & 0x3f),
+        0x80 | ((code >> 6) & 0x3f),
+        0x80 | (code & 0x3f),
+      );
     }
   }
   return Uint8Array.from(bytes);
@@ -141,13 +146,14 @@ function utf8Decode(bytes: Uint8Array): string {
 // SHA-256 and hexadecimal
 
 const ROUND_CONSTANTS = new Uint32Array([
-  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01,
-  0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
-  0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
-  0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08,
-  0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
-  0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+  0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+  0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+  0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+  0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+  0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+  0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+  0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ]);
 
 function rotateRight(value: number, bits: number): number {
@@ -263,7 +269,16 @@ function parseJson(text: string): unknown {
       result += text.slice(chunkStart, index);
       const escape = text[index + 1];
       index += 2;
-      const simple: Record<string, string> = { '"': '"', "\\": "\\", "/": "/", b: "\b", f: "\f", n: "\n", r: "\r", t: "\t" };
+      const simple: Record<string, string> = {
+        '"': '"',
+        "\\": "\\",
+        "/": "/",
+        b: "\b",
+        f: "\f",
+        n: "\n",
+        r: "\r",
+        t: "\t",
+      };
       if (escape !== undefined && Object.prototype.hasOwnProperty.call(simple, escape)) {
         result += simple[escape];
       } else if (escape === "u") {
@@ -300,7 +315,12 @@ function parseJson(text: string): unknown {
       }
     }
     const following = text[index];
-    if (following === "." || following === "e" || following === "E" || (following >= "0" && following <= "9")) {
+    if (
+      following === "." ||
+      following === "e" ||
+      following === "E" ||
+      (following >= "0" && following <= "9")
+    ) {
       malformed();
     }
     const token = text.slice(start, index);
@@ -347,7 +367,12 @@ function parseJson(text: string): unknown {
         }
         index++;
         const value = parseValue(depth + 1);
-        Object.defineProperty(result, key, { value, enumerable: true, writable: true, configurable: true });
+        Object.defineProperty(result, key, {
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
         skipWhitespace();
         if (text[index] === ",") {
           index++;
@@ -419,6 +444,7 @@ function canonicalText(value: unknown): string {
     return `[${value.map(canonicalText).join(",")}]`;
   }
   const object = value as Message;
+  // oxlint-disable-next-line unicorn/no-array-sort -- Preserve the existing in-place sort and array identity on the pinned Sender runtime.
   const keys = Object.keys(object).sort();
   return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalText(object[key])}`).join(",")}}`;
 }
@@ -431,7 +457,8 @@ function isObject(value: unknown): value is Message {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-const isCount: Validator = (value) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+const isCount: Validator = (value) =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const isPositive: Validator = (value) => isCount(value) && (value as number) >= 1;
 const isBoolean: Validator = (value) => typeof value === "boolean";
 
@@ -451,7 +478,9 @@ const isBase64 = pattern(
   /^(?:(?:[A-Za-z0-9+/]{4})+|(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/][AQgw]==|[A-Za-z0-9+/]{2}[AEIMQUYcgkosw048]=))$/,
 );
 const isEnrollmentCode = pattern(/^[A-Z2-7]{16}$/);
-const isPortalUrl = pattern(/^https?:\/\/[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[0-9]{1,5})?$/);
+const isPortalUrl = pattern(
+  /^https?:\/\/[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[0-9]{1,5})?$/,
+);
 const TIMESTAMP =
   /^([0-9]{4})-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\.[0-9]{3}Z$/;
 
@@ -486,7 +515,10 @@ const isSourceIdentity: Validator = (value) => {
 };
 
 function isAscending(values: unknown[]): boolean {
-  return values.every((value, index) => index === 0 || (values[index - 1] as number | string) < (value as number | string));
+  return values.every(
+    (value, index) =>
+      index === 0 || (values[index - 1] as number | string) < (value as number | string),
+  );
 }
 
 const isVersionList: Validator = (value) =>
@@ -496,7 +528,11 @@ function hasOwn(object: object, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(object, key);
 }
 
-function hasFields(value: unknown, required: Record<string, Validator>, optional: Record<string, Validator> = {}): boolean {
+function hasFields(
+  value: unknown,
+  required: Record<string, Validator>,
+  optional: Record<string, Validator> = {},
+): boolean {
   if (!isObject(value)) {
     return false;
   }
@@ -526,7 +562,17 @@ const isItem: Validator = (value) => {
   return hasFields(value, { kind: oneOf("retraction"), source_identity: isSourceIdentity });
 };
 
-const OUTCOMES = ["not-due", "no-change", "progressed", "completed", "deferred", "blocked", "not-permitted", "failed", "interrupted"];
+const OUTCOMES = [
+  "not-due",
+  "no-change",
+  "progressed",
+  "completed",
+  "deferred",
+  "blocked",
+  "not-permitted",
+  "failed",
+  "interrupted",
+];
 const REASON_REQUIRED = ["deferred", "blocked", "failed"];
 const REASON_OPTIONAL = ["progressed", "interrupted"];
 const REASONS = [
@@ -543,7 +589,13 @@ const REASONS = [
 ];
 
 const isTypeStatus: Validator = (value) => {
-  if (!hasFields(value, { record_type: isRecordType, outcome: oneOf(...OUTCOMES), source_data_staged: isBoolean }, { reason: oneOf(...REASONS) })) {
+  if (
+    !hasFields(
+      value,
+      { record_type: isRecordType, outcome: oneOf(...OUTCOMES), source_data_staged: isBoolean },
+      { reason: oneOf(...REASONS) },
+    )
+  ) {
     return false;
   }
   const status = value as Message;
@@ -554,7 +606,9 @@ const isTypeStatus: Validator = (value) => {
 };
 
 const isTypeStatuses: Validator = (value) =>
-  Array.isArray(value) && value.every(isTypeStatus) && isAscending(value.map((item) => (item as Message).record_type));
+  Array.isArray(value) &&
+  value.every(isTypeStatus) &&
+  isAscending(value.map((item) => (item as Message).record_type));
 
 const DELIVERY_BLOCK_FAILURES = [
   "malformed-message",
@@ -573,7 +627,10 @@ const DELIVERY_BLOCK_FAILURES = [
   "completion-sequence-gap",
 ];
 
-const COMMON: Record<string, Validator> = { wire_version: (value) => value === 1, kind: (value) => typeof value === "string" };
+const COMMON: Record<string, Validator> = {
+  wire_version: (value) => value === 1,
+  kind: (value) => typeof value === "string",
+};
 const OUTBOX: Record<string, Validator> = {
   ...COMMON,
   sender_installation: isUuid,
@@ -591,8 +648,24 @@ const COMPLETION: Record<string, Validator> = {
 };
 
 const KINDS: Record<string, [Record<string, Validator>, Record<string, Validator>]> = {
-  "enrollment-offer": [{ ...COMMON, enrollment_code: isEnrollmentCode, portal_url: isPortalUrl, expires_at: isTimestamp }, {}],
-  "enrollment-confirmation": [{ ...COMMON, enrollment_code: isEnrollmentCode, sender_installation: isUuid, fingerprint: isSha256 }, {}],
+  "enrollment-offer": [
+    {
+      ...COMMON,
+      enrollment_code: isEnrollmentCode,
+      portal_url: isPortalUrl,
+      expires_at: isTimestamp,
+    },
+    {},
+  ],
+  "enrollment-confirmation": [
+    {
+      ...COMMON,
+      enrollment_code: isEnrollmentCode,
+      sender_installation: isUuid,
+      fingerprint: isSha256,
+    },
+    {},
+  ],
   "capability-advertisement": [
     {
       ...COMMON,
@@ -635,8 +708,14 @@ const KINDS: Record<string, [Record<string, Validator>, Record<string, Validator
     },
     { elapsed_ms: isCount },
   ],
-  "delivery-receipt": [{ ...COMMON, sender_installation: isUuid, sequence: isPositive, message_sha256: isSha256 }, {}],
-  "retryable-failure": [{ ...COMMON, reason: oneOf("storage-reserve-exhausted", "temporarily-unavailable") }, {}],
+  "delivery-receipt": [
+    { ...COMMON, sender_installation: isUuid, sequence: isPositive, message_sha256: isSha256 },
+    {},
+  ],
+  "retryable-failure": [
+    { ...COMMON, reason: oneOf("storage-reserve-exhausted", "temporarily-unavailable") },
+    {},
+  ],
   "delivery-block": [
     { ...COMMON, failure: oneOf(...DELIVERY_BLOCK_FAILURES), message_sha256: isSha256 },
     { sender_installation: isUuid, sequence: isPositive },
@@ -645,7 +724,11 @@ const KINDS: Record<string, [Record<string, Validator>, Record<string, Validator
 
 /** Apply decoding steps 2 to 4 to a parsed value. */
 function validate(value: unknown): Message {
-  if (!isObject(value) || typeof value.wire_version !== "number" || !Number.isInteger(value.wire_version)) {
+  if (
+    !isObject(value) ||
+    typeof value.wire_version !== "number" ||
+    !Number.isInteger(value.wire_version)
+  ) {
     return malformed();
   }
   if (value.wire_version !== 1) {
@@ -659,7 +742,10 @@ function validate(value: unknown): Message {
   if (!hasFields(value, required, optional)) {
     return malformed();
   }
-  if (kind === "enrollment-confirmation" && value.fingerprint !== installationFingerprint(value.sender_installation as string)) {
+  if (
+    kind === "enrollment-confirmation" &&
+    value.fingerprint !== installationFingerprint(value.sender_installation as string)
+  ) {
     return malformed();
   }
   if (kind === "delivery-block" && "sender_installation" in value !== "sequence" in value) {
@@ -704,6 +790,7 @@ export function chainStart(cycleId: string): string {
 }
 
 /** Return the fragment-chain value after one fragment. */
+// oxlint-disable-next-line no-shadow -- Preserve the published parameter name and protocol interface.
 export function chainNext(previousChain: string, messageSha256: string): string {
   const joined = new Uint8Array(64);
   joined.set(fromSha256Hex(previousChain));
@@ -711,7 +798,13 @@ export function chainNext(previousChain: string, messageSha256: string): string 
   return toHex(sha256(joined));
 }
 
-function fragmentValue(page: PageInput, sequence: number, fragmentIndex: number, previousChain: string, items: Message[]): Message {
+function fragmentValue(
+  page: PageInput,
+  sequence: number,
+  fragmentIndex: number,
+  previousChain: string,
+  items: Message[],
+): Message {
   return {
     wire_version: 1,
     kind: "ingest-batch",
@@ -754,7 +847,9 @@ export function partitionPage(page: PageInput): Partition {
     if (count === 0 && next < items.length) {
       throw new ProtocolRefusal("indivisible-record-limit-exceeded");
     }
-    const bytes = encodeMessage(fragmentValue(page, sequence, fragmentIndex, chain, items.slice(next, next + count)));
+    const bytes = encodeMessage(
+      fragmentValue(page, sequence, fragmentIndex, chain, items.slice(next, next + count)),
+    );
     fragments.push(bytes);
     chain = chainNext(chain, messageSha256(bytes));
     sequence++;
@@ -786,8 +881,10 @@ export function interpretResponse(sent: SentMessage, response: Uint8Array): Resp
     return { outcome: "retryable", failure: message.reason as string };
   }
   if (message.kind === "delivery-block") {
-    const identified = !("sequence" in message) ||
-      (message.sender_installation === sent.sender_installation && message.sequence === sent.sequence);
+    const identified =
+      !("sequence" in message) ||
+      (message.sender_installation === sent.sender_installation &&
+        message.sequence === sent.sequence);
     if (message.message_sha256 === sent.message_sha256 && identified) {
       return { outcome: "block", failure: message.failure as string };
     }

@@ -12,11 +12,15 @@
     "protocol"
   ],
   "scripts": {
-    "typecheck": "npm run typecheck --workspace @activity-tracker-portal/sender",
+    "typecheck": "python3 ../tools/sender_check.py tsc",
     "test": "npm run test --workspaces",
     "prebuild": "npm run prebuild --workspace @activity-tracker-portal/sender",
     "test:kotlin": "./scripts/gradle.sh :health-connect:testDebugUnitTest :installation-key:testDebugUnitTest :background-scheduling:testDebugUnitTest",
     "build:android": "./scripts/gradle.sh :app:assembleDebug",
     "sign:android": "./scripts/sign-debug-apk.sh"
+  },
+  "devDependencies": {
+    "oxfmt": "0.81.0",
+    "oxlint": "1.96.0"
   }
 }

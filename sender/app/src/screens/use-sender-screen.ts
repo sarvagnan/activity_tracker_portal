@@ -3,7 +3,10 @@ import { AppState } from "react-native";
 import { expoSender } from "../shell/expo-sender.ts";
 import { startForegroundLifecycle } from "../shell/foreground-lifecycle.ts";
 import { requestSenderNotificationPermission } from "../background/react-native-notification-permission.ts";
-import { nativeHealthPermissions, SENDER_HEALTH_PERMISSIONS } from "../native-health-permissions.ts";
+import {
+  nativeHealthPermissions,
+  SENDER_HEALTH_PERMISSIONS,
+} from "../native-health-permissions.ts";
 import type { SenderShell, ShellRunResult } from "../shell/compose-sender.ts";
 import type { ShellFailure } from "../shell/failure-observation.ts";
 import { resetAcknowledgement, senderScreenModel, typedOffer } from "./sender-screen-model.ts";
@@ -20,7 +23,10 @@ export function useSenderScreen() {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [snapshot, setSnapshot] = useState<{
-    status: EnrollmentState | undefined; conditions: ConditionsState; failure: ShellFailure | null; sync: ShellRunResult | null;
+    status: EnrollmentState | undefined;
+    conditions: ConditionsState;
+    failure: ShellFailure | null;
+    sync: ShellRunResult | null;
   }>({ status: undefined, conditions: [], failure: null, sync: null });
   const [permission, setPermission] = useState<PermissionState>("unknown");
   const mounted = useRef(true);
@@ -38,27 +44,56 @@ export function useSenderScreen() {
       setAcknowledgedLoss(false);
       setPortalRetired(false);
     }
-    setSnapshot({ status, conditions, failure: shell.latestFailure(), sync: shell.latestSyncResult() });
+    setSnapshot({
+      status,
+      conditions,
+      failure: shell.latestFailure(),
+      sync: shell.latestSyncResult(),
+    });
   }
   async function checkPermissions(request = false) {
     const version = ++permissionVersion.current;
     try {
-      const state = await checkHealthPermissions(nativeHealthPermissions(), SENDER_HEALTH_PERMISSIONS, request);
+      const state = await checkHealthPermissions(
+        nativeHealthPermissions(),
+        SENDER_HEALTH_PERMISSIONS,
+        request,
+      );
       if (mounted.current && version === permissionVersion.current) setPermission(state);
-    } catch { if (mounted.current && version === permissionVersion.current) setPermission("failed"); }
+    } catch {
+      if (mounted.current && version === permissionVersion.current) setPermission("failed");
+    }
   }
   useEffect(() => {
     mounted.current = true;
     let permissionRequested = false;
-    const stop = startForegroundLifecycle(AppState, async () => {
-      if (!permissionRequested) {
-        permissionRequested = true;
-        try { await requestSenderNotificationPermission(); } catch { /* Existing scheduling retries later. */ }
-      }
-      const shell = await expoSender();
-      await refreshAroundForeground(() => shell.foreground(), () => refresh(shell), () => checkPermissions());
-    }, () => { if (mounted.current) setNotice("Sender could not start sync."); });
-    return () => { mounted.current = false; stop(); };
+    const stop = startForegroundLifecycle(
+      AppState,
+      async () => {
+        if (!permissionRequested) {
+          permissionRequested = true;
+          try {
+            await requestSenderNotificationPermission();
+          } catch {
+            /* Existing scheduling retries later. */
+          }
+        }
+        const shell = await expoSender();
+        await refreshAroundForeground(
+          () => shell.foreground(),
+          () => refresh(shell),
+          () => checkPermissions(),
+        );
+      },
+      () => {
+        if (mounted.current) setNotice("Sender could not start sync.");
+      },
+    );
+    return () => {
+      mounted.current = false;
+      stop();
+    };
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- Register once on mount; these callbacks use stable setters and refs, not render state.
   }, []);
 
   async function run(action: (shell: SenderShell) => Promise<unknown>) {
@@ -66,35 +101,77 @@ export function useSenderScreen() {
     setNotice(null);
     try {
       const shell = await expoSender();
-      try { await action(shell); }
-      finally { await refresh(shell); }
-    } catch { if (mounted.current) setNotice("The Sender operation could not finish. Try again."); }
-    finally { if (mounted.current) setBusy(false); }
+      try {
+        await action(shell);
+      } finally {
+        await refresh(shell);
+      }
+    } catch {
+      if (mounted.current) setNotice("The Sender operation could not finish. Try again.");
+    } finally {
+      if (mounted.current) setBusy(false);
+    }
   }
   const model = senderScreenModel({ ...snapshot, permission, acknowledgedLoss, portalRetired });
   return {
-    model, busy, notice, portalUrl, enrollmentCode, acknowledgedLoss, portalRetired,
-    setPortalUrl, setEnrollmentCode, setAcknowledgedLoss, setPortalRetired,
+    model,
+    busy,
+    notice,
+    portalUrl,
+    enrollmentCode,
+    acknowledgedLoss,
+    portalRetired,
+    setPortalUrl,
+    setEnrollmentCode,
+    setAcknowledgedLoss,
+    setPortalRetired,
     enroll() {
       const validation = typedOffer(portalUrl, enrollmentCode);
-      if (!validation.offer) { setNotice(validation.error); return; }
+      if (!validation.offer) {
+        setNotice(validation.error);
+        return;
+      }
       void run(async (shell) => {
-        try { return await shell.enroll(validation.offer); }
-        finally { if (mounted.current) setEnrollmentCode(""); }
+        try {
+          return await shell.enroll(validation.offer);
+        } finally {
+          if (mounted.current) setEnrollmentCode("");
+        }
       });
     },
-    confirm: () => { void run((shell) => shell.confirm()); },
-    beginDrain: () => { void run((shell) => shell.beginDrain()); },
-    unlink: () => { if (model.actions.includes("unlink")) void run((shell) => shell.unlink()); },
+    confirm: () => {
+      void run((shell) => shell.confirm());
+    },
+    beginDrain: () => {
+      void run((shell) => shell.beginDrain());
+    },
+    unlink: () => {
+      if (model.actions.includes("unlink")) void run((shell) => shell.unlink());
+    },
     reset() {
       const acknowledgement = resetAcknowledgement(acknowledgedLoss);
-      if (acknowledgement) void run(async (shell) => {
-        try { return await shell.reset(acknowledgement); }
-        finally { if (mounted.current) setAcknowledgedLoss(false); }
+      if (acknowledgement)
+        void run(async (shell) => {
+          try {
+            return await shell.reset(acknowledgement);
+          } finally {
+            if (mounted.current) setAcknowledgedLoss(false);
+          }
+        });
+    },
+    syncNow: () => {
+      void run((shell) => shell.manualSync());
+    },
+    refresh: () => {
+      void run(async () => {
+        await checkPermissions();
       });
     },
-    syncNow: () => { void run((shell) => shell.manualSync()); },
-    refresh: () => { void run(async () => { await checkPermissions(); }); },
-    requestPermissions: () => { void run(async (shell) => { await checkPermissions(true); await shell.observeConditions(); }); },
+    requestPermissions: () => {
+      void run(async (shell) => {
+        await checkPermissions(true);
+        await shell.observeConditions();
+      });
+    },
   };
 }

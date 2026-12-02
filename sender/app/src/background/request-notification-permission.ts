@@ -6,6 +6,8 @@ export interface NotificationPermissions {
 }
 
 /** Called by the foreground shell, never by the background task. */
-export async function requestNotificationPermission(permissions: NotificationPermissions): Promise<boolean> {
-  return await permissions.request(POST_NOTIFICATIONS) === permissions.RESULTS.GRANTED;
+export async function requestNotificationPermission(
+  permissions: NotificationPermissions,
+): Promise<boolean> {
+  return (await permissions.request(POST_NOTIFICATIONS)) === permissions.RESULTS.GRANTED;
 }

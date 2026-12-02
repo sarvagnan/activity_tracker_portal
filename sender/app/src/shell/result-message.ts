@@ -16,8 +16,12 @@ const REASON_MESSAGES: Readonly<Record<OutcomeReason, string>> = {
 
 function disposition(entry: RecordTypeOutcome): "success" | "attention" | "retry" {
   if (entry.reason === "read-failed") return "retry";
-  if (entry.reason !== undefined && entry.reason !== "time-budget-reached" &&
-      entry.reason !== "changes-token-expired") return "attention";
+  if (
+    entry.reason !== undefined &&
+    entry.reason !== "time-budget-reached" &&
+    entry.reason !== "changes-token-expired"
+  )
+    return "attention";
   switch (entry.outcome) {
     case "no-change":
     case "completed":
@@ -34,9 +38,12 @@ function disposition(entry: RecordTypeOutcome): "success" | "attention" | "retry
 export function resultMessage(result: ShellRunResult): string {
   if (result.outcome === "skipped") return "Sync waits for a confirmed enrollment.";
   if (result.outcome === "failed") return "Sync could not finish.";
-  const attention = result.summary.recordTypes.filter((entry) => disposition(entry) === "attention");
+  const attention = result.summary.recordTypes.filter(
+    (entry) => disposition(entry) === "attention",
+  );
   const retry = result.summary.recordTypes.some((entry) => disposition(entry) === "retry")
-    ? `Sync incomplete: ${REASON_MESSAGES["read-failed"]}.` : "";
+    ? `Sync incomplete: ${REASON_MESSAGES["read-failed"]}.`
+    : "";
   if (attention.length === 0) return retry || "Sync finished.";
   const conditions = attention.map((entry) => {
     if (entry.outcome === "not-permitted") return REASON_MESSAGES["permission-missing"];

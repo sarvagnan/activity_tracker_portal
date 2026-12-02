@@ -11,15 +11,18 @@ export default {
     },
     plugins: [
       ["expo-dev-client", { addGeneratedScheme: false }],
-      ["expo-build-properties", {
-        android: {
-          minSdkVersion: 34,
-          compileSdkVersion: 36,
-          targetSdkVersion: 36,
-          buildToolsVersion: "36.0.0",
-          kotlinVersion: "2.1.20",
+      [
+        "expo-build-properties",
+        {
+          android: {
+            minSdkVersion: 34,
+            compileSdkVersion: 36,
+            targetSdkVersion: 36,
+            buildToolsVersion: "36.0.0",
+            kotlinVersion: "2.1.20",
+          },
         },
-      }],
+      ],
       "./plugins/with-pinned-android.cjs",
       "./plugins/with-background-scheduling.cjs",
       "./plugins/with-health-connect.cjs",

@@ -14,7 +14,7 @@ export function backgroundTaskBody(
     try {
       const polling = await provider?.();
       if (!polling) return results.Failed;
-      return await polling.runTask() === "success" ? results.Success : results.Failed;
+      return (await polling.runTask()) === "success" ? results.Success : results.Failed;
     } catch {
       return results.Failed;
     }

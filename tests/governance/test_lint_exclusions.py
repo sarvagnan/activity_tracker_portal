@@ -161,7 +161,11 @@ class LintExclusionsTest(unittest.TestCase):
             ],
         }
         for pipeline, commands in expected.items():
-            actual = [step["command"] for step in manifest["pipelines"][pipeline]["steps"]]
+            actual = [
+                step["command"]
+                for step in manifest["pipelines"][pipeline]["steps"]
+                if "tools/python_check.py" in step["command"]
+            ]
             self.assertEqual(
                 actual, [["python", "tools/python_check.py", *args] for args in commands]
             )
