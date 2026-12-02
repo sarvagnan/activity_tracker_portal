@@ -1,0 +1,1 @@
+{"command_line":"tests/acceptance/run_compose_sleep_range_1.sh","evidence_format":2,"kind":"red","outcome":"tests-failed","pack_digest":"0d6f3dfb461f6b6d6b59b0cb86369d88e2e7a3026f7765c4d9a54e9a5688e39f","parent":"GENESIS","recorded_at":"2026-12-02T09:47:54+00:00","sequence":1,"unit":{"name":"compose-sleep-range","version":"1"}}
