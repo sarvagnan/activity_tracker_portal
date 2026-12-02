@@ -201,6 +201,26 @@ class SenderCheckTest(unittest.TestCase):
         self.assertTrue(effective["compilerOptions"]["noEmit"])
         self.assertFalse(source.with_suffix(".js").exists())
 
+    def test_inherited_config_cannot_relax_strict_options(self) -> None:
+        relaxed = {
+            "strictFunctionTypes": False,
+            "strictNullChecks": False,
+            "noImplicitAny": False,
+            "useUnknownInCatchVariables": False,
+        }
+        self.compiler_project(relaxed)
+        source = self.bad_source("sender/app/src/variance.ts")
+        source.write_text(
+            "const onlyStrings = (value: string): number => value.length;\n"
+            "export const callback: (value: string | number) => number = onlyStrings;\n"
+        )
+        checked = run_checker(self.root, "tsc", "--strictFunctionTypes", "false")
+        self.assertNotEqual(checked.returncode, 0, checked.stdout)
+        self.assertIn("TS2322", checked.stdout)
+        effective, _ = json.JSONDecoder().raw_decode(checked.stdout)
+        for option in relaxed:
+            self.assertIs(effective["compilerOptions"][option], True, option)
+
     def test_authored_platform_directory_is_checked_by_all_tools(self) -> None:
         name = "sender/app/src/android/platform-name.ts"
         self.assert_bad_source_checked(name)

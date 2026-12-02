@@ -24,6 +24,21 @@ GENERATED_ROOTS = {
 }
 
 
+# The whole strict family is pinned on the command line, so no inherited tsconfig can relax it.
+STRICT_OPTIONS = (
+    "strict",
+    "noImplicitAny",
+    "strictNullChecks",
+    "strictFunctionTypes",
+    "strictBindCallApply",
+    "strictPropertyInitialization",
+    "strictBuiltinIteratorReturn",
+    "noImplicitThis",
+    "useUnknownInCatchVariables",
+    "alwaysStrict",
+)
+
+
 def is_generated(name: str) -> bool:
     parts = Path(name).parts
     return (
@@ -115,6 +130,7 @@ def main(arguments: list[str] | None = None) -> int:
             "false",
             "--noEmit",
             "true",
+            *(flag for option in STRICT_OPTIONS for flag in (f"--{option}", "true")),
         ]
         effective = subprocess.run(
             [*command, "--showConfig"], cwd=ROOT, check=False, capture_output=True, text=True
@@ -124,8 +140,13 @@ def main(arguments: list[str] | None = None) -> int:
             print(effective.stderr, end="", file=sys.stderr)
             return effective.returncode
         options = json.loads(effective.stdout)["compilerOptions"]
-        if options.get("noCheck") or options.get("noEmit") is not True:
-            print("Sender verification requires noCheck=false and noEmit=true", file=sys.stderr)
+        weakened = [option for option in STRICT_OPTIONS if options.get(option) is not True]
+        if options.get("noCheck") or options.get("noEmit") is not True or weakened:
+            print(
+                "Sender verification requires noCheck=false, noEmit=true and every strict "
+                f"option enabled; not enabled: {weakened}",
+                file=sys.stderr,
+            )
             return 2
         # tsc also reads the bound tests previously covered by the app project.
         checked = subprocess.run(command, cwd=ROOT, check=False)
