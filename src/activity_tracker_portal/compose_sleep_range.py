@@ -202,12 +202,15 @@ def _prepare(period: Any, days: Any) -> tuple[RangeDay, ...]:
             and base is not MappingProxyType
             and base is not RangeDay
         )
-    for base in type.__dict__["__mro__"].__get__(type(type(days))):
-        namespace = vars(base)
-        if "__hash__" in namespace:
-            if namespace["__hash__"] is type.__hash__:
-                _require(not isinstance(days, Mapping))
-            break
+    safe_metaclass = True
+    for name, expected in (("__hash__", type.__hash__), ("__eq__", type.__eq__)):
+        for base in type.__dict__["__mro__"].__get__(type(type(days))):
+            namespace = vars(base)
+            if name in namespace:
+                safe_metaclass = safe_metaclass and namespace[name] is expected
+                break
+    if safe_metaclass:
+        _require(not issubclass(type(days), Mapping))
     copied = tuple(days)
     _require(type(period) is RangePeriod)
     _require(type(period.kind) is str)

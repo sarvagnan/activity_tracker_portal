@@ -166,13 +166,16 @@ def _prepare(period: Any, days: Any) -> tuple[range_summary_contract.RangeDay, .
             and base is not MappingProxyType
             and base is not range_summary_contract.RangeDay
         )
-    # ABC checks hash the class. Use them only when that hash cannot invoke caller code.
-    for base in type.__dict__["__mro__"].__get__(type(type(days))):
-        namespace = vars(base)
-        if "__hash__" in namespace:
-            if namespace["__hash__"] is type.__hash__:
-                _require(not isinstance(days, Mapping))
-            break
+    # ABC checks hash and compare the class. Use them only when neither can invoke caller code.
+    safe_metaclass = True
+    for name, expected in (("__hash__", type.__hash__), ("__eq__", type.__eq__)):
+        for base in type.__dict__["__mro__"].__get__(type(type(days))):
+            namespace = vars(base)
+            if name in namespace:
+                safe_metaclass = safe_metaclass and namespace[name] is expected
+                break
+    if safe_metaclass:
+        _require(not issubclass(type(days), Mapping))
     copied = tuple(days)
     _require(type(period) is range_summary_contract.RangePeriod)
     _require(type(period.kind) is str)
