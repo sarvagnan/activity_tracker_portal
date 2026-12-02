@@ -1,0 +1,1 @@
+{"command_line":"tests/acceptance/run_compose_heart_rate_range_1.sh","evidence_format":2,"kind":"red","outcome":"tests-failed","pack_digest":"882e12d86ed5fcbf1d617e44bc9754fc416f482356aa8f1c4cf4981e322ecf3d","parent":"GENESIS","recorded_at":"2026-12-02T09:15:40+00:00","sequence":1,"unit":{"name":"compose-heart-rate-range","version":"1"}}
