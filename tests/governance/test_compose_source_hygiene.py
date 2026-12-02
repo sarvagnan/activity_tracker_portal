@@ -137,18 +137,6 @@ def violations(source: str, own: str, allowed: frozenset[str]) -> list[str]:
         and len(node.targets) == 1
         and isinstance(node.targets[0], ast.Name)
     ]
-    grown = True
-    while grown:
-        grown = False
-        for node in assignments:
-            target = node.targets[0]
-            if (
-                isinstance(target, ast.Name)
-                and target.id not in package_names
-                and package_module(node.value)
-            ):
-                package_names.add(target.id)
-                grown = True
 
     def reflection(function: ast.expr) -> str | None:
         """The reflection builtin a call target names: `getattr`, an alias of it, or `builtins.getattr`."""
@@ -162,6 +150,28 @@ def violations(source: str, own: str, allowed: frozenset[str]) -> list[str]:
         ):
             return function.attr
         return None
+
+    grown = True
+    while grown:
+        grown = False
+        for node in assignments:
+            target = node.targets[0]
+            if (
+                isinstance(target, ast.Name)
+                and target.id not in package_names
+                and package_module(node.value)
+            ):
+                package_names.add(target.id)
+                grown = True
+            # `g = getattr` or `v = builtins.vars` binds another reflection name.
+            named = reflection(node.value)
+            if (
+                isinstance(target, ast.Name)
+                and named is not None
+                and reflection_names.get(target.id) != named
+            ):
+                reflection_names[target.id] = named
+                grown = True
 
     def private_literal(expr: ast.expr) -> bool:
         return (
@@ -270,6 +280,9 @@ REFUSED = (
     "exec('x = 1')",
     "eval('1')",
     "compile('1', 'x', 'eval')",
+    "from . import summary_contract\nv = vars\nv(summary_contract)['_encode']",
+    "from . import summary_contract\ng = getattr\ng(summary_contract, '_digest')",
+    "import builtins\nfrom . import summary_contract\nh = builtins.hasattr\nh(summary_contract, '_digest')",
     "import builtins\nbuiltins.exec('x = 1')",
     "import builtins\nbuiltins.eval('1')",
     "import builtins\nbuiltins.compile('1', 'x', 'eval')",
