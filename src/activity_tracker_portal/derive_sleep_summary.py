@@ -10,7 +10,7 @@ The implementation uses one sorted boundary sequence for interval unions,
 conflict checks, and exact per-session and daily duration partitions.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # noqa: I001  # Preserve the published module import order and import-time behavior.
 
 from bisect import bisect_right
 from collections.abc import Iterable
@@ -44,9 +44,20 @@ FAILURES: tuple[str, ...] = (
 )
 
 __all__ = [
-    "ASLEEP_CODES", "AWAKE_CODES", "DERIVATION_VERSION", "FAILURES", "MEASURE", "RECORD_TYPE",
-    "SUPPORTED_PROCESSOR_VERSIONS", "UNCLASSIFIED_CODES", "WINDOW_DAYS",
-    "SelectionPolicy", "SleepEvidence", "SleepOutcome", "SleepSummaryFailure", "derive_sleep_summary",
+    "ASLEEP_CODES",
+    "AWAKE_CODES",
+    "DERIVATION_VERSION",
+    "FAILURES",
+    "MEASURE",
+    "RECORD_TYPE",
+    "SUPPORTED_PROCESSOR_VERSIONS",
+    "UNCLASSIFIED_CODES",
+    "WINDOW_DAYS",
+    "SelectionPolicy",
+    "SleepEvidence",
+    "SleepOutcome",
+    "SleepSummaryFailure",
+    "derive_sleep_summary",
     "evidence_window",
 ]
 
@@ -65,6 +76,7 @@ class _Refusal(Exception):
 
 # Representations show identities, kinds, and flags only: never bytes, an
 # instant, a date, an origin, or a source-system kind (R15).
+
 
 @dataclass(frozen=True)
 class SleepOutcome:
@@ -104,20 +116,34 @@ class SelectionPolicy:
 
 # Only exact fact classes and built-in leaves may cross into calculation. In
 # particular, a dataclass instance does not make its untyped fields trustworthy.
-_FACT_FIELDS = tuple((cls, tuple(item.name for item in fields(cls))) for cls in (
-    SleepOutcome, SleepEvidence, SelectionPolicy, summary_contract.DeliveryPosition,
-))
+_FACT_FIELDS = tuple(
+    (cls, tuple(item.name for item in fields(cls)))
+    for cls in (
+        SleepOutcome,
+        SleepEvidence,
+        SelectionPolicy,
+        summary_contract.DeliveryPosition,
+    )
+)
 
 
 def _input_facts(value):
     kind = type(value)
-    if (value is None or kind is str or kind is int or kind is bool
-            or kind is bytes or kind is float or kind is date):
+    if (
+        value is None
+        or kind is str
+        or kind is int
+        or kind is bool
+        or kind is bytes
+        or kind is float
+        or kind is date
+    ):
         return
     if kind is datetime:
         # Exact standard timezone implementations cannot dispatch to caller code.
-        _require(type(value.tzinfo) is timezone or type(value.tzinfo) is ZoneInfo
-                 or value.tzinfo is None)
+        _require(
+            type(value.tzinfo) is timezone or type(value.tzinfo) is ZoneInfo or value.tzinfo is None
+        )
         return
     if kind is tuple:
         for item in value:
@@ -140,9 +166,10 @@ def _prepare_positions(positions):
         times = []
         for value in (position.receipt_time, position.processed_at):
             _require(type(value) is datetime and value.utcoffset() is not None)
-            times.append(value.astimezone(timezone.utc))
-        result.append(summary_contract.DeliveryPosition(
-            position.installation_id, position.sequence, *times))
+            times.append(value.astimezone(timezone.utc))  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
+        result.append(
+            summary_contract.DeliveryPosition(position.installation_id, position.sequence, *times)
+        )
     return tuple(result)
 
 
@@ -175,7 +202,7 @@ def _failure_boundary(operation):
             _prepare_inputs(inputs.arguments)
             trusted = True
             return operation(*inputs.args, **inputs.kwargs)
-        except (KeyboardInterrupt, SystemExit, GeneratorExit):
+        except KeyboardInterrupt, SystemExit, GeneratorExit:
             raise
         except BaseException as exc:
             failure = FAILURES[0]
@@ -191,6 +218,7 @@ def _failure_boundary(operation):
             # active handler/throw/__exit__ exception. Clear it before re-raise.
             exc.__context__ = None
             raise
+
     return checked
 
 
@@ -240,18 +268,31 @@ def _read_revision(record_id, outcome):
     stages = []
     for stage in body["stages"]:
         _require(type(stage["stage"]) in (int, float))
-        stages.append((parse_instant_ns(stage["start_time"]),
-                       parse_instant_ns(stage["end_time"]), int(stage["stage"])))
-    return _Revision(parse_instant_ns(start_text), parse_instant_ns(end_text),
-                     date.fromisoformat(start["local_date"]), date.fromisoformat(end["local_date"]),
-                     start_text, end_text, tuple(stages))
+        stages.append(
+            (
+                parse_instant_ns(stage["start_time"]),
+                parse_instant_ns(stage["end_time"]),
+                int(stage["stage"]),
+            )
+        )
+    return _Revision(
+        parse_instant_ns(start_text),
+        parse_instant_ns(end_text),
+        date.fromisoformat(start["local_date"]),
+        date.fromisoformat(end["local_date"]),
+        start_text,
+        end_text,
+        tuple(stages),
+    )
 
 
 def _outcome(value, processor_version):
     _require(isinstance(value, SleepOutcome))
     _positive(value.outcome_id)
-    _require(isinstance(value.kind, str)
-             and value.kind in ("revision", "unmodeled", "policy-pending", "quarantine"))
+    _require(
+        isinstance(value.kind, str)
+        and value.kind in ("revision", "unmodeled", "policy-pending", "quarantine")
+    )
     _text(value.processor_version)
     _text(value.policy_identity)
     if processor_version is not None:
@@ -271,7 +312,10 @@ def _evidence(values, processor_version=None):
         _positive(item.selection_id)
         _text(item.source_system_kind)
         _text(item.origin)
-        _require(isinstance(item.selection_kind, str) and item.selection_kind in ("projection", "conflict"))
+        _require(
+            isinstance(item.selection_kind, str)
+            and item.selection_kind in ("projection", "conflict")
+        )
         _require(type(item.job_failed) is bool)
         _require(item.record_id not in records)
         _outcome(item.last_revision, processor_version)
@@ -283,8 +327,11 @@ def _evidence(values, processor_version=None):
             if item.outcome.kind == "revision":
                 # The usual store shape shares the two objects. A separate
                 # nonplacing last revision was checked above as well.
-                placing = (last if item.outcome is item.last_revision
-                           else _read_revision(item.record_id, item.outcome))
+                placing = (
+                    last
+                    if item.outcome is item.last_revision
+                    else _read_revision(item.record_id, item.outcome)
+                )
         records[item.record_id] = (item, placing)
     return records
 
@@ -309,7 +356,7 @@ def _policies(values):
         _require(first <= last)
         ordered.append((first, last, policy.policy_id, origins))
     ordered.sort(key=lambda row: row[0])
-    for previous, current in zip(ordered, ordered[1:]):
+    for previous, current in zip(ordered, ordered[1:]):  # noqa: B905  # Preserve the published zip call and its default truncation behavior.
         _require(previous[1] < current[0])
     return [row[0] for row in ordered], ordered
 
@@ -328,8 +375,12 @@ def _standing(item):
         return "failed"
     if item.outcome is None:
         return "pending"
-    return {"revision": "contributing", "unmodeled": "unresolved",
-            "policy-pending": "policy-pending", "quarantine": "quarantined"}[item.outcome.kind]
+    return {
+        "revision": "contributing",
+        "unmodeled": "unresolved",
+        "policy-pending": "policy-pending",
+        "quarantine": "quarantined",
+    }[item.outcome.kind]
 
 
 # Each event is (nanosecond, record identity, stage code, delta, interval end).
@@ -413,8 +464,11 @@ def _figures(events):
                 del active_codes[code]
         previous = instant
     return {
-        "covered_ns": str(covered), "asleep_ns": str(asleep), "awake_ns": str(awake),
-        "unclassified_ns": str(covered - asleep - awake), "unstaged_ns": str(unstaged),
+        "covered_ns": str(covered),
+        "asleep_ns": str(asleep),
+        "awake_ns": str(awake),
+        "unclassified_ns": str(covered - asleep - awake),
+        "unstaged_ns": str(unstaged),
         "mixed_stage_ns": str(mixed),
         "stage_ns": {str(code): str(length) for code, length in stages.items() if length},
     }
@@ -423,8 +477,10 @@ def _figures(events):
 def _body(records, contributing, events):
     if not contributing:
         return None
-    ordered = sorted(contributing, key=lambda identity:
-                     (records[identity][1].start, records[identity][1].end, identity))
+    ordered = sorted(
+        contributing,
+        key=lambda identity: (records[identity][1].start, records[identity][1].end, identity),
+    )
     per_session = {identity: [] for identity in contributing}
     all_events = []
     for event in events:
@@ -440,8 +496,11 @@ def _body(records, contributing, events):
         revision = records[identity][1]
         figures = _figures(per_session[identity])
         figures["duration_ns"] = figures.pop("covered_ns")
-        figures.update(record_id=summary_contract._decimal_text(identity),
-                       start_time=revision.start_text, end_time=revision.end_text)
+        figures.update(
+            record_id=summary_contract._decimal_text(identity),
+            start_time=revision.start_text,
+            end_time=revision.end_text,
+        )
         sessions.append(figures)
         summed_duration += revision.end - revision.start
         # The furthest prior end witnesses every overlap in start order; any
@@ -451,8 +510,11 @@ def _body(records, contributing, events):
         if longest_end is None or revision.end > longest_end:
             longest_end, longest_id = revision.end, identity
     totals = _figures(all_events)
-    totals.update(session_count=len(ordered), overlapping_session_count=len(overlapping),
-                  overlap_ns=str(summed_duration - int(totals["covered_ns"])))
+    totals.update(
+        session_count=len(ordered),
+        overlapping_session_count=len(overlapping),
+        overlap_ns=str(summed_duration - int(totals["covered_ns"])),
+    )
     return summary_contract._encode({"sessions": sessions, "totals": totals})
 
 
@@ -465,8 +527,10 @@ def evidence_window(*, local_date: date, evidence: Iterable[SleepEvidence]) -> t
     for _, revision in records.values():
         if revision.wake_date == local_date:
             earliest = min(earliest, revision.start_date.toordinal())
-    return (date.fromordinal(max(1, earliest - WINDOW_DAYS)),
-            date.fromordinal(min(date.max.toordinal(), local_date.toordinal() + WINDOW_DAYS)))
+    return (
+        date.fromordinal(max(1, earliest - WINDOW_DAYS)),
+        date.fromordinal(min(date.max.toordinal(), local_date.toordinal() + WINDOW_DAYS)),
+    )
 
 
 @_failure_boundary
@@ -489,9 +553,16 @@ def derive_sleep_summary(
     # Consume positions only once, then delegate their domain checks to the
     # published contract before pending evidence or any derived-value call.
     summary_contract.build_summary(
-        measure=MEASURE, record_type=RECORD_TYPE, local_date=local_date,
-        derivation_version=DERIVATION_VERSION, processor_version=processor_version,
-        source_selection_policy=None, evidence=(), reported_conditions=(), positions=positions, body=None,
+        measure=MEASURE,
+        record_type=RECORD_TYPE,
+        local_date=local_date,
+        derivation_version=DERIVATION_VERSION,
+        processor_version=processor_version,
+        source_selection_policy=None,
+        evidence=(),
+        reported_conditions=(),
+        positions=positions,
+        body=None,
     )
     policy = _policy(local_date, starts, policies)
     standings = {}
@@ -520,7 +591,10 @@ def derive_sleep_summary(
         raise _Refusal(FAILURES[2])
     conditions = set()
     unresolved = set()
-    origins = {(records[identity][0].source_system_kind, records[identity][0].origin) for identity in target}
+    origins = {
+        (records[identity][0].source_system_kind, records[identity][0].origin)
+        for identity in target
+    }
     if policy is None and len(origins) > 1:
         conditions.add("selection-unresolved")
         unresolved.update(target)
@@ -531,8 +605,9 @@ def derive_sleep_summary(
         unresolved.update(across_dates)
     asleep = _union(events, eligible, ASLEEP_CODES)
     awake = _union(events, eligible, AWAKE_CODES)
-    conflicting = (_overlapping(events, target, ASLEEP_CODES, awake)
-                   | _overlapping(events, target, AWAKE_CODES, asleep))
+    conflicting = _overlapping(events, target, ASLEEP_CODES, awake) | _overlapping(
+        events, target, AWAKE_CODES, asleep
+    )
     if conflicting:
         conditions.add("classification-conflict")
         unresolved.update(conflicting)
@@ -548,15 +623,24 @@ def derive_sleep_summary(
             outcome_id = item.outcome.outcome_id
             version = item.outcome.processor_version
             policy_identity = item.outcome.policy_identity
-        entries.append(summary_contract.EvidenceEntry(identity, item.selection_id, outcome_id,
-                                                       standing, version, policy_identity))
+        entries.append(
+            summary_contract.EvidenceEntry(
+                identity, item.selection_id, outcome_id, standing, version, policy_identity
+            )
+        )
     body = _body(records, target - unresolved, events)
     try:
         return summary_contract.build_summary(
-            measure=MEASURE, record_type=RECORD_TYPE, local_date=local_date,
-            derivation_version=DERIVATION_VERSION, processor_version=processor_version,
+            measure=MEASURE,
+            record_type=RECORD_TYPE,
+            local_date=local_date,
+            derivation_version=DERIVATION_VERSION,
+            processor_version=processor_version,
             source_selection_policy=policy[2] if policy is not None else None,
-            evidence=entries, reported_conditions=conditions, positions=positions, body=body,
+            evidence=entries,
+            reported_conditions=conditions,
+            positions=positions,
+            body=body,
         )
     except summary_contract.SummaryContractFailure:
         raise _Refusal(FAILURES[3]) from None

@@ -4,7 +4,6 @@ import json
 import unittest
 from pathlib import Path
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -36,7 +35,10 @@ class ManageSenderEnrollmentTwoContractTest(unittest.TestCase):
                 [(item["name"], item.get("mode")) for item in first[key]],
                 key,
             )
-        self.assertEqual(second["authority"]["owns"][: len(first["authority"]["owns"])], first["authority"]["owns"])
+        self.assertEqual(
+            second["authority"]["owns"][: len(first["authority"]["owns"])],
+            first["authority"]["owns"],
+        )
         self.assertEqual(second["authority"]["does_not_own"], first["authority"]["does_not_own"])
         self.assertEqual(
             sorted((item["scope"], item["version"]) for item in second["dependencies"]),

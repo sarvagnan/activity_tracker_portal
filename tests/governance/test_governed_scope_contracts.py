@@ -4,7 +4,6 @@ import json
 import unittest
 from pathlib import Path
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REQUIRED_KEYS = {
     "contract_schema",
@@ -40,7 +39,9 @@ def load_contract(name: str) -> dict:
 
 
 class GovernedScopeContractTest(unittest.TestCase):
-    def assert_common_shape(self, contract: dict, scope: str, version: str, kind: str, outcomes: set[str]) -> None:
+    def assert_common_shape(
+        self, contract: dict, scope: str, version: str, kind: str, outcomes: set[str]
+    ) -> None:
         self.assertEqual(set(contract), REQUIRED_KEYS)
         self.assertEqual(contract["contract_schema"], 1)
         self.assertEqual(contract["scope"], scope)
@@ -65,7 +66,9 @@ class GovernedScopeContractTest(unittest.TestCase):
 
     def test_ingest_protocol_contract_has_required_shape(self) -> None:
         contract = load_contract("ingest-protocol.1.json")
-        self.assert_common_shape(contract, "ingest-protocol", "1", "shared", INGEST_PROTOCOL_OUTCOMES)
+        self.assert_common_shape(
+            contract, "ingest-protocol", "1", "shared", INGEST_PROTOCOL_OUTCOMES
+        )
         self.assertEqual(contract["observable_effects"], [])
         self.assertEqual(contract["dependencies"], [])
         self.assertEqual({item["mode"] for item in contract["inputs"]}, {"pure"})
@@ -75,7 +78,9 @@ class GovernedScopeContractTest(unittest.TestCase):
 
     def test_operational_store_contract_has_required_shape(self) -> None:
         contract = load_contract("operational-store.1.json")
-        self.assert_common_shape(contract, "operational-store", "1", "shared", OPERATIONAL_STORE_OUTCOMES)
+        self.assert_common_shape(
+            contract, "operational-store", "1", "shared", OPERATIONAL_STORE_OUTCOMES
+        )
         self.assertEqual(contract["dependencies"], [])
         self.assertTrue(contract["observable_effects"])
         for effect in contract["observable_effects"]:

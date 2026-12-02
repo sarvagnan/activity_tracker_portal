@@ -5,7 +5,6 @@ import re
 import unittest
 from pathlib import Path
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REQUIRED_KEYS = {
     "contract_schema",
@@ -73,13 +72,17 @@ class SetFallbackTimezonePolicyContractTest(unittest.TestCase):
         self.assertEqual(contract["kind"], "leaf")
         self.assertTrue(contract["purpose"])
         self.assertTrue(contract["inputs"])
-        self.assertLessEqual({item["mode"] for item in contract["inputs"]}, {"pure", "effectful", "volatile"})
+        self.assertLessEqual(
+            {item["mode"] for item in contract["inputs"]}, {"pure", "effectful", "volatile"}
+        )
         input_names = [item["name"] for item in contract["inputs"]]
         self.assertEqual(len(input_names), len(set(input_names)))
         self.assertEqual([item["name"] for item in contract["outputs"]], OUTPUTS)
         for failure in contract["named_failures"]:
             self.assertEqual(set(failure), {"name", "outcome"})
-        self.assertEqual([(item["name"], item["outcome"]) for item in contract["named_failures"]], NAMED_FAILURES)
+        self.assertEqual(
+            [(item["name"], item["outcome"]) for item in contract["named_failures"]], NAMED_FAILURES
+        )
         for effect in contract["observable_effects"]:
             self.assertEqual(set(effect), {"name", "description"})
         self.assertEqual([effect["name"] for effect in contract["observable_effects"]], EFFECTS)
@@ -90,7 +93,10 @@ class SetFallbackTimezonePolicyContractTest(unittest.TestCase):
         oracle = contract["acceptance_oracle"]
         self.assertNotIn("freeze_state", oracle)
         self.assertEqual(oracle["specification"], SPEC)
-        self.assertEqual(oracle["executable_tests"], {"python": "tests/acceptance/test_set_fallback_timezone_policy_1.py"})
+        self.assertEqual(
+            oracle["executable_tests"],
+            {"python": "tests/acceptance/test_set_fallback_timezone_policy_1.py"},
+        )
         self.assertEqual(oracle["runner"], "tests/acceptance/run_set_fallback_timezone_policy_1.sh")
         self.assertEqual(oracle["languages"], ["python"])
         self.assertTrue((PROJECT_ROOT / oracle["specification"]).is_file(), oracle["specification"])
@@ -100,8 +106,10 @@ class SetFallbackTimezonePolicyContractTest(unittest.TestCase):
         effects = load("packs/set-fallback-timezone-policy-1.effects.json")
         self.assertEqual(set(effects), {"effects_format", "effects"})
         self.assertEqual(effects["effects_format"], 1)
-        self.assertEqual([effect["name"] for effect in effects["effects"]],
-                         [effect["name"] for effect in contract["observable_effects"]])
+        self.assertEqual(
+            [effect["name"] for effect in effects["effects"]],
+            [effect["name"] for effect in contract["observable_effects"]],
+        )
         for effect in effects["effects"]:
             self.assertEqual(set(effect), {"kind", "name", "system", "outcome", "detail"})
             self.assertEqual(effect["kind"], "action")
@@ -119,7 +127,12 @@ class SetFallbackTimezonePolicyContractTest(unittest.TestCase):
         self.assertIn("pending", contract["purpose"])
         self.assertIn("offsets stay authoritative", contract["purpose"])
         does_not_own = " ".join(contract["authority"]["does_not_own"])
-        for owned_elsewhere in ("operational-store@6", "Cutover Records", "execute-processing-job@2", "Phase 7"):
+        for owned_elsewhere in (
+            "operational-store@6",
+            "Cutover Records",
+            "execute-processing-job@2",
+            "Phase 7",
+        ):
             self.assertIn(owned_elsewhere, does_not_own)
 
     def test_failures_are_declared_in_the_spec(self) -> None:

@@ -4,7 +4,6 @@ import json
 import unittest
 from pathlib import Path
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REQUIRED_KEYS = {
     "contract_schema",
@@ -34,7 +33,9 @@ class ManageSenderEnrollmentContractTest(unittest.TestCase):
         self.assertEqual(contract["version"], "1")
         self.assertEqual(contract["kind"], "integration")
         self.assertTrue(contract["purpose"])
-        self.assertLessEqual({item["mode"] for item in contract["inputs"]}, {"pure", "effectful", "volatile"})
+        self.assertLessEqual(
+            {item["mode"] for item in contract["inputs"]}, {"pure", "effectful", "volatile"}
+        )
         self.assertTrue(contract["outputs"])
         names = [failure["name"] for failure in contract["named_failures"]]
         self.assertTrue(names)
@@ -48,7 +49,10 @@ class ManageSenderEnrollmentContractTest(unittest.TestCase):
             self.assertEqual(set(effect), {"name", "description"})
         self.assertEqual(
             contract["dependencies"],
-            [{"scope": "ingest-protocol", "version": "1"}, {"scope": "stage-outbox-batch", "version": "1"}],
+            [
+                {"scope": "ingest-protocol", "version": "1"},
+                {"scope": "stage-outbox-batch", "version": "1"},
+            ],
         )
         self.assertEqual(set(contract["authority"]), {"owns", "does_not_own"})
         self.assertTrue(contract["authority"]["owns"])

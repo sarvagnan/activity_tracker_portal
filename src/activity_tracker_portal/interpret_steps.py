@@ -30,15 +30,19 @@ class _StepsProcessor:
     processor_version: str = field(default="interpret-steps@1", init=False)
     supported_schema_versions: frozenset[int] = field(default=frozenset({1}), init=False)
     body_schema: BodySchema = field(
-        default=BodySchema("steps", 1, (NumericField("/count", "integer", "count"),)), init=False,
+        default=BodySchema("steps", 1, (NumericField("/count", "integer", "count"),)),
+        init=False,
     )
     quarantine_reasons: frozenset[str] = field(
-        default=frozenset({"steps-interval-empty", "steps-count-out-of-range"}), init=False,
+        default=frozenset({"steps-interval-empty", "steps-count-out-of-range"}),
+        init=False,
     )
 
-    def interpret_body(self, record: Mapping[str, Any], temporal: TemporalHeader) -> Mapping[str, Any] | Quarantine:
+    def interpret_body(
+        self, record: Mapping[str, Any], temporal: TemporalHeader
+    ) -> Mapping[str, Any] | Quarantine:
         # The parent supplies both interval endpoints after its common checks.
-        if temporal.start.instant.epoch_ns == temporal.end.instant.epoch_ns:
+        if temporal.start.instant.epoch_ns == temporal.end.instant.epoch_ns:  # ty: ignore[missing-union-attribute]  # Interval processors receive the end endpoint established by the shared interpreter.
             return Quarantine("steps-interval-empty", "/record/end_time")
         count = record["count"]
         if not COUNT_MIN <= count <= COUNT_MAX:

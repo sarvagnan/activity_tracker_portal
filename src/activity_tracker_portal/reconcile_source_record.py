@@ -59,7 +59,7 @@ def decide(record: SourceRecord) -> Decision:
         if evidence.kind == "projection":
             assert evidence.last_modified_time is not None
             assert evidence.projection_sha256 is not None
-            modified_at = evidence.last_modified_time.astimezone(timezone.utc)
+            modified_at = evidence.last_modified_time.astimezone(timezone.utc)  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
             if newest_time is None or modified_at > newest_time:
                 newest_time = modified_at
                 projections.clear()
@@ -94,11 +94,16 @@ def reconcile(store: OperationalStore, record_id: int, decided_at: datetime) -> 
         # write (which may return that selection for an identical repeat).
         previous = record.selections[-1] if record.selections else None
         unchanged = previous is not None and (
-            previous.outcome, previous.evidence_ids,
+            previous.outcome,
+            previous.evidence_ids,
         ) == (decision.outcome, decision.evidence_ids)
         assert record.evidence_head is not None
         selection = store.record_selection(
-            record_id, decision.outcome, decision.evidence_ids, record.evidence_head, decided_at,
+            record_id,
+            decision.outcome,
+            decision.evidence_ids,
+            record.evidence_head,
+            decided_at,
         )
         return ReconcileResult(record_id, decision, selection, unchanged)
     except StoreRefusal as refusal:

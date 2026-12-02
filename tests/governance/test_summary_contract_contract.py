@@ -5,7 +5,6 @@ import re
 import unittest
 from pathlib import Path
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REQUIRED_KEYS = {
     "contract_schema",
@@ -36,7 +35,15 @@ DEPENDENCIES = [
     {"scope": "set-source-selection-policy", "version": "1"},
     {"scope": "set-fallback-timezone-policy", "version": "1"},
 ]
-PRIMARY_STATES = ("measured", "partial", "missing", "failed", "quarantined", "policy-pending", "unresolved")
+PRIMARY_STATES = (
+    "measured",
+    "partial",
+    "missing",
+    "failed",
+    "quarantined",
+    "policy-pending",
+    "unresolved",
+)
 STANDINGS = ("contributing", "unresolved", "in-conflict", "policy-pending", "failed", "quarantined")
 
 
@@ -63,7 +70,9 @@ class SummaryContractContractTest(unittest.TestCase):
         self.assertEqual(len(output_names), len(set(output_names)))
         for failure in contract["named_failures"]:
             self.assertEqual(set(failure), {"name", "outcome"})
-        self.assertEqual([(item["name"], item["outcome"]) for item in contract["named_failures"]], NAMED_FAILURES)
+        self.assertEqual(
+            [(item["name"], item["outcome"]) for item in contract["named_failures"]], NAMED_FAILURES
+        )
         self.assertEqual(contract["observable_effects"], [])
         self.assertEqual(contract["dependencies"], DEPENDENCIES)
         self.assertEqual(set(contract["authority"]), {"owns", "does_not_own"})
@@ -72,7 +81,9 @@ class SummaryContractContractTest(unittest.TestCase):
         oracle = contract["acceptance_oracle"]
         self.assertNotIn("freeze_state", oracle)
         self.assertEqual(oracle["specification"], SPEC_PATH)
-        self.assertEqual(oracle["executable_tests"], {"python": "tests/acceptance/test_summary_contract_1.py"})
+        self.assertEqual(
+            oracle["executable_tests"], {"python": "tests/acceptance/test_summary_contract_1.py"}
+        )
         self.assertEqual(oracle["runner"], "tests/acceptance/run_summary_contract_1.sh")
         self.assertEqual(oracle["languages"], ["python"])
         self.assertTrue((PROJECT_ROOT / oracle["specification"]).is_file(), oracle["specification"])
@@ -86,11 +97,17 @@ class SummaryContractContractTest(unittest.TestCase):
         for name, _ in NAMED_FAILURES:
             self.assertRegex(name, r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
             self.assertIn(f"`{name}`", spec)
-        state_output = next(item for item in contract["outputs"] if item["name"] == "primary_state")["description"]
+        state_output = next(
+            item for item in contract["outputs"] if item["name"] == "primary_state"
+        )["description"]
         for state in PRIMARY_STATES:
             self.assertIn(state, state_output)
-        self.assertIn("PRIMARY_STATES = (" + ", ".join(f'"{state}"' for state in PRIMARY_STATES) + ")", spec)
-        self.assertIn("STANDINGS = (" + ", ".join(f'"{standing}"' for standing in STANDINGS) + ")", spec)
+        self.assertIn(
+            "PRIMARY_STATES = (" + ", ".join(f'"{state}"' for state in PRIMARY_STATES) + ")", spec
+        )
+        self.assertIn(
+            "STANDINGS = (" + ", ".join(f'"{standing}"' for standing in STANDINGS) + ")", spec
+        )
 
     def test_scope_map_row_does_not_contradict_contract(self) -> None:
         contract = load(CONTRACT_PATH)

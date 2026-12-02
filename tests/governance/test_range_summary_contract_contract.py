@@ -5,7 +5,6 @@ import re
 import unittest
 from pathlib import Path
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REQUIRED_KEYS = {
     "contract_schema",
@@ -69,7 +68,9 @@ class RangeSummaryContractContractTest(unittest.TestCase):
         self.assertEqual(len(output_names), len(set(output_names)))
         for failure in contract["named_failures"]:
             self.assertEqual(set(failure), {"name", "outcome"})
-        self.assertEqual([(item["name"], item["outcome"]) for item in contract["named_failures"]], NAMED_FAILURES)
+        self.assertEqual(
+            [(item["name"], item["outcome"]) for item in contract["named_failures"]], NAMED_FAILURES
+        )
         self.assertEqual(contract["observable_effects"], [])
         self.assertEqual(contract["dependencies"], DEPENDENCIES)
         self.assertEqual(set(contract["authority"]), {"owns", "does_not_own"})
@@ -78,7 +79,10 @@ class RangeSummaryContractContractTest(unittest.TestCase):
         oracle = contract["acceptance_oracle"]
         self.assertNotIn("freeze_state", oracle)
         self.assertEqual(oracle["specification"], SPEC_PATH)
-        self.assertEqual(oracle["executable_tests"], {"python": "tests/acceptance/test_range_summary_contract_1.py"})
+        self.assertEqual(
+            oracle["executable_tests"],
+            {"python": "tests/acceptance/test_range_summary_contract_1.py"},
+        )
         self.assertEqual(oracle["runner"], "tests/acceptance/run_range_summary_contract_1.sh")
         self.assertEqual(oracle["languages"], ["python"])
         self.assertTrue((PROJECT_ROOT / oracle["specification"]).is_file(), oracle["specification"])
@@ -92,12 +96,18 @@ class RangeSummaryContractContractTest(unittest.TestCase):
         for name, _ in NAMED_FAILURES:
             self.assertRegex(name, r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
             self.assertIn(f"`{name}`", spec)
-        period_output = next(item for item in contract["outputs"] if item["name"] == "range_period")["description"]
+        period_output = next(
+            item for item in contract["outputs"] if item["name"] == "range_period"
+        )["description"]
         for kind in PERIOD_KINDS:
             self.assertRegex(kind, r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
             self.assertIn(kind, period_output)
-        self.assertIn("PERIOD_KINDS = (" + ", ".join(f'"{kind}"' for kind in PERIOD_KINDS) + ")", spec)
-        self.assertIn("PRESET_LENGTHS = (" + ", ".join(str(length) for length in PRESET_LENGTHS) + ")", spec)
+        self.assertIn(
+            "PERIOD_KINDS = (" + ", ".join(f'"{kind}"' for kind in PERIOD_KINDS) + ")", spec
+        )
+        self.assertIn(
+            "PRESET_LENGTHS = (" + ", ".join(str(length) for length in PRESET_LENGTHS) + ")", spec
+        )
         self.assertIn("MAX_PERIOD_DATES = 366", spec)
 
     def test_scope_map_row_does_not_contradict_contract(self) -> None:

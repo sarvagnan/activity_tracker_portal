@@ -28,4 +28,86 @@ build-backend = "uv_build"
 dev = [
     "httpx==0.28.1",
     "jsonschema==4.26.0",
+    "repository-codecheck",
+    "ruff==0.17.6",
+    "ty==1.0.0",
+]
+
+[tool.uv.sources]
+repository-codecheck = { path = "tools/codecheck", editable = true }
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+exclude = [".venv", "node_modules", "sender", ".vouch", "vouch.lock", ".codecheck-results"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM"]
+ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["activity_tracker_portal"]
+
+[tool.ty.environment]
+python-version = "3.14"
+root = ["src", "tests/unit", "tests/acceptance", "tools/codecheck/src"]
+extra-paths = ["."]
+
+[tool.ty.src]
+exclude = [".venv", "node_modules", "sender", ".vouch", "vouch.lock", ".codecheck-results"]
+
+# Exact paths only. tools/python_check.py supplies this one list to all three checks.
+# Remove entries as published packs are rebound; never add unbound Python here.
+[tool.codecheck-python]
+bound-exclusions = [
+    "projection/v1/tools/build_projection.py",
+    "protocol/v1/tools/build_vectors.py",
+    "tests/acceptance/test_accept_capability_acknowledgement_1.py",
+    "tests/acceptance/test_accept_ingest_batch_1.py",
+    "tests/acceptance/test_accept_sync_checkpoint_1.py",
+    "tests/acceptance/test_accept_sync_completion_1.py",
+    "tests/acceptance/test_begin_initial_snapshot_1.py",
+    "tests/acceptance/test_begin_initial_snapshot_2.py",
+    "tests/acceptance/test_begin_reconciliation_snapshot_1.py",
+    "tests/acceptance/test_coordinate_sender_sync_1.py",
+    "tests/acceptance/test_coordinate_sender_sync_2.py",
+    "tests/acceptance/test_coordinate_sender_sync_3.py",
+    "tests/acceptance/test_derive_daily_steps_1.py",
+    "tests/acceptance/test_derive_heart_rate_summary_1.py",
+    "tests/acceptance/test_derive_sleep_summary_1.py",
+    "tests/acceptance/test_derive_weight_series_1.py",
+    "tests/acceptance/test_duplicate_observation_contract_1.py",
+    "tests/acceptance/test_execute_processing_job_1.py",
+    "tests/acceptance/test_ingest_protocol_1.py",
+    "tests/acceptance/test_interpret_heart_rate_1.py",
+    "tests/acceptance/test_interpret_sleep_session_1.py",
+    "tests/acceptance/test_interpret_source_projection_1.py",
+    "tests/acceptance/test_interpret_steps_1.py",
+    "tests/acceptance/test_interpret_weight_1.py",
+    "tests/acceptance/test_manage_sender_enrollment_1.py",
+    "tests/acceptance/test_manage_sender_enrollment_2.py",
+    "tests/acceptance/test_manage_sender_installation_1.py",
+    "tests/acceptance/test_notify_operator_conditions_1.py",
+    "tests/acceptance/test_operational_store_1.py",
+    "tests/acceptance/test_operational_store_2.py",
+    "tests/acceptance/test_operational_store_3.py",
+    "tests/acceptance/test_operational_store_4.py",
+    "tests/acceptance/test_operational_store_5.py",
+    "tests/acceptance/test_operational_store_6.py",
+    "tests/acceptance/test_project_source_record_1.py",
+    "tests/acceptance/test_range_summary_contract_1.py",
+    "tests/acceptance/test_read_change_page_1.py",
+    "tests/acceptance/test_read_snapshot_page_1.py",
+    "tests/acceptance/test_receipt_bound_delivery_1.py",
+    "tests/acceptance/test_reconcile_source_record_1.py",
+    "tests/acceptance/test_schedule_background_polling_1.py",
+    "tests/acceptance/test_send_outbox_message_1.py",
+    "tests/acceptance/test_set_fallback_timezone_policy_1.py",
+    "tests/acceptance/test_set_source_selection_policy_1.py",
+    "tests/acceptance/test_stage_outbox_batch_1.py",
+    "tests/acceptance/test_stage_outbox_batch_2.py",
+    "tests/acceptance/test_stage_sync_checkpoint_1.py",
+    "tests/acceptance/test_stage_sync_checkpoint_2.py",
+    "tests/acceptance/test_stage_sync_completion_1.py",
+    "tests/acceptance/test_summary_contract_1.py",
 ]

@@ -4,7 +4,6 @@ import json
 import unittest
 from pathlib import Path
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -41,7 +40,9 @@ class CoordinateSenderSyncThreeContractTest(unittest.TestCase):
         expected = {(item["scope"], item["version"]) for item in second["dependencies"]}
         expected -= {("stage-outbox-batch", "1"), ("stage-sync-checkpoint", "1")}
         expected |= {("stage-outbox-batch", "2"), ("stage-sync-checkpoint", "2")}
-        self.assertEqual({(item["scope"], item["version"]) for item in third["dependencies"]}, expected)
+        self.assertEqual(
+            {(item["scope"], item["version"]) for item in third["dependencies"]}, expected
+        )
 
 
 if __name__ == "__main__":

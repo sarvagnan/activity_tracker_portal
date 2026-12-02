@@ -5,7 +5,6 @@ import re
 import unittest
 from pathlib import Path
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REQUIRED_KEYS = {
     "contract_schema",
@@ -68,7 +67,9 @@ class ExecuteProcessingJobContractTest(unittest.TestCase):
         self.assertEqual(contract["kind"], "integration")
         self.assertTrue(contract["purpose"])
         self.assertTrue(contract["inputs"])
-        self.assertLessEqual({item["mode"] for item in contract["inputs"]}, {"pure", "effectful", "volatile"})
+        self.assertLessEqual(
+            {item["mode"] for item in contract["inputs"]}, {"pure", "effectful", "volatile"}
+        )
         input_names = [item["name"] for item in contract["inputs"]]
         self.assertEqual(len(input_names), len(set(input_names)))
         self.assertTrue(contract["outputs"])
@@ -76,7 +77,9 @@ class ExecuteProcessingJobContractTest(unittest.TestCase):
         self.assertEqual(len(output_names), len(set(output_names)))
         for failure in contract["named_failures"]:
             self.assertEqual(set(failure), {"name", "outcome"})
-        self.assertEqual([(item["name"], item["outcome"]) for item in contract["named_failures"]], NAMED_FAILURES)
+        self.assertEqual(
+            [(item["name"], item["outcome"]) for item in contract["named_failures"]], NAMED_FAILURES
+        )
         for effect in contract["observable_effects"]:
             self.assertEqual(set(effect), {"name", "description"})
         self.assertEqual([effect["name"] for effect in contract["observable_effects"]], EFFECTS)
@@ -87,7 +90,10 @@ class ExecuteProcessingJobContractTest(unittest.TestCase):
         oracle = contract["acceptance_oracle"]
         self.assertNotIn("freeze_state", oracle)
         self.assertEqual(oracle["specification"], "packs/execute-processing-job-1.spec.md")
-        self.assertEqual(oracle["executable_tests"], {"python": "tests/acceptance/test_execute_processing_job_1.py"})
+        self.assertEqual(
+            oracle["executable_tests"],
+            {"python": "tests/acceptance/test_execute_processing_job_1.py"},
+        )
         self.assertEqual(oracle["runner"], "tests/acceptance/run_execute_processing_job_1.sh")
         self.assertEqual(oracle["languages"], ["python"])
         self.assertTrue((PROJECT_ROOT / oracle["specification"]).is_file(), oracle["specification"])
@@ -97,8 +103,10 @@ class ExecuteProcessingJobContractTest(unittest.TestCase):
         effects = load("packs/execute-processing-job-1.effects.json")
         self.assertEqual(set(effects), {"effects_format", "effects"})
         self.assertEqual(effects["effects_format"], 1)
-        self.assertEqual([effect["name"] for effect in effects["effects"]],
-                         [effect["name"] for effect in contract["observable_effects"]])
+        self.assertEqual(
+            [effect["name"] for effect in effects["effects"]],
+            [effect["name"] for effect in contract["observable_effects"]],
+        )
         for effect in effects["effects"]:
             self.assertEqual(set(effect), {"kind", "name", "system", "outcome", "detail"})
             self.assertEqual(effect["kind"], "action")
@@ -120,7 +128,9 @@ class ExecuteProcessingJobContractTest(unittest.TestCase):
         for reason in DETERMINISTIC_REASONS:
             self.assertIn(reason, outputs["failed_job"])
         self.assertIn(TRANSIENT_REASON, outputs["scheduled_retry"])
-        listed = set(re.findall(r"\b[a-z0-9]+(?:-[a-z0-9]+)+\b", outputs["failed_job"].split("one of", 1)[1]))
+        listed = set(
+            re.findall(r"\b[a-z0-9]+(?:-[a-z0-9]+)+\b", outputs["failed_job"].split("one of", 1)[1])
+        )
         self.assertEqual(listed, set(DETERMINISTIC_REASONS))
 
 

@@ -5,7 +5,6 @@ import re
 import unittest
 from pathlib import Path
 
-
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 REQUIRED_KEYS = {
     "contract_schema",
@@ -64,7 +63,9 @@ class SetSourceSelectionPolicyContractTest(unittest.TestCase):
         self.assertEqual(contract["kind"], "leaf")
         self.assertTrue(contract["purpose"])
         self.assertTrue(contract["inputs"])
-        self.assertLessEqual({item["mode"] for item in contract["inputs"]}, {"pure", "effectful", "volatile"})
+        self.assertLessEqual(
+            {item["mode"] for item in contract["inputs"]}, {"pure", "effectful", "volatile"}
+        )
         input_names = [item["name"] for item in contract["inputs"]]
         self.assertEqual(len(input_names), len(set(input_names)))
         self.assertTrue(contract["outputs"])
@@ -72,7 +73,9 @@ class SetSourceSelectionPolicyContractTest(unittest.TestCase):
         self.assertEqual(len(output_names), len(set(output_names)))
         for failure in contract["named_failures"]:
             self.assertEqual(set(failure), {"name", "outcome"})
-        self.assertEqual([(item["name"], item["outcome"]) for item in contract["named_failures"]], NAMED_FAILURES)
+        self.assertEqual(
+            [(item["name"], item["outcome"]) for item in contract["named_failures"]], NAMED_FAILURES
+        )
         for effect in contract["observable_effects"]:
             self.assertEqual(set(effect), {"name", "description"})
         self.assertEqual([effect["name"] for effect in contract["observable_effects"]], EFFECTS)
@@ -83,7 +86,10 @@ class SetSourceSelectionPolicyContractTest(unittest.TestCase):
         oracle = contract["acceptance_oracle"]
         self.assertNotIn("freeze_state", oracle)
         self.assertEqual(oracle["specification"], SPEC_PATH)
-        self.assertEqual(oracle["executable_tests"], {"python": "tests/acceptance/test_set_source_selection_policy_1.py"})
+        self.assertEqual(
+            oracle["executable_tests"],
+            {"python": "tests/acceptance/test_set_source_selection_policy_1.py"},
+        )
         self.assertEqual(oracle["runner"], "tests/acceptance/run_set_source_selection_policy_1.sh")
         self.assertEqual(oracle["languages"], ["python"])
         self.assertTrue((PROJECT_ROOT / oracle["specification"]).is_file(), oracle["specification"])
@@ -93,8 +99,10 @@ class SetSourceSelectionPolicyContractTest(unittest.TestCase):
         effects = load(EFFECTS_PATH)
         self.assertEqual(set(effects), {"effects_format", "effects"})
         self.assertEqual(effects["effects_format"], 1)
-        self.assertEqual([effect["name"] for effect in effects["effects"]],
-                         [effect["name"] for effect in contract["observable_effects"]])
+        self.assertEqual(
+            [effect["name"] for effect in effects["effects"]],
+            [effect["name"] for effect in contract["observable_effects"]],
+        )
         for effect in effects["effects"]:
             self.assertEqual(set(effect), {"kind", "name", "system", "outcome", "detail"})
             self.assertEqual(effect["kind"], "action")
@@ -104,7 +112,9 @@ class SetSourceSelectionPolicyContractTest(unittest.TestCase):
     def test_refusals_are_declared_once_and_documented(self) -> None:
         contract = load(CONTRACT_PATH)
         spec = (PROJECT_ROOT / SPEC_PATH).read_text(encoding="utf-8")
-        refusal = next(item for item in contract["outputs"] if item["name"] == "selection_refusal")["description"]
+        refusal = next(item for item in contract["outputs"] if item["name"] == "selection_refusal")[
+            "description"
+        ]
         listed = set(re.findall(r"\bselection-[a-z0-9]+(?:-[a-z0-9]+)*\b", refusal))
         self.assertEqual(listed, set(OWN_REFUSALS))
         for name, _ in NAMED_FAILURES:
@@ -114,7 +124,9 @@ class SetSourceSelectionPolicyContractTest(unittest.TestCase):
     def test_measure_vocabulary_is_stated_consistently(self) -> None:
         contract = load(CONTRACT_PATH)
         spec = (PROJECT_ROOT / SPEC_PATH).read_text(encoding="utf-8")
-        vocabulary = next(item for item in contract["inputs"] if item["name"] == "measure_vocabulary")["description"]
+        vocabulary = next(
+            item for item in contract["inputs"] if item["name"] == "measure_vocabulary"
+        )["description"]
         schemas = PROJECT_ROOT / "projection/v1/schemas"
         for measure, record_type in MEASURES.items():
             self.assertRegex(measure, r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$")

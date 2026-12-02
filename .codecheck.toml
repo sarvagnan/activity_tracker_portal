@@ -1,0 +1,36 @@
+version = 1
+
+[pipelines.fix]
+read_only = false
+[[pipelines.fix.steps]]
+id = "safe-lint-fixes"
+command = ["python", "tools/python_check.py", "ruff", "check", "--fix"]
+[[pipelines.fix.steps]]
+id = "format"
+command = ["python", "tools/python_check.py", "ruff", "format"]
+
+[pipelines.check-fast]
+read_only = true
+[[pipelines.check-fast.steps]]
+id = "format-check"
+command = ["python", "tools/python_check.py", "ruff", "format", "--check"]
+[[pipelines.check-fast.steps]]
+id = "lint"
+command = ["python", "tools/python_check.py", "ruff", "check"]
+[[pipelines.check-fast.steps]]
+id = "type-check"
+command = ["python", "tools/python_check.py", "ty", "check", "--error-on-warning"]
+
+[pipelines.check-all]
+read_only = true
+includes = ["check-fast"]
+[[pipelines.check-all.steps]]
+id = "unit-tests"
+command = ["uv", "run", "--frozen", "python", "-m", "unittest", "discover", "-s", "tests/unit"]
+[[pipelines.check-all.steps]]
+id = "governance-tests"
+command = ["uv", "run", "--frozen", "python", "-m", "unittest", "discover", "-s", "tests/governance"]
+
+[pipelines.check]
+read_only = true
+includes = ["check-all"]

@@ -22,12 +22,14 @@ from .operational_store import (
 )
 
 # Each derived measure and the record types it may name (Decisions 2 and 3).
-MEASURES: Mapping[str, tuple[str, ...]] = MappingProxyType({
-    "daily-steps": ("steps",),
-    "heart-rate-summary": ("heart-rate",),
-    "sleep-summary": ("sleep-session",),
-    "weight-series": ("weight",),
-})
+MEASURES: Mapping[str, tuple[str, ...]] = MappingProxyType(
+    {
+        "daily-steps": ("steps",),
+        "heart-rate-summary": ("heart-rate",),
+        "sleep-summary": ("sleep-session",),
+        "weight-series": ("weight",),
+    }
+)
 
 
 class SourceSelectionRefusal(Exception):
@@ -98,8 +100,10 @@ def _validated_request(request: SourceSelectionRequest) -> SourceSelectionReques
     if not isinstance(request, SourceSelectionRequest):
         raise SourceSelectionRefusal("selection-request-invalid")
     if (
-        not isinstance(request.measure, str) or not isinstance(request.record_type, str)
-        or not isinstance(request.origins, tuple) or not request.origins
+        not isinstance(request.measure, str)
+        or not isinstance(request.record_type, str)
+        or not isinstance(request.origins, tuple)
+        or not request.origins
         or any(
             not isinstance(origin, OriginKey)
             or not isinstance(origin.source_system_kind, str)
@@ -107,10 +111,15 @@ def _validated_request(request: SourceSelectionRequest) -> SourceSelectionReques
             for origin in request.origins
         )
         or len(set(request.origins)) != len(request.origins)
-        or any(bound is not None and type(bound) is not date
-               for bound in (request.first_date, request.last_date))
-        or (request.first_date is not None and request.last_date is not None
-            and request.last_date < request.first_date)
+        or any(
+            bound is not None and type(bound) is not date
+            for bound in (request.first_date, request.last_date)
+        )
+        or (
+            request.first_date is not None
+            and request.last_date is not None
+            and request.last_date < request.first_date
+        )
     ):
         raise SourceSelectionRefusal("selection-request-invalid")
     _validate_measure_pair(request.measure, request.record_type)
@@ -130,7 +139,8 @@ def _validated_request(request: SourceSelectionRequest) -> SourceSelectionReques
 
 
 def _inspect_request(
-    view: StoreView, request: SourceSelectionRequest,
+    view: StoreView,
+    request: SourceSelectionRequest,
 ) -> tuple[SourceSelectionPreview, SourceSelectionPolicyRecord | None]:
     """Check origins and compute the preview from the caller's single view."""
     known = {
@@ -170,26 +180,34 @@ def _inspect_request(
     # The published timeline is in date order; its disjoint policies can leave
     # at most one residual on either side of the request.
     return SourceSelectionPreview(
-        request, None, tuple(sorted(supersedes)), tuple(uncovered),
+        request,
+        None,
+        tuple(sorted(supersedes)),
+        tuple(uncovered),
     ), None
 
 
-def source_selection_choices(store: object, measure: str, record_type: str) -> SourceSelectionChoices:
+def source_selection_choices(
+    store: object, measure: str, record_type: str
+) -> SourceSelectionChoices:
     """Offer the known origins and live policies without reading health evidence."""
     _validate_measure_pair(measure, record_type)
     measure, record_type = str.__str__(measure), str.__str__(record_type)
-    with store.read() as view:
+    with store.read() as view:  # ty: ignore[missing-attribute]  # Preserve the public object annotation; callers supply delegating stores.
         return SourceSelectionChoices(
-            measure, record_type,
+            measure,
+            record_type,
             view.known_origins(record_type),
             view.source_selection_timeline(measure, record_type),
         )
 
 
-def preview_source_selection(store: object, request: SourceSelectionRequest) -> SourceSelectionPreview:
+def preview_source_selection(
+    store: object, request: SourceSelectionRequest
+) -> SourceSelectionPreview:
     """Describe a request's replacement and uncovered dates without writing."""
     request = _validated_request(request)
-    with store.read() as view:
+    with store.read() as view:  # ty: ignore[missing-attribute]  # Preserve the public object annotation; callers supply delegating stores.
         preview, _ = _inspect_request(view, request)
     return preview
 
@@ -209,7 +227,7 @@ def set_source_selection_policy(
     ):
         raise SourceSelectionRefusal("selection-request-invalid")
 
-    with store.read() as view:
+    with store.read() as view:  # ty: ignore[missing-attribute]  # Preserve the public object annotation; callers supply delegating stores.
         preview, repeated = _inspect_request(view, request)
     if repeated is not None:
         return SourceSelectionResult(repeated, False, ())
@@ -218,7 +236,7 @@ def set_source_selection_policy(
 
     at = clock()
     try:
-        policy = store.record_source_selection_policy(
+        policy = store.record_source_selection_policy(  # ty: ignore[missing-attribute]  # Preserve the public object annotation; callers supply delegating stores.
             measure=request.measure,
             record_type=request.record_type,
             origins=request.origins,

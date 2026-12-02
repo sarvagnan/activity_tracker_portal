@@ -29,10 +29,14 @@ class _WeightProcessor:
     record_type: str = "weight"
     processor_version: str = "interpret-weight@1"
     supported_schema_versions: frozenset[int] = frozenset({1})
-    body_schema: BodySchema = BodySchema("weight", 1, (NumericField("/weight_grams", "float", "g"),))
+    body_schema: BodySchema = BodySchema(
+        "weight", 1, (NumericField("/weight_grams", "float", "g"),)
+    )
     quarantine_reasons: frozenset[str] = frozenset({"weight-out-of-range"})
 
-    def interpret_body(self, record: Mapping[str, Any], temporal: TemporalHeader) -> Mapping[str, Any] | Quarantine:
+    def interpret_body(
+        self, record: Mapping[str, Any], temporal: TemporalHeader
+    ) -> Mapping[str, Any] | Quarantine:
         mass = record["weight_grams"]
         # Check before float conversion: schema-valid integers can be enormous.
         if not WEIGHT_MIN_GRAMS <= mass <= WEIGHT_MAX_GRAMS:

@@ -5,7 +5,7 @@ stage and the claim queue gets a bounded turn, so no stage drains its backlog
 before another runs. Future summary/export queues must join these bounded turns.
 """
 
-from __future__ import annotations
+from __future__ import annotations  # noqa: I001  # Preserve the published module import order and import-time behavior.
 
 import argparse
 from collections.abc import Callable, Mapping
@@ -24,8 +24,18 @@ from uuid import uuid4
 from activity_tracker_portal import execute_processing_job, operational_store as store_module
 from activity_tracker_portal.ingress import PortalWriter, PortalWriterBusy
 from activity_tracker_portal.interpret_source_projection import Quarantine, decode_envelope
-from activity_tracker_portal.operational_store import Lease, ProjectionEntry, RetractionEntry, StoreRefusal, StoreRetryable
-from activity_tracker_portal.reconcile_source_record import ReconcileRefusal, ReconcileRetryable, reconcile
+from activity_tracker_portal.operational_store import (
+    Lease,
+    ProjectionEntry,
+    RetractionEntry,
+    StoreRefusal,
+    StoreRetryable,
+)
+from activity_tracker_portal.reconcile_source_record import (
+    ReconcileRefusal,
+    ReconcileRetryable,
+    reconcile,
+)
 
 LOG = logging.getLogger("activity_tracker_portal.worker")
 
@@ -36,7 +46,9 @@ class WorkerSettings:
 
     store_path: Path
     reserve_bytes: int
-    processor_versions: Mapping[str, str] = field(default_factory=lambda: dict(execute_processing_job.PROCESSOR_VERSIONS))
+    processor_versions: Mapping[str, str] = field(
+        default_factory=lambda: dict(execute_processing_job.PROCESSOR_VERSIONS)
+    )
     batch_size: int = 100
     claim_batch_size: int = 10
     max_discovery_window: int = 10000
@@ -53,36 +65,53 @@ class WorkerSettings:
                 raise ValueError
             if type(self.reserve_bytes) is not int or self.reserve_bytes < 0:
                 raise ValueError
-            for value, maximum in ((self.batch_size, 1000), (self.claim_batch_size, 1000),
-                                   (self.lease_seconds, 86400), (self.max_attempts, 100),
-                                   (self.max_discovery_window, 10000)):
+            for value, maximum in (
+                (self.batch_size, 1000),
+                (self.claim_batch_size, 1000),
+                (self.lease_seconds, 86400),
+                (self.max_attempts, 100),
+                (self.max_discovery_window, 10000),
+            ):
                 if type(value) is not int or not 1 <= value <= maximum:
                     raise ValueError
             if self.max_discovery_window < self.batch_size:
                 raise ValueError
-            for value in (self.discovery_interval, self.idle_seconds, self.max_idle_seconds,
-                          self.refusal_retry_seconds):
+            for value in (
+                self.discovery_interval,
+                self.idle_seconds,
+                self.max_idle_seconds,
+                self.refusal_retry_seconds,
+            ):
                 if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
                     raise ValueError
             if self.max_idle_seconds < self.idle_seconds:
                 raise ValueError
             for record_type, version in self.processor_versions.items():
-                if (not isinstance(record_type, str) or not isinstance(version, str)
-                    or execute_processing_job.PROCESSOR_VERSIONS.get(record_type) != version):
+                if (
+                    not isinstance(record_type, str)
+                    or not isinstance(version, str)
+                    or execute_processing_job.PROCESSOR_VERSIONS.get(record_type) != version
+                ):
                     raise ValueError
-            object.__setattr__(self, "processor_versions", MappingProxyType(dict(self.processor_versions)))
+            object.__setattr__(
+                self, "processor_versions", MappingProxyType(dict(self.processor_versions))
+            )
             object.__setattr__(self, "store_path", Path(self.store_path))
-        except (ValueError, TypeError, AttributeError, OverflowError):
+        except ValueError, TypeError, AttributeError, OverflowError:
             raise ValueError("invalid worker configuration") from None
 
     @classmethod
     def from_file(cls, path: str | Path) -> WorkerSettings:
         try:
             data = json.loads(Path(path).read_text(encoding="utf-8"))
-            if type(data) is not dict or type(data.get("store_path")) is not str or not data["store_path"]:
+            if (
+                type(data) is not dict
+                or type(data.get("store_path")) is not str
+                or not data["store_path"]
+            ):
                 raise ValueError
             return cls(**data)
-        except (OSError, UnicodeError, ValueError, TypeError):
+        except OSError, UnicodeError, ValueError, TypeError:
             raise ValueError("invalid worker configuration") from None
 
 
@@ -96,13 +125,18 @@ class Worker:
     for the governed expiry/recovery path.
     """
 
-    def __init__(self, writer: PortalWriter, settings: WorkerSettings, *,
-                 handler: Callable[[Lease], object] | None = None,
-                 worker_id: str | None = None,
-                 clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
-                 monotonic: Callable[[], float] = time.monotonic,
-                 sleep: Callable[[float], object] | None = None,
-                 stop: threading.Event | None = None) -> None:
+    def __init__(
+        self,
+        writer: PortalWriter,
+        settings: WorkerSettings,
+        *,
+        handler: Callable[[Lease], object] | None = None,
+        worker_id: str | None = None,
+        clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
+        monotonic: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], object] | None = None,
+        stop: threading.Event | None = None,
+    ) -> None:
         self.writer, self.settings, self.handler = writer, settings, handler
         self.worker_id = worker_id if worker_id is not None else f"portal-worker-{uuid4()}"
         if not isinstance(self.worker_id, str) or not self.worker_id:
@@ -113,7 +147,8 @@ class Worker:
         self._retry_records: list[int] = []
         self._retryable = False
         self._refusers: dict[str, dict[object, float]] = {
-            stage: {} for stage in ("index", "selection", "processing")}
+            stage: {} for stage in ("index", "selection", "processing")
+        }
         self._retry_first: set[str] = set()
         self._saturation_logged: set[str] = set()
 
@@ -122,7 +157,11 @@ class Worker:
             return operation()
         except (StoreRetryable, ReconcileRetryable) as error:
             self._retryable = True
-            failure = error.failure if error.failure in store_module.FAILURES | {"evidence-moved"} else "unknown"
+            failure = (
+                error.failure
+                if error.failure in store_module.FAILURES | {"evidence-moved"}
+                else "unknown"
+            )
             LOG.warning("worker %s retryable: %s", stage, failure)
         except (StoreRefusal, ReconcileRefusal) as error:
             failure = error.failure if error.failure in store_module.FAILURES else "unknown"
@@ -135,8 +174,9 @@ class Worker:
     def _discover(self, stage, operation, key):
         remembered = self._refusers[stage]
         window = min(self.settings.batch_size + len(remembered), self.settings.max_discovery_window)
-        items = self._attempt(f"{stage}-discovery", lambda: self._read(
-            lambda view: operation(view, window)))
+        items = self._attempt(
+            f"{stage}-discovery", lambda: self._read(lambda view: operation(view, window))
+        )
         if items is None:
             return ()
         by_key = {key(item): item for item in items}
@@ -152,18 +192,18 @@ class Worker:
         candidates = due + fresh if stage in self._retry_first else fresh + due
         if fresh and due:
             self._retry_first.symmetric_difference_update({stage})
-        return candidates[:self.settings.batch_size]
+        return candidates[: self.settings.batch_size]
 
     def _batch(self, stage, items, key, operation, *, discovery_stage) -> None:
         remembered = self._refusers[discovery_stage]
         capacity = self.settings.max_discovery_window - self.settings.batch_size
-        for item in items[:self.settings.batch_size]:
+        for item in items[: self.settings.batch_size]:
             if self.stop.is_set():
                 break
             identity = key(item)
             # Operations may return None on success; distinguish that from the
             # exception path in _attempt without changing their interfaces.
-            succeeded = self._attempt(stage, lambda: (operation(item), True)[1])
+            succeeded = self._attempt(stage, lambda: (operation(item), True)[1])  # noqa: B023  # _attempt invokes this callback synchronously before the loop advances.
             was_remembered = identity in remembered
             remembered.pop(identity, None)
             if succeeded:
@@ -183,13 +223,23 @@ class Worker:
         if item.projection is None:
             entry = RetractionEntry(item.position)
         else:
-            envelope = decode_envelope(item.projection, item.record_type, item.projection_schema_version)
+            envelope = decode_envelope(
+                item.projection, item.record_type, item.projection_schema_version
+            )
             if isinstance(envelope, Quarantine):
-                self.writer.run(lambda store: store.quarantine_item(
-                    item.position, envelope.reason, envelope.pointer, self.clock()))
+                self.writer.run(
+                    lambda store: store.quarantine_item(
+                        item.position, envelope.reason, envelope.pointer, self.clock()
+                    )
+                )
                 return
-            entry = ProjectionEntry(item.position, envelope.source_system_kind, envelope.origin,
-                                    envelope.source_identity, envelope.last_modified_time)
+            entry = ProjectionEntry(
+                item.position,
+                envelope.source_system_kind,
+                envelope.origin,
+                envelope.source_identity,
+                envelope.last_modified_time,
+            )
         # One item per call isolates a refusal without dropping its neighbors.
         self.writer.run(lambda store: store.index_items((entry,), self.clock()))
 
@@ -206,42 +256,77 @@ class Worker:
         self._retryable = False
         limit = self.settings.batch_size
         if discover and not self.stop.is_set():
-            items = self._discover("index", lambda view, window: view.items_awaiting_index(window),
-                                   lambda item: item.position)
-            self._batch("index", items, lambda item: item.position, self._index, discovery_stage="index")
+            items = self._discover(
+                "index",
+                lambda view, window: view.items_awaiting_index(window),
+                lambda item: item.position,
+            )
+            self._batch(
+                "index", items, lambda item: item.position, self._index, discovery_stage="index"
+            )
 
         records = self._retry_records
         self._retry_records = []
         if discover and not self.stop.is_set():
-            found = self._discover("selection", lambda view, window: view.records_awaiting_selection(window),
-                                   lambda record_id: record_id)
+            found = self._discover(
+                "selection",
+                lambda view, window: view.records_awaiting_selection(window),
+                lambda record_id: record_id,
+            )
             # Discovery gets first choice of the bounded turn; evidence-moved
             # retries fill spare slots. Any remainder stays discoverable in
             # the store, keeping the in-memory retry list bounded too.
             pending = list(dict.fromkeys(list(found) + records))
             records = pending[:limit]
-        self._batch("reconcile", records, lambda record_id: record_id, self._reconcile,
-                    discovery_stage="selection")
+        self._batch(
+            "reconcile",
+            records,
+            lambda record_id: record_id,
+            self._reconcile,
+            discovery_stage="selection",
+        )
 
         if discover and not self.stop.is_set():
-            selections = self._discover("processing", lambda view, window: view.selections_awaiting_processing(
-                self.settings.processor_versions, window), lambda selection: selection.record_id)
-            self._batch("enqueue", selections or (), lambda selection: selection.record_id,
-                        lambda selection: self.writer.run(lambda store: store.enqueue_processing(
-                    selection.record_id, selection.selection_id, selection.processor_version,
-                    self.settings.max_attempts, self.clock())), discovery_stage="processing")
+            selections = self._discover(
+                "processing",
+                lambda view, window: view.selections_awaiting_processing(
+                    self.settings.processor_versions, window
+                ),
+                lambda selection: selection.record_id,
+            )
+            self._batch(
+                "enqueue",
+                selections or (),
+                lambda selection: selection.record_id,
+                lambda selection: self.writer.run(
+                    lambda store: store.enqueue_processing(
+                        selection.record_id,
+                        selection.selection_id,
+                        selection.processor_version,
+                        self.settings.max_attempts,
+                        self.clock(),
+                    )
+                ),
+                discovery_stage="processing",
+            )
 
         claimed = 0
         if self.handler is not None:
             for _ in range(self.settings.claim_batch_size):
                 if self.stop.is_set():
                     break
-                lease = self._attempt("claim", lambda: self.writer.run(lambda store: store.claim_processing_job(
-                    self.worker_id, self.settings.lease_seconds, self.clock())))
+                lease = self._attempt(
+                    "claim",
+                    lambda: self.writer.run(
+                        lambda store: store.claim_processing_job(
+                            self.worker_id, self.settings.lease_seconds, self.clock()
+                        )
+                    ),
+                )
                 if lease is None:
                     break
                 claimed += 1
-                self._attempt("handler", lambda: self.handler(lease))
+                self._attempt("handler", lambda: self.handler(lease))  # noqa: B023  # ty: ignore[not-callable]  # _attempt invokes this callback synchronously before the loop advances. The outer handler guard applies; preserve handler lookup inside _attempt.
         return claimed
 
     def run(self, *, max_cycles: int | None = None) -> None:
@@ -262,17 +347,25 @@ class Worker:
             if not claimed or self._retryable:
                 # Retry backoff remains positive even when a slow cycle has
                 # passed the discovery deadline. Only idle waits are capped.
-                delay = idle_delay if self._retryable else min(
-                    idle_delay, max(0.0, next_discovery - self.monotonic()))
+                delay = (
+                    idle_delay
+                    if self._retryable
+                    else min(idle_delay, max(0.0, next_discovery - self.monotonic()))
+                )
                 self.sleep(delay)
                 idle_delay = min(idle_delay * 2, self.settings.max_idle_seconds)
             else:
                 idle_delay = self.settings.idle_seconds
 
 
-def main(argv: list[str] | None = None, *,
-         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> int:
-    parser = argparse.ArgumentParser(prog="portal-worker", description="Run the supervised Portal lease worker")
+def main(
+    argv: list[str] | None = None,
+    *,
+    clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
+) -> int:
+    parser = argparse.ArgumentParser(
+        prog="portal-worker", description="Run the supervised Portal lease worker"
+    )
     parser.add_argument("--config", required=True, help="Path to the worker JSON configuration")
     parser.add_argument("--max-cycles", type=int, help="Exit after this many bounded cycles")
     args = parser.parse_args(argv)
@@ -285,24 +378,30 @@ def main(argv: list[str] | None = None, *,
         return 1
 
     stop = threading.Event()
-    previous = {sig: signal.signal(sig, lambda *_: stop.set()) for sig in (signal.SIGINT, signal.SIGTERM)}
+    previous = {
+        sig: signal.signal(sig, lambda *_: stop.set()) for sig in (signal.SIGINT, signal.SIGTERM)
+    }
     try:
         # Startup retryables back off too, without disclosing filesystem errors.
         while not stop.is_set():
             try:
-                writer = PortalWriter(settings.store_path, reserve_bytes=settings.reserve_bytes, role="worker")
+                writer = PortalWriter(
+                    settings.store_path, reserve_bytes=settings.reserve_bytes, role="worker"
+                )
                 break
             except StoreRetryable:
                 LOG.warning("worker startup retryable")
                 stop.wait(settings.idle_seconds)
-            except (StoreRefusal, PortalWriterBusy, OSError):
+            except StoreRefusal, PortalWriterBusy, OSError:
                 LOG.error("worker startup refused")
                 return 1
         else:
             return 0
         try:
             handler = execute_processing_job.make_job_handler(writer, clock=clock)
-            Worker(writer, settings, handler=handler, clock=clock, stop=stop).run(max_cycles=args.max_cycles)
+            Worker(writer, settings, handler=handler, clock=clock, stop=stop).run(
+                max_cycles=args.max_cycles
+            )
         finally:
             writer.close()
     finally:

@@ -8,7 +8,7 @@ its unresolved instants, and its latest point (packs/derive-weight-series-1.spec
 
 """
 
-from __future__ import annotations
+from __future__ import annotations  # noqa: I001  # Preserve the published module import order and import-time behavior.
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field, fields
@@ -36,10 +36,25 @@ FAILURES: tuple[str, ...] = (
 )
 
 __all__ = [
-    "DERIVATION_VERSION", "FAILURES", "MEASURE", "PROCESSOR_VERSION", "RECORD_TYPE", "WINDOW_DAYS",
-    "RevisionBytes", "SelectionPolicy", "WeightEvidence", "WeightOutcome", "WeightPoint", "WeightSeriesBody",
-    "WeightSeriesFailure", "WeightTie", "decode_weight_series_body", "derive_weight_series", "evidence_window",
+    "DERIVATION_VERSION",
+    "FAILURES",
+    "MEASURE",
+    "PROCESSOR_VERSION",
+    "RECORD_TYPE",
+    "WINDOW_DAYS",
+    "RevisionBytes",
+    "SelectionPolicy",
+    "WeightEvidence",
+    "WeightOutcome",
+    "WeightPoint",
+    "WeightSeriesBody",
+    "WeightSeriesFailure",
+    "WeightTie",
+    "decode_weight_series_body",
+    "derive_weight_series",
+    "evidence_window",
 ]
+
 
 class WeightSeriesFailure(Exception):
     """A named failure raised instead of a result; it carries only the failure name."""
@@ -55,6 +70,7 @@ class _Refusal(Exception):
 
 # Representations show identities, kinds, and counts only: never an instant, a
 # mass, an origin, a date, or bytes (R16).
+
 
 @dataclass(frozen=True)
 class RevisionBytes:
@@ -127,20 +143,39 @@ class WeightSeriesBody:
 
 # Only exact fact classes and built-in leaves may cross into calculation. In
 # particular, a dataclass instance does not make its untyped fields trustworthy.
-_FACT_FIELDS = tuple((cls, tuple(item.name for item in fields(cls))) for cls in (
-    RevisionBytes, WeightOutcome, WeightEvidence, SelectionPolicy, summary_contract.DeliveryPosition, summary_contract.HealthSummary, summary_contract.SummaryHeader, summary_contract.Coverage, summary_contract.DataWatermark,
-))
+_FACT_FIELDS = tuple(
+    (cls, tuple(item.name for item in fields(cls)))
+    for cls in (
+        RevisionBytes,
+        WeightOutcome,
+        WeightEvidence,
+        SelectionPolicy,
+        summary_contract.DeliveryPosition,
+        summary_contract.HealthSummary,
+        summary_contract.SummaryHeader,
+        summary_contract.Coverage,
+        summary_contract.DataWatermark,
+    )
+)
 
 
 def _input_facts(value):
     kind = type(value)
-    if (value is None or kind is str or kind is int or kind is bool
-            or kind is bytes or kind is float or kind is date):
+    if (
+        value is None
+        or kind is str
+        or kind is int
+        or kind is bool
+        or kind is bytes
+        or kind is float
+        or kind is date
+    ):
         return
     if kind is datetime:
         # Exact standard timezone implementations cannot dispatch to caller code.
-        _require(type(value.tzinfo) is timezone or type(value.tzinfo) is ZoneInfo
-                 or value.tzinfo is None)
+        _require(
+            type(value.tzinfo) is timezone or type(value.tzinfo) is ZoneInfo or value.tzinfo is None
+        )
         return
     if kind is tuple:
         for item in value:
@@ -163,9 +198,10 @@ def _prepare_positions(positions):
         times = []
         for value in (position.receipt_time, position.processed_at):
             _require(type(value) is datetime and value.utcoffset() is not None)
-            times.append(value.astimezone(timezone.utc))
-        result.append(summary_contract.DeliveryPosition(
-            position.installation_id, position.sequence, *times))
+            times.append(value.astimezone(timezone.utc))  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
+        result.append(
+            summary_contract.DeliveryPosition(position.installation_id, position.sequence, *times)
+        )
     return tuple(result)
 
 
@@ -205,7 +241,7 @@ def _failure_boundary(operation):
             _prepare_inputs(inputs.arguments)
             trusted = True
             return operation(*inputs.args, **inputs.kwargs)
-        except (KeyboardInterrupt, SystemExit, GeneratorExit):
+        except KeyboardInterrupt, SystemExit, GeneratorExit:
             raise
         except BaseException as exc:
             failure = FAILURES[0]
@@ -221,6 +257,7 @@ def _failure_boundary(operation):
             # active handler/throw/__exit__ exception. Clear it before re-raise.
             exc.__context__ = None
             raise
+
     return checked
 
 
@@ -237,7 +274,9 @@ def _nonempty_text(value):
     _require(type(value) is str and bool(value))
 
 
-_INSTANT = re.compile(r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{3}|[0-9]{6}|[0-9]{9}))?Z")
+_INSTANT = re.compile(
+    r"([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.([0-9]{3}|[0-9]{6}|[0-9]{9}))?Z"
+)
 _EPOCH = datetime(1970, 1, 1)
 _SECOND_NS = 1_000_000_000
 
@@ -246,7 +285,7 @@ def _instant_ns(text, *, body=False):
     _require(type(text) is str)
     match = _INSTANT.fullmatch(text)
     _require(match is not None)
-    year, month, day, hour, minute, second, fraction = match.groups()
+    year, month, day, hour, minute, second, fraction = match.groups()  # ty: ignore[missing-union-attribute]  # The preceding _require rejects a missing regular-expression match.
     _require(not body or fraction is not None and len(fraction) == 9)
     whole = datetime(int(year), int(month), int(day), int(hour), int(minute), int(second))
     delta = whole - _EPOCH
@@ -256,15 +295,19 @@ def _instant_ns(text, *, body=False):
 def _instant_text(value):
     seconds, fraction = divmod(value, _SECOND_NS)
     whole = _EPOCH + timedelta(seconds=seconds)
-    return (f"{whole.year:04d}-{whole.month:02d}-{whole.day:02d}T"
-            f"{whole.hour:02d}:{whole.minute:02d}:{whole.second:02d}.{fraction:09d}Z")
+    return (
+        f"{whole.year:04d}-{whole.month:02d}-{whole.day:02d}T"
+        f"{whole.hour:02d}:{whole.minute:02d}:{whole.second:02d}.{fraction:09d}Z"
+    )
 
 
 def _window(local_date):
     _require(type(local_date) is date)
     ordinal = local_date.toordinal()
-    return (date.fromordinal(max(1, ordinal - WINDOW_DAYS)),
-            date.fromordinal(min(date.max.toordinal(), ordinal + WINDOW_DAYS)))
+    return (
+        date.fromordinal(max(1, ordinal - WINDOW_DAYS)),
+        date.fromordinal(min(date.max.toordinal(), ordinal + WINDOW_DAYS)),
+    )
 
 
 def _outcome(outcome):
@@ -286,25 +329,33 @@ def _revision(item, outcome, *, current):
     body = summary_contract._load_object(revision.body_bytes, binary64=True)
     _require(header["record_type"] == RECORD_TYPE)
     schema = header["body_schema"]
-    _require(type(schema) is dict and set(schema) == {"body_version", "record_type"}
-             and type(schema["body_version"]) is int and schema["body_version"] == 1
-             and schema["record_type"] == RECORD_TYPE)
+    _require(
+        type(schema) is dict
+        and set(schema) == {"body_version", "record_type"}
+        and type(schema["body_version"]) is int
+        and schema["body_version"] == 1
+        and schema["record_type"] == RECORD_TYPE
+    )
     _require(header["record_id"] == summary_contract._decimal_text(item.record_id))
     # A noncurrent revision may legitimately belong to an older selection.
     _positive_identity(summary_contract._decimal_value(header["selection_id"]))
     if current:
         _require(header["selection_id"] == summary_contract._decimal_text(item.selection_id))
-    _require(header["source_system_kind"] == item.source_system_kind
-             and header["origin"] == item.origin
-             and header["processor_version"] == outcome.processor_version
-             and header["policy_identity"] == outcome.policy_identity
-             and header["body_sha256"] == hashlib.sha256(revision.body_bytes).hexdigest())
+    _require(
+        header["source_system_kind"] == item.source_system_kind
+        and header["origin"] == item.origin
+        and header["processor_version"] == outcome.processor_version
+        and header["policy_identity"] == outcome.policy_identity
+        and header["body_sha256"] == hashlib.sha256(revision.body_bytes).hexdigest()
+    )
     time = header["time"]
     _require(type(time) is dict and time["shape"] == "instant")
     start = time["start"]
     _require(type(start) is dict)
     day_text = start["local_date"]
-    _require(type(day_text) is str and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day_text) is not None)
+    _require(
+        type(day_text) is str and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day_text) is not None
+    )
     day = date.fromisoformat(day_text)
     instant = _instant_ns(start["instant"])
     _require(set(body) == {"weight_grams"} and type(body["weight_grams"]) is float)
@@ -321,8 +372,11 @@ def _validated_evidence(evidence, window):
         _positive_identity(item.selection_id)
         _nonempty_text(item.source_system_kind)
         _nonempty_text(item.origin)
-        _require(item.record_id not in seen and item.selection_kind in ("projection", "conflict")
-                 and type(item.job_failed) is bool)
+        _require(
+            item.record_id not in seen
+            and item.selection_kind in ("projection", "conflict")
+            and type(item.job_failed) is bool
+        )
         seen.add(item.record_id)
         _outcome(item.last_revision)
         _require(item.last_revision.kind == "revision")
@@ -342,7 +396,9 @@ def _validated_policies(policies, window):
     # number of times regardless of the evidence or policy count.
     by_date = {}
     seen = set()
-    days = tuple(date.fromordinal(n) for n in range(window[0].toordinal(), window[1].toordinal() + 1))
+    days = tuple(
+        date.fromordinal(n) for n in range(window[0].toordinal(), window[1].toordinal() + 1)
+    )
     for policy in policies:
         _require(type(policy) is SelectionPolicy)
         _positive_identity(policy.policy_id)
@@ -367,13 +423,20 @@ def _validated_policies(policies, window):
 
 
 def _usable(item):
-    return (item.selection_kind == "projection" and not item.job_failed
-            and item.outcome is not None and item.outcome.kind == "revision")
+    return (
+        item.selection_kind == "projection"
+        and not item.job_failed
+        and item.outcome is not None
+        and item.outcome.kind == "revision"
+    )
 
 
 def _point_json(point):
-    return {"instant": _instant_text(point.instant_ns), "weight_grams": point.weight_grams,
-            "record_ids": [summary_contract._decimal_text(n) for n in point.record_ids]}
+    return {
+        "instant": _instant_text(point.instant_ns),
+        "weight_grams": point.weight_grams,
+        "record_ids": [summary_contract._decimal_text(n) for n in point.record_ids],
+    }
 
 
 def _derive(local_date, parsed, by_date, positions):
@@ -393,8 +456,11 @@ def _derive(local_date, parsed, by_date, positions):
         admitted = len(policy[1]) == 1 if policy is not None else len(available.get(day, ())) == 1
         usable = _usable(item)
         if usable and admitted:
-            observations.append(duplicate_observation_contract.Observation(
-                item.record_id, 0, item.source_system_kind, item.origin, instant, mass))
+            observations.append(
+                duplicate_observation_contract.Observation(
+                    item.record_id, 0, item.source_system_kind, item.origin, instant, mass
+                )
+            )
             if day == local_date:
                 eligible_today.add(item.record_id)
         if day == local_date:
@@ -428,27 +494,52 @@ def _derive(local_date, parsed, by_date, positions):
             standing, outcome_id, version, identity = "failed", None, PROCESSOR_VERSION, None
         else:
             outcome = item.outcome
-            standing = {"quarantine": "quarantined", "policy-pending": "policy-pending",
-                        "unmodeled": "unresolved", "revision": "unresolved"}[outcome.kind]
+            standing = {
+                "quarantine": "quarantined",
+                "policy-pending": "policy-pending",
+                "unmodeled": "unresolved",
+                "revision": "unresolved",
+            }[outcome.kind]
             if item.record_id in contributing:
                 standing = "contributing"
-            outcome_id, version, identity = outcome.outcome_id, outcome.processor_version, outcome.policy_identity
-        entries.append(summary_contract.EvidenceEntry(
-            item.record_id, item.selection_id, outcome_id, standing, version, identity))
+            outcome_id, version, identity = (
+                outcome.outcome_id,
+                outcome.processor_version,
+                outcome.policy_identity,
+            )
+        entries.append(
+            summary_contract.EvidenceEntry(
+                item.record_id, item.selection_id, outcome_id, standing, version, identity
+            )
+        )
     body = None
     if points:
         latest = points[-1] if not ties or points[-1].instant_ns > ties[-1].instant_ns else None
-        body = summary_contract._encode({
-            "latest": _point_json(latest) if latest is not None else None,
-            "points": [_point_json(point) for point in points],
-            "ties": [{"instant": _instant_text(tie.instant_ns),
-                      "record_ids": [summary_contract._decimal_text(n) for n in tie.record_ids]} for tie in ties],
-        })
+        body = summary_contract._encode(
+            {
+                "latest": _point_json(latest) if latest is not None else None,
+                "points": [_point_json(point) for point in points],
+                "ties": [
+                    {
+                        "instant": _instant_text(tie.instant_ns),
+                        "record_ids": [summary_contract._decimal_text(n) for n in tie.record_ids],
+                    }
+                    for tie in ties
+                ],
+            }
+        )
     return summary_contract.build_summary(
-        measure=MEASURE, record_type=RECORD_TYPE, local_date=local_date,
-        derivation_version=DERIVATION_VERSION, processor_version=PROCESSOR_VERSION,
+        measure=MEASURE,
+        record_type=RECORD_TYPE,
+        local_date=local_date,
+        derivation_version=DERIVATION_VERSION,
+        processor_version=PROCESSOR_VERSION,
         source_selection_policy=by_date[local_date][0] if local_date in by_date else None,
-        evidence=entries, reported_conditions=conditions, positions=positions, body=body)
+        evidence=entries,
+        reported_conditions=conditions,
+        positions=positions,
+        body=body,
+    )
 
 
 @_failure_boundary
@@ -469,16 +560,26 @@ def derive_weight_series(
     _require(type(positions) is tuple)
     # Validate caller-owned watermark facts before deriving any observations.
     summary_contract.build_summary(
-        measure=MEASURE, record_type=RECORD_TYPE, local_date=local_date,
-        derivation_version=DERIVATION_VERSION, processor_version=PROCESSOR_VERSION,
-        source_selection_policy=None, evidence=(), reported_conditions=(), positions=positions, body=None)
-    if any(item.selection_kind == "projection" and item.outcome is None and not item.job_failed
-           for item, _, _, _ in parsed):
+        measure=MEASURE,
+        record_type=RECORD_TYPE,
+        local_date=local_date,
+        derivation_version=DERIVATION_VERSION,
+        processor_version=PROCESSOR_VERSION,
+        source_selection_policy=None,
+        evidence=(),
+        reported_conditions=(),
+        positions=positions,
+        body=None,
+    )
+    if any(
+        item.selection_kind == "projection" and item.outcome is None and not item.job_failed
+        for item, _, _, _ in parsed
+    ):
         raise _Refusal(FAILURES[2])
     try:
         return _derive(local_date, parsed, by_date, positions)
     except Exception:
-        raise _Refusal(FAILURES[3])
+        raise _Refusal(FAILURES[3])  # noqa: B904  # Preserve implicit chaining inside the existing public failure boundary.
 
 
 @_failure_boundary
@@ -492,15 +593,18 @@ def evidence_window(*, local_date: date, evidence: Iterable[WeightEvidence]) -> 
 def _decode_ids(value):
     _require(type(value) is list and bool(value))
     ids = tuple(summary_contract._decimal_value(n) for n in value)
-    _require(all(a < b for a, b in zip(ids, ids[1:])))
+    _require(all(a < b for a, b in zip(ids, ids[1:])))  # noqa: B905  # Preserve the published zip call and its default truncation behavior.
     return ids
 
 
 def _decode_point(value):
     _require(type(value) is dict and set(value) == {"instant", "record_ids", "weight_grams"})
     _require(type(value["weight_grams"]) is float and math.isfinite(value["weight_grams"]))
-    return WeightPoint(_instant_ns(value["instant"], body=True), value["weight_grams"],
-                       _decode_ids(value["record_ids"]))
+    return WeightPoint(
+        _instant_ns(value["instant"], body=True),
+        value["weight_grams"],
+        _decode_ids(value["record_ids"]),
+    )
 
 
 @_failure_boundary
@@ -508,8 +612,11 @@ def decode_weight_series_body(summary: summary_contract.HealthSummary) -> Weight
     """Decode this derivation's checked body, or None when no value exists."""
     _require(type(summary) is summary_contract.HealthSummary)
     header = summary.header
-    _require(header.derivation_version == DERIVATION_VERSION
-             and header.measure == MEASURE and header.record_type == RECORD_TYPE)
+    _require(
+        header.derivation_version == DERIVATION_VERSION
+        and header.measure == MEASURE
+        and header.record_type == RECORD_TYPE
+    )
     if summary.body_bytes is None:
         return None
     body = summary_contract._load_object(summary.body_bytes, binary64=True)
@@ -520,10 +627,14 @@ def decode_weight_series_body(summary: summary_contract.HealthSummary) -> Weight
     ties = []
     for value in body["ties"]:
         _require(type(value) is dict and set(value) == {"instant", "record_ids"})
-        ties.append(WeightTie(_instant_ns(value["instant"], body=True), _decode_ids(value["record_ids"])))
-    _require(all(a.instant_ns < b.instant_ns for a, b in zip(points, points[1:])))
-    _require(all(a.instant_ns < b.instant_ns for a, b in zip(ties, ties[1:])))
-    _require(not {point.instant_ns for point in points}.intersection(tie.instant_ns for tie in ties))
+        ties.append(
+            WeightTie(_instant_ns(value["instant"], body=True), _decode_ids(value["record_ids"]))
+        )
+    _require(all(a.instant_ns < b.instant_ns for a, b in zip(points, points[1:])))  # noqa: B905  # Preserve the published zip call and its default truncation behavior.
+    _require(all(a.instant_ns < b.instant_ns for a, b in zip(ties, ties[1:])))  # noqa: B905  # Preserve the published zip call and its default truncation behavior.
+    _require(
+        not {point.instant_ns for point in points}.intersection(tie.instant_ns for tie in ties)
+    )
     latest = _decode_point(body["latest"]) if body["latest"] is not None else None
     expected = points[-1] if not ties or points[-1].instant_ns > ties[-1].instant_ns else None
     _require(latest == expected)

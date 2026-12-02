@@ -80,15 +80,19 @@ def _utc(value: datetime) -> datetime | None:
         # Base descriptors read the stored components without dispatching
         # subclass properties. Convert only the rebuilt, state-free datetime.
         plain = datetime(
-            datetime.year.__get__(value), datetime.month.__get__(value),
-            datetime.day.__get__(value), datetime.hour.__get__(value),
-            datetime.minute.__get__(value), datetime.second.__get__(value),
+            datetime.year.__get__(value),
+            datetime.month.__get__(value),
+            datetime.day.__get__(value),
+            datetime.hour.__get__(value),
+            datetime.minute.__get__(value),
+            datetime.second.__get__(value),
             datetime.microsecond.__get__(value),
-            tzinfo=datetime.tzinfo.__get__(value), fold=datetime.fold.__get__(value),
+            tzinfo=datetime.tzinfo.__get__(value),
+            fold=datetime.fold.__get__(value),
         )
         if plain.utcoffset() is not None:
-            return plain.astimezone(timezone.utc)
-    except (ValueError, OverflowError, TypeError):
+            return plain.astimezone(timezone.utc)  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
+    except ValueError, OverflowError, TypeError:
         pass
     return None
 
@@ -107,9 +111,8 @@ def _policy_ids_snapshot(value: tuple[int, ...]) -> tuple[int, ...] | None:
 
 def _valid_policy_ids(snapshot: tuple[int, ...]) -> bool:
     # Only normalized storage reaches these comparisons and set operations.
-    return (
-        all(0 < identity < 2**63 for identity in snapshot)
-        and len(set(snapshot)) == len(snapshot)
+    return all(0 < identity < 2**63 for identity in snapshot) and len(set(snapshot)) == len(
+        snapshot
     )
 
 
@@ -132,7 +135,7 @@ def _validate_request(
     start = None if effective_from is None else _utc(effective_from)
     if effective_from is not None and (start is None or start > instant):
         raise FallbackTimezoneRefusal("effective-time-invalid")
-    replacing = _policy_ids_snapshot(replacing)
+    replacing = _policy_ids_snapshot(replacing)  # ty: ignore[invalid-assignment]  # Overwrite the caller object before validation to preserve refusal-frame privacy.
     if replacing is None or not _valid_policy_ids(replacing):
         raise FallbackTimezoneRefusal("replacement-invalid")
     return zone, start, replacing, instant
@@ -150,7 +153,8 @@ def _plan_from_timeline(
     for identity in replacing:
         policy = by_id.get(identity)
         if (
-            policy is None or policy.effective_from is None
+            policy is None
+            or policy.effective_from is None
             or (start is not None and policy.effective_from <= start)
         ):
             raise FallbackTimezoneRefusal("replacement-invalid")
@@ -182,7 +186,10 @@ def set_fallback_timezone_policy(
     at: datetime,
 ) -> FallbackTimezoneResult:
     zone, start, replacing, instant = _validate_request(
-        plan.zone, plan.effective_from, plan.replacing, at,
+        plan.zone,
+        plan.effective_from,
+        plan.replacing,
+        at,
     )
     supersedes = _policy_ids_snapshot(plan.supersedes)
     if supersedes is None:
@@ -199,7 +206,7 @@ def set_fallback_timezone_policy(
             return FallbackTimezoneResult(policy, True, 0, 0)
 
     proposed = None
-    try:
+    try:  # noqa: SIM105  # Preserve exception-group handling; suppress would split matching groups.
         proposed = _plan_from_timeline(timeline, zone, start, replacing)
     except FallbackTimezoneRefusal:
         pass
@@ -211,7 +218,12 @@ def set_fallback_timezone_policy(
     recording = None
     try:
         recording = store.record_fallback_timezone_policy(
-            zone, start, supersedes, processor_versions, max_attempts, instant,
+            zone,
+            start,
+            supersedes,
+            processor_versions,
+            max_attempts,
+            instant,
         )
     except StoreRefusal as error:
         if error.failure not in {"policy-overlap", "policy-supersession-invalid", "policy-unknown"}:
@@ -222,7 +234,8 @@ def set_fallback_timezone_policy(
     # identify concurrent repeats; identical times are the disclosed residual.
     repeated = recording.policy.requested_at != instant
     return FallbackTimezoneResult(
-        recording.policy, repeated,
+        recording.policy,
+        repeated,
         0 if repeated else recording.jobs_enqueued,
         0 if repeated else recording.jobs_rearmed,
     )

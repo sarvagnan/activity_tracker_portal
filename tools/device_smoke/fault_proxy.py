@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from datetime import datetime, timezone
 import hashlib
 import http.client
-from pathlib import Path
 import re
 import socket
 import struct
 import sys
 import tempfile
 import time
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import cast
 from urllib.parse import urlsplit
 
 MODES = ("pass", "drop", "truncate", "stall", "oversize", "refuse-large", "redirect")
@@ -47,7 +48,9 @@ def set_fault(directory: Path, mode: str) -> None:
         raise ValueError("invalid mode")
     temporary = None
     try:
-        with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False, encoding="ascii") as output:
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=directory, delete=False, encoding="ascii"
+        ) as output:
             temporary = Path(output.name)
             output.write(mode + "\n")
         temporary.replace(directory / "fault")
@@ -59,7 +62,7 @@ def set_fault(directory: Path, mode: str) -> None:
 async def line(reader: asyncio.StreamReader) -> bytes:
     try:
         result = await reader.readuntil(b"\r\n")
-    except (asyncio.IncompleteReadError, asyncio.LimitOverrunError):
+    except asyncio.IncompleteReadError, asyncio.LimitOverrunError:
         raise BadRequest from None
     if len(result) > HEADER_LIMIT:
         raise BadRequest
@@ -77,7 +80,11 @@ async def headers(reader: asyncio.StreamReader) -> dict[str, str]:
         if not raw:
             return result
         name, separator, value = raw.partition(b":")
-        if not separator or not TOKEN.fullmatch(name) or any(byte < 32 and byte != 9 or byte == 127 for byte in value):
+        if (
+            not separator
+            or not TOKEN.fullmatch(name)
+            or any(byte < 32 and byte != 9 or byte == 127 for byte in value)
+        ):
             raise BadRequest
         key = name.decode("ascii").lower()
         if key in result:
@@ -92,7 +99,11 @@ async def read_request(reader: asyncio.StreamReader) -> tuple[str, str, dict[str
         raise BadRequest
     method = parts[0].decode("ascii")
     target = parts[1].decode("ascii")
-    if not target.startswith("/") or target.startswith("//") or any(ord(char) <= 32 or ord(char) == 127 for char in target):
+    if (
+        not target.startswith("/")
+        or target.startswith("//")
+        or any(ord(char) <= 32 or ord(char) == 127 for char in target)
+    ):
         raise BadRequest
     values = await headers(reader)
     transfer = values.get("transfer-encoding")
@@ -125,7 +136,15 @@ async def read_request(reader: asyncio.StreamReader) -> tuple[str, str, dict[str
 class FaultProxy:
     def __init__(self, upstream: str, state_dir: Path):
         parsed = urlsplit(upstream)
-        if parsed.scheme != "http" or not parsed.hostname or parsed.username or parsed.password or parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        if (
+            parsed.scheme != "http"
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+            or parsed.path not in ("", "/")
+            or parsed.query
+            or parsed.fragment
+        ):
             raise ValueError("invalid upstream")
         self.host = parsed.hostname
         self.port = parsed.port or 80
@@ -160,10 +179,14 @@ class FaultProxy:
             return "pass"
         return mode if mode in MODES else "pass"
 
-    def forward(self, method: str, target: str, values: dict[str, str], body: bytes) -> tuple[int, str | None, bytes]:
+    def forward(
+        self, method: str, target: str, values: dict[str, str], body: bytes
+    ) -> tuple[int, str | None, bytes]:
         connection = http.client.HTTPConnection(self.host, self.port, timeout=30)
         try:
-            forwarded = {key: values[key] for key in ("content-type", "content-encoding") if key in values}
+            forwarded = {
+                key: values[key] for key in ("content-type", "content-encoding") if key in values
+            }
             forwarded["accept-encoding"] = "identity"
             forwarded["Connection"] = "close"
             connection.request(method, target, body, forwarded)
@@ -174,11 +197,11 @@ class FaultProxy:
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         task = asyncio.current_task()
-        self.tasks.add(task)
+        self.tasks.add(cast(asyncio.Task, task))
         self.ordinal += 1
         ordinal = self.ordinal
         started = time.monotonic()
-        timestamp = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        timestamp = datetime.now(UTC).isoformat().replace("+00:00", "Z")
         method_label, route_label = "-", "-"
         mode, upstream, downstream = "pass", "-", "-"
         request_bytes, sent = 0, 0
@@ -199,7 +222,9 @@ class FaultProxy:
             if body:
                 sent += len(data)
 
-        async def head(status: int, content_type: str | None, length: int | None, location: str | None = None) -> None:
+        async def head(
+            status: int, content_type: str | None, length: int | None, location: str | None = None
+        ) -> None:
             nonlocal downstream
             reason = http.client.responses.get(status, "Response")
             fields = [f"HTTP/1.1 {status} {reason}", "Connection: close"]
@@ -214,11 +239,13 @@ class FaultProxy:
 
         try:
             try:
-                method, target, values, body = await asyncio.wait_for(read_request(reader), REQUEST_TIMEOUT)
+                method, target, values, body = await asyncio.wait_for(
+                    read_request(reader), REQUEST_TIMEOUT
+                )
             except TooLarge:
                 await head(413, None, 0)
                 return
-            except (BadRequest, ValueError, UnicodeError, asyncio.IncompleteReadError, TimeoutError):
+            except BadRequest, ValueError, UnicodeError, asyncio.IncompleteReadError, TimeoutError:
                 await head(400, None, 0)
                 return
             method_label = method if method in ("GET", "POST") else "other"
@@ -233,9 +260,11 @@ class FaultProxy:
             mode = self.take_fault(method, target)
             upstream = "error"
             try:
-                status, content_type, response = await asyncio.to_thread(self.forward, method, target, values, body)
+                status, content_type, response = await asyncio.to_thread(
+                    self.forward, method, target, values, body
+                )
                 upstream = str(status)
-            except (OSError, http.client.HTTPException, ValueError):
+            except OSError, http.client.HTTPException, ValueError:
                 await head(502, None, 0)
                 return
             if mode == "drop":
@@ -246,7 +275,9 @@ class FaultProxy:
                 writer.transport.abort()
             elif mode in ("oversize", "refuse-large", "redirect"):
                 fault_status = {"oversize": 200, "refuse-large": 300, "redirect": 307}[mode]
-                await head(fault_status, "application/json", None, target if mode == "redirect" else None)
+                await head(
+                    fault_status, "application/json", None, target if mode == "redirect" else None
+                )
                 chunk = b" " * 65536
                 for _ in range(MAX_FILLER_BYTES // len(chunk)):
                     if reader.at_eof():
@@ -259,12 +290,14 @@ class FaultProxy:
             else:
                 await head(status, content_type, len(response))
                 if mode == "truncate":
-                    await send(response[:len(response) // 2], body=True)
+                    await send(response[: len(response) // 2], body=True)
                 elif mode == "stall":
                     await send(response[:1], body=True)
                     deadline = time.monotonic() + STALL_SECONDS
                     try:
-                        while await asyncio.wait_for(reader.read(65536), max(0.001, deadline - time.monotonic())):
+                        while await asyncio.wait_for(
+                            reader.read(65536), max(0.001, deadline - time.monotonic())
+                        ):
                             if time.monotonic() >= deadline:
                                 raise TimeoutError
                         ended = "client-closed"
@@ -272,7 +305,7 @@ class FaultProxy:
                         ended = "timeout"
                 else:
                     await send(response, body=True)
-        except (BrokenPipeError, ConnectionError):
+        except BrokenPipeError, ConnectionError:
             ended = "client-closed"
         except asyncio.CancelledError:
             ended = "error"
@@ -281,14 +314,16 @@ class FaultProxy:
             ended = "error"
         finally:
             writer.close()
-            try:
+            try:  # noqa: SIM105 - Preserve exception groups intact; suppress() can split them.
                 await writer.wait_closed()
-            except (OSError, asyncio.CancelledError):
+            except OSError, asyncio.CancelledError:
                 pass
             # Only fixed labels reach diagnostics; methods and paths may carry secrets.
-            entry = (f"{timestamp} #{ordinal} method={method_label} route={route_label} mode={mode} req_bytes={request_bytes} "
-                     f"upstream={upstream} status={downstream} resp_bytes_sent={sent} ended={ended} "
-                     f"ms={int((time.monotonic() - started) * 1000)} body={body_label}")
+            entry = (
+                f"{timestamp} #{ordinal} method={method_label} route={route_label} mode={mode} req_bytes={request_bytes} "
+                f"upstream={upstream} status={downstream} resp_bytes_sent={sent} ended={ended} "
+                f"ms={int((time.monotonic() - started) * 1000)} body={body_label}"
+            )
             try:
                 with (self.state_dir / "requests.log").open("a", encoding="utf-8") as output:
                     output.write(entry + "\n")
@@ -329,7 +364,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     except KeyboardInterrupt:
         return 0
-    except (OSError, ValueError):
+    except OSError, ValueError:
         print("fault proxy: configuration or I/O failure", file=sys.stderr)
         return 2
 
