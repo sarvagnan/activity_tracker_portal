@@ -202,7 +202,7 @@ class SenderCheckTest(unittest.TestCase):
         self.assertFalse(source.with_suffix(".js").exists())
 
     def test_inherited_config_cannot_relax_strict_options(self) -> None:
-        relaxed = {
+        relaxed: dict[str, object] = {
             "strictFunctionTypes": False,
             "strictNullChecks": False,
             "noImplicitAny": False,
