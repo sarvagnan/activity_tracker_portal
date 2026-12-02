@@ -1,0 +1,1 @@
+{"actor":"operator","event":"UnitInvalidated","event_format":2,"pack_digest":"","payload":{"name":"compose-heart-rate-range","trigger_deviation_id":"DEV-chr-02"},"prev":"4abe6915af78fdd6c26beb21a0b0e975e74fa58d1b22c79c5829dbe987c1ec72","recorded_at":"2026-12-02T18:31:20+00:00","revision":877,"run_id":""}

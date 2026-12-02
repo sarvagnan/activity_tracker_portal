@@ -1,0 +1,1 @@
+{"actor":"operator","event":"DeviationAmended","event_format":2,"pack_digest":"","payload":{"amendment_version":"compose-weight-range-pack/1.2","deviation_id":"DEV-cwr-02","impact_set":["compose-weight-range"],"release_impact_set":[]},"prev":"43e8bea4874b2b84ac7aec1dd8133a7226dcd82190fc280ede50687b83309712","recorded_at":"2026-12-02T18:31:44+00:00","revision":888,"run_id":""}

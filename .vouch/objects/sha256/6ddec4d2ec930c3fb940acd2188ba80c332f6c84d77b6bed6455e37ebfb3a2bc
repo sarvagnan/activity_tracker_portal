@@ -1,0 +1,1 @@
+{"actor":"operator","event":"DeviationAmended","event_format":2,"pack_digest":"","payload":{"amendment_version":"compose-steps-range-pack/1.2","deviation_id":"DEV-csr-02","impact_set":["compose-steps-range"],"release_impact_set":[]},"prev":"998a1e947e205e571889519da56c15b704f6921884cc42b7a2faabcebe357aa1","recorded_at":"2026-12-02T18:31:09+00:00","revision":870,"run_id":""}

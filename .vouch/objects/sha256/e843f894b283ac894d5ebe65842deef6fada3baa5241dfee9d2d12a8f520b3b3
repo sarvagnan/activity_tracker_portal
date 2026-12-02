@@ -1,0 +1,1 @@
+{"actor":"sarvagnan","event":"DeviationOpened","event_format":2,"pack_digest":"","payload":{"deviation_id":"DEV-chr-02","deviation_type":"contract-conflict","unit":{"name":"compose-heart-rate-range","version":"1"}},"prev":"01ab7fcefad0ba5fb1c43998ded3cee20800638c26a1b518157175aff52cf573","recorded_at":"2026-12-02T18:31:17+00:00","revision":874,"run_id":""}
