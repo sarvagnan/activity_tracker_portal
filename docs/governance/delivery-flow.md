@@ -42,6 +42,13 @@ Every unit follows the same eight steps. Claude implemented the worked example, 
    python3 vouch.lock advance-anchor --root .vouch --unit-name <scope>
    ```
 
+   **Blocking standard.** A Gate B finding blocks freeze only in one of these cases:
+   - with the published dependencies at the reviewed commit, and the stand-ins the spec names, an implementation that breaks a numbered requirement passes;
+   - a conforming or idiomatic implementation fails. That includes the reference, the approver's own, or a variant that differs only in a choice the spec leaves free;
+   - the spec misstates what the suite checks.
+
+   These are non-blocking notes: robustness against hypothetical rewrites of published dependencies, unusual source spellings, unusual private class designs, and further hardening. If a published dependency later changes shape, dependents' bound runners fail in CI, and the dependent is rebound under governance. Source-hygiene rules, such as declared imports only, no dependency private names, and no dynamic imports, are enforced by unbound governance tests and implementation review, not by the bound pack. An objection outside this standard goes to the Operator as a disputed objection; it does not start another round. Each approver brief states this standard. The Operator set it on 2026-12-02, after six Gate B rounds on the four compose-range packs.
+
 6. **Implement.** Delegate the frozen pack to the implementer with the pack, its Interface, and the rule that only unbound implementation files may change. Claude confirms `check.pack-files-match` still passes, records GREEN through the same runner and advances the anchor, marks the unit done, and adds the runner to the project CI `test` job in the same branch. Before committing the implementation separately, `generate`, `check --ci --project . --pending-anchor-ok`, and `formal` must pass. The approver then reviews the implementation against the frozen pack; requested changes go back to the implementer as a new round.
 7. **Merge (approver).** Push the branch and open a pull request. After CI passes and the approver approves the pull request, Claude merges it with a merge commit, never rebase-merge, so the frozen-baseline commit keeps its hash. CI on `main` advances the evidence anchor and pushes a `vouch: advance evidence anchors` commit.
 8. **Gate C: acceptance (approver).** Once the anchor commit has landed and CI on `main` passed, the approver accepts the unit. Pull the anchor commit, then `publish --actor approver:gpt-6.2-astra`, which also removes the strict-CI exception, `generate`, and `check --ci --project .`. Commit and push `Publish <scope>@<version>`, close the unit feature and its children, and push Beads with `bd dolt push`.
