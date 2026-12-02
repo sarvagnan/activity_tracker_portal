@@ -2,23 +2,43 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { resultMessage } from "../src/shell/result-message.ts";
 import type { ShellRunResult } from "../src/shell/compose-sender.ts";
-import type { OutcomeReason, RecordTypeOutcome, TypeOutcome } from "../src/outbox/stage-sync-checkpoint.ts";
+import type {
+  OutcomeReason,
+  RecordTypeOutcome,
+  TypeOutcome,
+} from "../src/outbox/stage-sync-checkpoint.ts";
 
 function entry(outcome: TypeOutcome, reason?: OutcomeReason): RecordTypeOutcome {
-  return { recordType: "synthetic-private-record", outcome, sourceDataStaged: false,
-    ...(reason === undefined ? {} : { reason }) };
+  return {
+    recordType: "synthetic-private-record",
+    outcome,
+    sourceDataStaged: false,
+    ...(reason === undefined ? {} : { reason }),
+  };
 }
 function checkpoint(...recordTypes: RecordTypeOutcome[]): ShellRunResult {
-  return { outcome: "checkpointed", runSequence: 1, summary: {
-    runSequence: 1, trigger: "manual", startedAtMs: 0, endedAtMs: 1,
-    backgroundScheduling: "available", recordTypes,
-  } };
+  return {
+    outcome: "checkpointed",
+    runSequence: 1,
+    summary: {
+      runSequence: 1,
+      trigger: "manual",
+      startedAtMs: 0,
+      endedAtMs: 1,
+      backgroundScheduling: "available",
+      recordTypes,
+    },
+  };
 }
 
 test("sync finished requires every type to have a successful or recoverable outcome", () => {
   const successes = ["no-change", "progressed", "completed", "not-due", "interrupted"] as const;
-  for (const outcome of successes) assert.equal(resultMessage(checkpoint(entry(outcome))), "Sync finished.");
-  assert.equal(resultMessage(checkpoint(...successes.map((outcome) => entry(outcome)))), "Sync finished.");
+  for (const outcome of successes)
+    assert.equal(resultMessage(checkpoint(entry(outcome))), "Sync finished.");
+  assert.equal(
+    resultMessage(checkpoint(...successes.map((outcome) => entry(outcome)))),
+    "Sync finished.",
+  );
   for (const outcome of ["progressed", "interrupted"] as const) {
     for (const reason of ["changes-token-expired", "time-budget-reached"] as const) {
       assert.equal(resultMessage(checkpoint(entry(outcome, reason))), "Sync finished.");
@@ -51,8 +71,10 @@ for (const [reason, outcome, expected] of reasonCases) {
 }
 
 test("not-permitted is actionable without a reason, as emitted by the coordinator", () => {
-  assert.equal(resultMessage(checkpoint(entry("not-permitted"))),
-    "Sync needs attention: Health Connect permission missing.");
+  assert.equal(
+    resultMessage(checkpoint(entry("not-permitted"))),
+    "Sync needs attention: Health Connect permission missing.",
+  );
 });
 
 test("blocked, failed and deferred outcomes never claim success without a reason", () => {
@@ -62,13 +84,24 @@ test("blocked, failed and deferred outcomes never claim success without a reason
 });
 
 test("multiple conditions remain visible and repeated conditions are deduplicated", () => {
-  assert.equal(resultMessage(checkpoint(entry("not-permitted"), entry("blocked", "storage-pressure"), entry("not-permitted"))),
-    "Sync needs attention: Health Connect permission missing; storage pressure; free device storage.");
+  assert.equal(
+    resultMessage(
+      checkpoint(
+        entry("not-permitted"),
+        entry("blocked", "storage-pressure"),
+        entry("not-permitted"),
+      ),
+    ),
+    "Sync needs attention: Health Connect permission missing; storage pressure; free device storage.",
+  );
 });
 
 test("skipped enrollment and failed runs stay distinct and never display raw failure text", () => {
   assert.equal(resultMessage({ outcome: "skipped" }), "Sync waits for a confirmed enrollment.");
-  assert.equal(resultMessage({ outcome: "failed", failure: "synthetic-private-failure" }), "Sync could not finish.");
+  assert.equal(
+    resultMessage({ outcome: "failed", failure: "synthetic-private-failure" }),
+    "Sync could not finish.",
+  );
 });
 
 for (const outcome of ["progressed", "interrupted", "failed"] as const) {
@@ -80,13 +113,35 @@ for (const outcome of ["progressed", "interrupted", "failed"] as const) {
 }
 
 test("read retry remains visible alongside conditions needing attention", () => {
-  assert.equal(resultMessage(checkpoint(entry("progressed", "permission-missing"), entry("interrupted", "read-failed"))),
-    "Sync needs attention: Health Connect permission missing. Sync incomplete: Health Connect read failed; will retry.");
+  assert.equal(
+    resultMessage(
+      checkpoint(entry("progressed", "permission-missing"), entry("interrupted", "read-failed")),
+    ),
+    "Sync needs attention: Health Connect permission missing. Sync incomplete: Health Connect read failed; will retry.",
+  );
 });
 
 test("blocking reasons need attention regardless of outcome", () => {
-  const outcomes = ["not-due", "no-change", "progressed", "completed", "deferred", "blocked", "not-permitted", "failed", "interrupted"] as const;
-  const reasons = ["projection-refusal", "record-too-large", "permission-missing", "delivery-blocked", "storage-pressure", "screen-lock-removed", "collection-disabled"] as const;
+  const outcomes = [
+    "not-due",
+    "no-change",
+    "progressed",
+    "completed",
+    "deferred",
+    "blocked",
+    "not-permitted",
+    "failed",
+    "interrupted",
+  ] as const;
+  const reasons = [
+    "projection-refusal",
+    "record-too-large",
+    "permission-missing",
+    "delivery-blocked",
+    "storage-pressure",
+    "screen-lock-removed",
+    "collection-disabled",
+  ] as const;
   for (const reason of reasons) {
     for (const outcome of outcomes) {
       const message = resultMessage(checkpoint(entry(outcome, reason)));

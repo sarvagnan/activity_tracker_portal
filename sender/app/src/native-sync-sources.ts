@@ -23,12 +23,21 @@ interface HealthConnectModule {
 export function nativeSyncSources(implementationVersion: string): SyncSources {
   const native = requireNativeModule<HealthConnectModule>("ActivityTrackerHealthConnect");
   return {
-    readSnapshotPage: (request) => native.readSnapshotPage(
-      request.recordType, request.snapshotId, request.position, implementationVersion,
-    ),
-    readChangePage: (request) => native.readChangePage(
-      request.recordType, request.cycleId, request.changesToken, request.unreadSinceMs, implementationVersion,
-    ),
+    readSnapshotPage: (request) =>
+      native.readSnapshotPage(
+        request.recordType,
+        request.snapshotId,
+        request.position,
+        implementationVersion,
+      ),
+    readChangePage: (request) =>
+      native.readChangePage(
+        request.recordType,
+        request.cycleId,
+        request.changesToken,
+        request.unreadSinceMs,
+        implementationVersion,
+      ),
     issue: (recordType) => native.issueChangesToken(recordType),
   };
 }

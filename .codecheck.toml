@@ -9,6 +9,13 @@ command = ["python", "tools/python_check.py", "ruff", "check", "--fix"]
 id = "format"
 command = ["python", "tools/python_check.py", "ruff", "format"]
 
+[[pipelines.fix.steps]]
+id = "sender-lint-fixes"
+command = ["python", "tools/sender_check.py", "oxlint", "--fix"]
+[[pipelines.fix.steps]]
+id = "sender-format"
+command = ["python", "tools/sender_check.py", "oxfmt"]
+
 [pipelines.check-fast]
 read_only = true
 [[pipelines.check-fast.steps]]
@@ -20,6 +27,16 @@ command = ["python", "tools/python_check.py", "ruff", "check"]
 [[pipelines.check-fast.steps]]
 id = "type-check"
 command = ["python", "tools/python_check.py", "ty", "check", "--error-on-warning"]
+
+[[pipelines.check-fast.steps]]
+id = "sender-format-check"
+command = ["python", "tools/sender_check.py", "oxfmt", "--check"]
+[[pipelines.check-fast.steps]]
+id = "sender-lint"
+command = ["python", "tools/sender_check.py", "oxlint"]
+[[pipelines.check-fast.steps]]
+id = "sender-type-check"
+command = ["python", "tools/sender_check.py", "tsc"]
 
 [pipelines.check-all]
 read_only = true

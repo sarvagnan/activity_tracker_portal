@@ -12,7 +12,10 @@ async function currentProvider() {
 }
 
 // TaskManager loads the entry point for headless execution, without mounting App.
-TaskManager.defineTask(POLLING_TASK_NAME, backgroundTaskBody(() => currentProvider(), BackgroundTaskResult));
+TaskManager.defineTask(
+  POLLING_TASK_NAME,
+  backgroundTaskBody(() => currentProvider(), BackgroundTaskResult),
+);
 
 /** Override composition for a host; null deliberately reports a failed task. */
 export function setBackgroundPollingProvider(next: BackgroundPollingProvider | null): void {

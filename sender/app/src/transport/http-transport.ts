@@ -44,8 +44,11 @@ export interface HttpTransport {
 }
 
 function validateRequest(request: HttpRequest): void {
-  if (typeof request !== "object" || request === null ||
-      (request.method !== "POST" && request.method !== "GET")) {
+  if (
+    typeof request !== "object" ||
+    request === null ||
+    (request.method !== "POST" && request.method !== "GET")
+  ) {
     throw new TypeError("Expected a POST or GET request");
   }
   if (typeof request.url !== "string") throw new TypeError("Expected an absolute HTTP URL");
@@ -53,15 +56,23 @@ function validateRequest(request: HttpRequest): void {
   if (url.protocol !== "http:" && url.protocol !== "https:") {
     throw new TypeError("Expected an absolute HTTP URL");
   }
-  if (typeof request.headers !== "object" || request.headers === null || Array.isArray(request.headers) ||
-      Object.values(request.headers).some((value) => typeof value !== "string")) {
+  if (
+    typeof request.headers !== "object" ||
+    request.headers === null ||
+    Array.isArray(request.headers) ||
+    Object.values(request.headers).some((value) => typeof value !== "string")
+  ) {
     throw new TypeError("Expected headers with string values");
   }
   if (request.method === "POST" ? !(request.body instanceof Uint8Array) : request.body !== null) {
     throw new TypeError("Expected POST bytes or a null GET body");
   }
-  if (!Number.isSafeInteger(request.timeoutMs) || request.timeoutMs <= 0 ||
-      !Number.isSafeInteger(request.maxResponseBytes) || request.maxResponseBytes <= 0) {
+  if (
+    !Number.isSafeInteger(request.timeoutMs) ||
+    request.timeoutMs <= 0 ||
+    !Number.isSafeInteger(request.maxResponseBytes) ||
+    request.maxResponseBytes <= 0
+  ) {
     throw new TypeError("Expected positive safe integer timeoutMs and maxResponseBytes");
   }
 }
@@ -82,7 +93,11 @@ export function createHttpTransport(options: HttpTransportOptions): HttpTranspor
         if (reader === undefined || cancelled) return;
         cancelled = true;
         // A source may reject cancellation or never settle it; neither delays the result.
-        try { void reader.cancel().catch(() => {}); } catch { /* best effort */ }
+        try {
+          void reader.cancel().catch(() => {});
+        } catch {
+          /* best effort */
+        }
       };
       let timer: ReturnType<typeof setTimeout> | undefined;
       const deadline = new Promise<HttpResult>((resolve) => {
@@ -92,7 +107,10 @@ export function createHttpTransport(options: HttpTransportOptions): HttpTranspor
           timer = setTimeout(() => {
             // Subtract fired intervals: clocks need not advance with mocked setTimeout.
             remaining -= interval;
-            if (remaining > 0) { schedule(); return; }
+            if (remaining > 0) {
+              schedule();
+              return;
+            }
             controller.abort();
             cancelRead();
             resolve({ outcome: "failed" });
@@ -100,36 +118,48 @@ export function createHttpTransport(options: HttpTransportOptions): HttpTranspor
         };
         schedule();
       });
-      const yieldToTasks = (): Promise<void> => new Promise((resolve) => {
-        // setTimeout works on Hermes too; yield only after a bounded batch of reads,
-        // so short streams never depend on advancing a mocked task timer.
-        const resume = (): void => {
-          clearTimeout(taskTimer);
-          controller.signal.removeEventListener("abort", resume);
-          resolve();
-        };
-        const taskTimer = setTimeout(resume, 0);
-        controller.signal.addEventListener("abort", resume, { once: true });
-      });
+      const yieldToTasks = (): Promise<void> =>
+        new Promise((resolve) => {
+          // setTimeout works on Hermes too; yield only after a bounded batch of reads,
+          // so short streams never depend on advancing a mocked task timer.
+          const resume = (): void => {
+            clearTimeout(taskTimer);
+            controller.signal.removeEventListener("abort", resume);
+            resolve();
+          };
+          const taskTimer = setTimeout(resume, 0);
+          controller.signal.addEventListener("abort", resume, { once: true });
+        });
       try {
         // Snapshot caller-owned inputs before fetch can defer reading them.
         const init: HttpFetchInit = {
-          method, headers: { ...request.headers },
+          method,
+          headers: { ...request.headers },
           ...(method === "POST" ? { body: new Uint8Array(request.body!) } : {}),
-          redirect: "error", credentials: "omit", signal: controller.signal,
+          redirect: "error",
+          credentials: "omit",
+          signal: controller.signal,
         };
         const exchange = async (): Promise<HttpResult> => {
           let complete = false;
           try {
             const response = await fetch(url, init);
-            if (typeof response !== "object" || response === null ||
-                response.body === null || typeof response.body?.getReader !== "function") {
+            if (
+              typeof response !== "object" ||
+              response === null ||
+              response.body === null ||
+              typeof response.body?.getReader !== "function"
+            ) {
               return { outcome: "failed" };
             }
             // Acquire before refusal, including a fetch that resolves after abort, so finally
             // cancels every abandoned body without waiting for its source to acknowledge it.
             reader = response.body.getReader();
-            if (controller.signal.aborted || (response.status >= 300 && response.status < 400) || response.redirected) {
+            if (
+              controller.signal.aborted ||
+              (response.status >= 300 && response.status < 400) ||
+              response.redirected
+            ) {
               return { outcome: "failed" };
             }
             const chunks: Uint8Array[] = [];
@@ -175,7 +205,11 @@ export function createHttpTransport(options: HttpTransportOptions): HttpTranspor
               if (reader === undefined) controller.abort();
               cancelRead();
             }
-            try { reader?.releaseLock(); } catch { /* cleanup must not reject send */ }
+            try {
+              reader?.releaseLock();
+            } catch {
+              /* cleanup must not reject send */
+            }
           }
         };
         return await Promise.race([exchange(), deadline]);

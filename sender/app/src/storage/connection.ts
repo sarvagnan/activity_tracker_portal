@@ -16,7 +16,11 @@ export async function configuredDatabase(driver: DatabaseDriver): Promise<Sender
     const [journal] = await driver.query("PRAGMA journal_mode", []);
     const [synchronous] = await driver.query("PRAGMA synchronous", []);
     const [foreignKeys] = await driver.query("PRAGMA foreign_keys", []);
-    if (journal?.journal_mode !== "delete" || synchronous?.synchronous !== 2 || foreignKeys?.foreign_keys !== 1) {
+    if (
+      journal?.journal_mode !== "delete" ||
+      synchronous?.synchronous !== 2 ||
+      foreignKeys?.foreign_keys !== 1
+    ) {
       throw new Error("Required SQLite settings unavailable");
     }
   } catch (error) {
@@ -48,21 +52,41 @@ export async function configuredDatabase(driver: DatabaseDriver): Promise<Sender
   return {
     async execute(sql, parameters) {
       acquire();
-      try { await execute(sql, parameters); } finally { busy = false; }
+      try {
+        await execute(sql, parameters);
+      } finally {
+        busy = false;
+      }
     },
     async query(sql, parameters) {
       acquire();
-      try { return await query(sql, parameters); } finally { busy = false; }
+      try {
+        return await query(sql, parameters);
+      } finally {
+        busy = false;
+      }
     },
     async transaction(fn) {
       acquire();
       let live = true;
-      const requireLive = () => { if (!live) throw new Error("Transaction has ended"); };
+      const requireLive = () => {
+        if (!live) throw new Error("Transaction has ended");
+      };
       const transaction: SenderDatabase = {
-        async execute(sql, parameters) { requireLive(); await execute(sql, parameters); },
-        async query(sql, parameters) { requireLive(); return await query(sql, parameters); },
-        async transaction() { throw new Error("Nested transactions are a programming error"); },
-        async close() { throw new Error("Cannot close a transaction handle"); },
+        async execute(sql, parameters) {
+          requireLive();
+          await execute(sql, parameters);
+        },
+        async query(sql, parameters) {
+          requireLive();
+          return await query(sql, parameters);
+        },
+        async transaction() {
+          throw new Error("Nested transactions are a programming error");
+        },
+        async close() {
+          throw new Error("Cannot close a transaction handle");
+        },
       };
       try {
         await execute("BEGIN IMMEDIATE");
@@ -73,18 +97,28 @@ export async function configuredDatabase(driver: DatabaseDriver): Promise<Sender
           return value;
         } catch (error) {
           live = false;
-          try { await execute("ROLLBACK"); } catch {
+          try {
+            await execute("ROLLBACK");
+          } catch {
             // The driver may still be inside the abandoned transaction. Only close
             // is safe; preserve the original callback/commit error for the caller.
             poisoned = true;
           }
           throw error;
         }
-      } finally { live = false; busy = false; }
+      } finally {
+        live = false;
+        busy = false;
+      }
     },
     async close() {
       acquire(true);
-      try { await driver.close(); closed = true; } finally { busy = false; }
+      try {
+        await driver.close();
+        closed = true;
+      } finally {
+        busy = false;
+      }
     },
   };
 }
