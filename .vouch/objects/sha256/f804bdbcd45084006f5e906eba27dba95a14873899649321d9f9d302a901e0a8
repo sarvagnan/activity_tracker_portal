@@ -1,0 +1,1 @@
+{"actor":"operator","event":"UnitInvalidated","event_format":2,"pack_digest":"","payload":{"name":"compose-steps-range","trigger_deviation_id":"DEV-csr-01"},"prev":"8c4cab0b342405c948f3d36184b4d9fd8b8b50ea6a674f1251090f2270ec799f","recorded_at":"2026-12-02T10:13:25+00:00","revision":811,"run_id":""}

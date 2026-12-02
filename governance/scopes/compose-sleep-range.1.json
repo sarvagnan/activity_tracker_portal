@@ -1,0 +1,94 @@
+{
+  "contract_schema": 1,
+  "scope": "compose-sleep-range",
+  "version": "1",
+  "kind": "leaf",
+  "purpose": "Compose the wake-date Sleep Health Summaries of one range period as a pure, deterministic calculation: check the period and the daily summaries through range-summary-contract@1 and carry its range result unchanged; refuse any day built by a derivation version this unit does not read before reading any body; read each body of a date with a usable value strictly as the derive-sleep-summary@1 layout with its own canonical JSON reader, and require days without a value to carry no body; withhold every date whose sessions overlap or repeat a session of another date in the range, so that no session time is counted twice; and give one entry per given day with its state, conditions, and, when it has a value and is not withheld, its exact asleep, awake or out-of-bed, unclassified, unstaged, mixed-stage, per-stage-code, covered, and overlap durations in nanoseconds with its session counts, summed into a range total that is absent when no day has figures, without rounding, averaging, scoring, storing anything, or having any persistence effect.",
+  "inputs": [
+    {
+      "name": "range_period",
+      "mode": "pure",
+      "description": "A range-summary-contract@1 RangePeriod that one of its period builders produced for the caller's today."
+    },
+    {
+      "name": "daily_sleep_summaries",
+      "mode": "pure",
+      "description": "The sleep-summary and sleep-session daily Health Summaries for dates in the period, built by summary-contract@1 or decoded from stored bytes, in strictly ascending local-date order, each date at most once, with dates that have no summary left out, each wrapped in a range-summary-contract@1 RangeDay. portal-state-presentation hands them in from its operational-store@9 presentation reads; refresh-summary-state never calls this unit, and this unit reads no store."
+    },
+    {
+      "name": "publication_conditions",
+      "mode": "pure",
+      "description": "For each given daily summary, the summary-contract@1 publication conditions the caller attached when it read the summary, inside its RangeDay, as an exact list, tuple, set, or frozenset of exact strings."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "sleep_range",
+      "description": "One frozen in-memory value: its composition version; the range-summary-contract@1 RangeSummary for the sleep-summary measure, unchanged; one entry per given day, in ascending date order, with its local date, primary state, evidence conditions, publication conditions in vocabulary order, and its decoded body totals, or none when the day has no value or is withheld because a session overlaps or repeats a session of another date in the range; a total summed over the entries' figures, or none when no entry has figures; and a complete flag that is true only when the RangeSummary is complete and no valued day is withheld. Each set of figures holds the session count and overlapping-session count, the covered, asleep, awake or out-of-bed, unclassified, unstaged, mixed-stage, and same-date overlap durations, and each stage code's duration, as exact integer nanoseconds. It has no bytes, mean, score, or per-session list, and the representation of every class this unit defines shows no date, instant, health value, record identity, or condition text."
+    },
+    {
+      "name": "sleep_range_failure",
+      "description": "A named failure raised instead of a result, carrying only its name: no date, instant, duration, identity, or bytes. sleep-range-input-invalid means the input could not be composed: every exception raised while the caller's input is consumed and checked, other than process control, never inspected; any refusal of exactly range-summary-contract@1's failure type, never inspected, which may itself hide a defect in that dependency; and any fault in a body or a stray body on a day without a value. sleep-range-derivation-unsupported means a day was built by a derivation version this unit does not read. sleep-range-invariant-violated means an unexpected exception in this unit's own code, or an unexpected exception type or result from a dependency. The failure has no cause or context and is raised from a frame that holds no input."
+    }
+  ],
+  "named_failures": [
+    {
+      "name": "sleep-range-input-invalid",
+      "outcome": "invariant-refusal"
+    },
+    {
+      "name": "sleep-range-derivation-unsupported",
+      "outcome": "refusal"
+    },
+    {
+      "name": "sleep-range-invariant-violated",
+      "outcome": "invariant-refusal"
+    }
+  ],
+  "observable_effects": [],
+  "authority": {
+    "owns": [
+      "which derivation versions of the daily Sleep summary this unit reads, and refusing any other before a body is read",
+      "the strict reading of a derive-sleep-summary@1 body for range composition, with its own canonical JSON reader: its exact layout, number forms, class and stage identities, and agreement with its header; and the rule that a day without a value carries no body",
+      "which dates' bodies a Sleep range uses: those with a usable value under range-summary-contract@1, whole, whatever their publication conditions, less the dates withheld for a session that overlaps or repeats a session of another date in the range",
+      "the per-day entries of a Sleep range, with each given day's state, conditions, and figures, and the range total as exact integers, with no total when no day has figures",
+      "the Sleep range complete flag, which never claims more than the range-summary-contract@1 complete flag",
+      "which failure and representation content is free of dates, instants, durations, identities, and condition text"
+    ],
+    "does_not_own": [
+      "periods, the checks on the days given for a period, usable dates, absent dates, state, condition and coverage counts, and the range complete flag; range-summary-contract@1 owns them",
+      "wake-date attribution, stage classes, same-date unions, overlaps across wake dates, standings, and the body layout; derive-sleep-summary@1 owns them",
+      "the Health Summary header, primary states, conditions vocabulary, and canonical encoding; summary-contract@1 owns them",
+      "processor versions, which derive-sleep-summary@1 checks when it builds each day",
+      "reading daily summaries from the store, attaching publication conditions, and calling this unit; portal-state-presentation does, through operational-store@9; when a publication condition applies is for operational-store, refresh-summary-state, and the completion units",
+      "which wake dates a changed session affects and refreshing them; refresh-summary-state does",
+      "which zone makes a date today, the default range, and how sums, withheld dates, gaps, states, and conditions are drawn; the presentation units do",
+      "storing, caching, or exporting range results",
+      "averages, sleep scores, sleep-need targets, or any medical interpretation"
+    ]
+  },
+  "dependencies": [
+    {
+      "scope": "range-summary-contract",
+      "version": "1"
+    },
+    {
+      "scope": "derive-sleep-summary",
+      "version": "1"
+    },
+    {
+      "scope": "summary-contract",
+      "version": "1"
+    }
+  ],
+  "acceptance_oracle": {
+    "specification": "packs/compose-sleep-range-1.spec.md",
+    "executable_tests": {
+      "python": "tests/acceptance/test_compose_sleep_range_1.py"
+    },
+    "runner": "tests/acceptance/run_compose_sleep_range_1.sh",
+    "languages": [
+      "python"
+    ]
+  }
+}

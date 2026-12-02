@@ -1,0 +1,1 @@
+{"actor":"operator","event":"DeviationAmended","event_format":2,"pack_digest":"","payload":{"amendment_version":"compose-sleep-range-pack/1.2","deviation_id":"DEV-csl-02","impact_set":["compose-sleep-range"],"release_impact_set":[]},"prev":"08618b024483bc0bac7fb25071c31c2382541498e0d5b87a1bd6ee3297eaaa3f","recorded_at":"2026-12-02T18:31:28+00:00","revision":882,"run_id":""}

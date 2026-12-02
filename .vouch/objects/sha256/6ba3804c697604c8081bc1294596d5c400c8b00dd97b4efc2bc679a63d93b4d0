@@ -1,0 +1,1 @@
+{"command_line":"tests/acceptance/run_compose_weight_range_1.sh","evidence_format":2,"kind":"red","outcome":"tests-failed","pack_digest":"fa72e823eed3c908d646af200d47cf73eabb4d3a44e0a983b7a91b0516726a80","parent":"GENESIS","recorded_at":"2026-12-02T08:19:17+00:00","sequence":1,"unit":{"name":"compose-weight-range","version":"1"}}

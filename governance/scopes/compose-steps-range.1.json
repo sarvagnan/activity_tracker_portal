@@ -1,0 +1,91 @@
+{
+  "contract_schema": 1,
+  "scope": "compose-steps-range",
+  "version": "1",
+  "kind": "leaf",
+  "purpose": "Compose a Steps range from daily Steps Health Summaries as a pure, deterministic calculation, without projecting uncovered time: take a range-summary-contract@1 period and the daily summaries the caller read for it, let range-summary-contract@1 check them and count their dates, states, conditions, and coverage, then read the derive-daily-steps@1 body of each date that has a value and add the safe known steps exactly, and return one entry per given day with its state, conditions, and total; a date with no value adds nothing and is never zero, a range with no such date has no total, a summary from a derivation version this unit cannot read is refused rather than read, and the result claims completeness only through range-summary-contract@1's complete flag.",
+  "inputs": [
+    {
+      "name": "range_period",
+      "mode": "pure",
+      "description": "A range-summary-contract@1 RangePeriod that one of its period builders returned. This unit builds no period and reads no clock."
+    },
+    {
+      "name": "daily_steps_summaries",
+      "mode": "pure",
+      "description": "The daily Health Summaries for measure daily-steps and record type steps that the caller read for dates in the period, each in a range-summary-contract@1 RangeDay, in strictly ascending local-date order, each date at most once, with dates that have no summary left out; given as any iterable other than a str, bytes, bytearray, mapping, None, or bare RangeDay, which are refused before iteration. Each summary is a summary-contract@1 HealthSummary as build_summary or decode_summary returned it."
+    },
+    {
+      "name": "publication_conditions",
+      "mode": "pure",
+      "description": "For each given daily summary, in its RangeDay, the publication conditions from the summary-contract@1 vocabulary that the caller attached when it read the summary: exactly a list, tuple, set, or frozenset of exact str."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "steps_range",
+      "description": "One frozen value holding, in order, the composition version; the range-summary-contract@1 RangeSummary for the period and days, unchanged; one entry per given day, in ascending date order, with its local date, primary state, evidence conditions, publication conditions, and its body's step total when the day is measured or partial, otherwise none; and the exact integer sum of those step totals, or no total when no day has a value. It adds no count, state, or completeness claim of its own, and holds no mean, projection, or rounded display value. The printed form of every class this unit defines shows no date, instant, step total, record identity, or condition text."
+    },
+    {
+      "name": "steps_range_failure",
+      "description": "A named failure raised instead of a result, carrying only its name: no date, step count, identity, or bytes. It is a fresh failure with no cause or context, raised from a frame that holds no input. steps-range-input-invalid means the input could not be composed, including any refusal a dependency gave, which may itself hide a defect in that dependency; a range-summary-contract@1 failure never reaches the caller and becomes steps-range-input-invalid. steps-range-derivation-unsupported means a given day was built by a derivation version this unit does not read. steps-range-invariant-violated means an unexpected exception in this unit's own code, or an unexpected exception type or result from a dependency."
+    }
+  ],
+  "named_failures": [
+    {
+      "name": "steps-range-input-invalid",
+      "outcome": "invariant-refusal"
+    },
+    {
+      "name": "steps-range-derivation-unsupported",
+      "outcome": "refusal"
+    },
+    {
+      "name": "steps-range-invariant-violated",
+      "outcome": "invariant-refusal"
+    }
+  ],
+  "observable_effects": [],
+  "authority": {
+    "owns": [
+      "the Steps range total: the exact integer sum of the derive-daily-steps@1 body totals of the measured and partial dates, with no cap, mean, projection, or rounding",
+      "the rule that a date without a value adds nothing and that a range with no such date has no total rather than a total of zero",
+      "reading the derive-daily-steps@1 daily Steps body for a range strictly, with its own canonical check and digest check, and refusing a summary from a derivation version this unit does not read; processor versions are not checked",
+      "the per-day entries returned beside the range total, one per given day, and a printed form of the result that shows no date, step value, or condition text",
+      "the exact input types accepted before any caller value is compared, hashed, or ordered, and which failure content is free of health data"
+    ],
+    "does_not_own": [
+      "periods, input order and membership checks, which dates have a value, the counts of absent dates, primary states, evidence conditions, and publication conditions, the summed coverage, and the complete flag, which range-summary-contract@1 owns",
+      "the daily Steps derivation, its attribution, standings, conditions, and body layout, which derive-daily-steps@1 owns",
+      "the Health Summary header, primary-state rule, coverage, conditions, bytes, and decoding, which summary-contract@1 owns",
+      "reading daily summaries from the store and attaching their publication conditions, which operational-store and the units that use its presentation reads own",
+      "when a publication condition applies, which operational-store, refresh-summary-state, and the completion units decide",
+      "which zone makes a date today, which range a view opens with, and how a total, a gap, a state, or a condition is shown, which the presentation units own",
+      "storing, caching, exporting, or serializing a range result"
+    ]
+  },
+  "dependencies": [
+    {
+      "scope": "range-summary-contract",
+      "version": "1"
+    },
+    {
+      "scope": "derive-daily-steps",
+      "version": "1"
+    },
+    {
+      "scope": "summary-contract",
+      "version": "1"
+    }
+  ],
+  "acceptance_oracle": {
+    "specification": "packs/compose-steps-range-1.spec.md",
+    "executable_tests": {
+      "python": "tests/acceptance/test_compose_steps_range_1.py"
+    },
+    "runner": "tests/acceptance/run_compose_steps_range_1.sh",
+    "languages": [
+      "python"
+    ]
+  }
+}

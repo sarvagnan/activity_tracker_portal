@@ -1,0 +1,91 @@
+{
+  "contract_schema": 1,
+  "scope": "compose-heart-rate-range",
+  "version": "1",
+  "kind": "leaf",
+  "purpose": "Compose one Heart Rate range result for one range-summary-contract@1 period as a pure, deterministic calculation over the daily Heart Rate Health Summaries the caller gives: build the shared range result with range-summary-contract@1 unchanged, refuse any day built by a derivation version this unit cannot read, check every day's body digest, read the derive-heart-rate-summary@1 body of every date with a usable value strictly, and combine the daily exact sums, sample counts, minima, maxima, and Duplicate Group counts into one sample population whose exact sample-weighted mean is the exact sum divided by the exact count, never an average of daily means, with no time weighting, interpolation, rounding, or claim of completeness beyond the shared range result; and give one entry per given day with its state, conditions, and sample population.",
+  "inputs": [
+    {
+      "name": "range_period",
+      "mode": "pure",
+      "description": "A range-summary-contract@1 period, as one of its period builders returned it for a today the caller supplied."
+    },
+    {
+      "name": "daily_heart_rate_summaries",
+      "mode": "pure",
+      "description": "The daily Heart Rate Health Summaries for dates in the period, each built or decoded by summary-contract@1 under a derivation version this unit reads, in strictly ascending local-date order, each date at most once, with dates that have no summary left out; passed as range-summary-contract@1 RangeDays."
+    },
+    {
+      "name": "publication_conditions",
+      "mode": "pure",
+      "description": "For each given daily summary, the publication conditions from the summary-contract@1 vocabulary that the caller attached when it read the summary, carried in its RangeDay."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "heart_rate_range",
+      "description": "One frozen value carrying the composition version; the range-summary-contract@1 range result exactly as summarize_range returns it for the same period and days; one entry per given day, in ascending date order, with its local date, primary state, evidence conditions, publication conditions, and its daily sample population, or none when the day has no value, while absent dates have no entry; and the range sample population, or none when no day has a usable value. A sample population holds the exact integer sample count, sum, minimum, and maximum beats per minute, the exact sample-weighted mean as a reduced fraction of the sum and the count, and the Duplicate Group and member counts. The range population is the exact combination of the daily ones, never an average of daily means. The representation of every class this unit defines shows no date, instant, health value, record identity, or condition text."
+    },
+    {
+      "name": "heart_rate_range_failure",
+      "description": "A named failure raised instead of a result, carrying only its name: no date, value, identity, version, or bytes. heart-rate-range-input-invalid means the input could not be composed: anything raised while the caller's arguments are read, exception groups included, which is never inspected; a range-summary-contract@1 refusal recognized by its exact type, which may itself hide a defect in that dependency; and a missing, malformed, or mismatched body or body digest. heart-rate-range-derivation-unsupported means a day was built by a derivation version this unit cannot read. heart-rate-range-invariant-violated means an unexpected exception in this unit's own code, or an unexpected exception type or result from a dependency, exception groups included. Faults are reported in a fixed order: argument faults, then the range contract's refusal, then an unsupported derivation version, then body faults. KeyboardInterrupt, SystemExit, and GeneratorExit propagate unchanged."
+    }
+  ],
+  "named_failures": [
+    {
+      "name": "heart-rate-range-input-invalid",
+      "outcome": "invariant-refusal"
+    },
+    {
+      "name": "heart-rate-range-derivation-unsupported",
+      "outcome": "refusal"
+    },
+    {
+      "name": "heart-rate-range-invariant-violated",
+      "outcome": "invariant-refusal"
+    }
+  ],
+  "observable_effects": [],
+  "authority": {
+    "owns": [
+      "which given days contribute to the Heart Rate range sample population: exactly the dates range-summary-contract@1 reports as having a usable value, with the whole body of each",
+      "the strict reading of the derive-heart-rate-summary@1 body for range composition, including the body digest, the 1 to 300 beats-per-minute domain, and attainable extrema, and the derivation versions whose bodies this unit reads",
+      "the exact combination of daily sums, sample counts, minima, maxima, and Duplicate Group counts into one range sample population, and the exact sample-weighted mean as a reduced fraction",
+      "the per-day entries exposed alongside the range population: one per given day, with its state, conditions, and sample population",
+      "which failure content is free of dates, values, identities, and versions, and the two-phase failure boundary"
+    ],
+    "does_not_own": [
+      "periods, validation of the given days, usable dates, absent dates, state, condition, and coverage counts, and the complete flag, which range-summary-contract@1 owns",
+      "the daily Heart Rate Health Summary, its samples, Duplicate Groups, ties, placement, and body layout, which derive-heart-rate-summary@1 owns",
+      "the Health Summary header, primary states, evidence and publication condition vocabularies, and bytes, which summary-contract@1 owns",
+      "reading the store, choosing which summaries to read, and attaching publication conditions, which operational-store and portal-state-presentation own; refresh-summary-state never calls this unit",
+      "when a publication condition applies, which operational-store, refresh-summary-state, and the completion units decide",
+      "which zone decides today, how a mean is rounded or drawn, and how gaps, states, and conditions are presented, which the presentation units own",
+      "storing, caching, exporting, or signing range results"
+    ]
+  },
+  "dependencies": [
+    {
+      "scope": "range-summary-contract",
+      "version": "1"
+    },
+    {
+      "scope": "derive-heart-rate-summary",
+      "version": "1"
+    },
+    {
+      "scope": "summary-contract",
+      "version": "1"
+    }
+  ],
+  "acceptance_oracle": {
+    "specification": "packs/compose-heart-rate-range-1.spec.md",
+    "executable_tests": {
+      "python": "tests/acceptance/test_compose_heart_rate_range_1.py"
+    },
+    "runner": "tests/acceptance/run_compose_heart_rate_range_1.sh",
+    "languages": [
+      "python"
+    ]
+  }
+}

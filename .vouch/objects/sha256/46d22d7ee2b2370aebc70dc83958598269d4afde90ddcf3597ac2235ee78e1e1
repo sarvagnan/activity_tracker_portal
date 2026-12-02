@@ -1,0 +1,1 @@
+{"actor":"sarvagnan","event":"DeviationOpened","event_format":2,"pack_digest":"","payload":{"deviation_id":"DEV-csl-02","deviation_type":"contract-conflict","unit":{"name":"compose-sleep-range","version":"1"}},"prev":"b99d06cf6a0b1ecd4074b78dd402d5b1b2f8e1fe6ed21d2ccfdce637a04b488b","recorded_at":"2026-12-02T18:31:26+00:00","revision":880,"run_id":""}

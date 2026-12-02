@@ -1,0 +1,1 @@
+{"command_line":"tests/acceptance/run_compose_steps_range_1.sh","evidence_format":2,"kind":"red","outcome":"tests-failed","pack_digest":"e86a142df1ba99d22bd44c02b57e9c72cad2be38918165fe174a889880fa0756","parent":"GENESIS","recorded_at":"2026-12-02T09:47:21+00:00","sequence":1,"unit":{"name":"compose-steps-range","version":"1"}}

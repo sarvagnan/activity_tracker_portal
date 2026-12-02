@@ -1,0 +1,1 @@
+{"actor":"sarvagnan","event":"DeviationOpened","event_format":2,"pack_digest":"","payload":{"deviation_id":"DEV-cwr-01","deviation_type":"contract-conflict","unit":{"name":"compose-weight-range","version":"1"}},"prev":"8a9f1a8e8d32a50d95d079671eaeb4f4139e5658e70980c884aae49bf71ec66e","recorded_at":"2026-12-02T10:13:31+00:00","revision":826,"run_id":""}

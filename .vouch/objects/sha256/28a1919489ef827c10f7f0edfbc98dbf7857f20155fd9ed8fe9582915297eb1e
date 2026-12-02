@@ -1,0 +1,1 @@
+{"actor":"sarvagnan","event":"DeviationOpened","event_format":2,"pack_digest":"","payload":{"deviation_id":"DEV-csr-01","deviation_type":"contract-conflict","unit":{"name":"compose-steps-range","version":"1"}},"prev":"c5e209388491aa1854c4422778eeca0a16127da95fa97bbd80d2bb593c13a8ce","recorded_at":"2026-12-02T10:13:24+00:00","revision":808,"run_id":""}
