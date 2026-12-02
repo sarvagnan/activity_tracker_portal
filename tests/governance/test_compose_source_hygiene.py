@@ -50,6 +50,14 @@ def violations(source: str, own: str, allowed: frozenset[str]) -> list[str]:
     package_names: set[str] = set()
     # Names bound to a reflection builtin through `from builtins import getattr as g`, and the builtins themselves.
     reflection_names: dict[str, str] = {name: name for name in REFLECTION | {"vars"}}
+    # `builtins` itself and every `import builtins as b` alias.
+    builtins_names = {"builtins"} | {
+        alias.asname
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Import)
+        for alias in node.names
+        if alias.name == "builtins" and alias.asname
+    }
 
     def check_module(dotted: str) -> None:
         """A package module named by an import: the root, an allowed module, or the unit's own."""
@@ -111,7 +119,7 @@ def violations(source: str, own: str, allowed: frozenset[str]) -> list[str]:
             node.attr == "__import__"
             or (
                 isinstance(node.value, ast.Name)
-                and node.value.id == "builtins"
+                and node.value.id in builtins_names
                 and node.attr in FORBIDDEN_NAMES
             )
         ):
@@ -145,7 +153,7 @@ def violations(source: str, own: str, allowed: frozenset[str]) -> list[str]:
         if (
             isinstance(function, ast.Attribute)
             and isinstance(function.value, ast.Name)
-            and function.value.id == "builtins"
+            and function.value.id in builtins_names
             and function.attr in REFLECTION | {"vars"}
         ):
             return function.attr
@@ -283,6 +291,8 @@ REFUSED = (
     "from . import summary_contract\nv = vars\nv(summary_contract)['_encode']",
     "from . import summary_contract\ng = getattr\ng(summary_contract, '_digest')",
     "import builtins\nfrom . import summary_contract\nh = builtins.hasattr\nh(summary_contract, '_digest')",
+    "import builtins as _b\nfrom . import summary_contract\n_b.vars(summary_contract)['_encode']",
+    "import builtins as _b\n_b.eval('1')",
     "import builtins\nbuiltins.exec('x = 1')",
     "import builtins\nbuiltins.eval('1')",
     "import builtins\nbuiltins.compile('1', 'x', 'eval')",
