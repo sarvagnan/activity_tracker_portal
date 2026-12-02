@@ -103,13 +103,15 @@ The operation works in two phases (Decision 8).
   - each `DeliveryPosition` holds a `str`, an `int`, and two `datetime`s whose `tzinfo` is exactly `datetime.timezone.utc`, by identity. `summary_contract` always writes UTC;
   - the three byte fields are `bytes`, the body's may be `None`, and `summary_sha256` is a `str`.
 - A subclass of any of these is refused, including of `str`, `int`, `date`, `datetime`, or `tuple`. So is a `bool` where an `int` is expected.
-- Phase 1 runs no caller-defined comparison, hash, or ordering. Classifying `days` runs no caller-defined `__hash__`, `__eq__`, `__instancecheck__`, or class-attribute hook, and does not depend on what earlier calls cached: repeated calls with the same valid input behave identically. The Mapping test applies to the actual type of `days`, not to anything `days.__class__` reports. No caller code runs after phase 1.
+- Phase 1 runs no caller-defined comparison, hash, or ordering. Classifying `days` runs no `__hash__`, `__eq__`, `__instancecheck__`, or class-attribute hook that `days`, its class, or its metaclass defines, and repeated calls with the same valid input behave identically. Code reached only through other classes is outside this guarantee (Residuals). The Mapping test applies to the actual type of `days`, not to anything `days.__class__` reports. No caller code runs after phase 1.
 
 **Any failure in phase 1 is `weight-range-input-invalid`.** That includes an exception the caller's iterable raises while it is copied, whatever its class, name, or arguments, and a non-control `BaseException` or exception group. The exception is never inspected.
 
 With no days, every date is absent.
 
 *Amended by DEV-cwr-01 to `compose-weight-range-pack/1.1`, on the Operator's ruling of 2026-12-02. Refusing every registered `collections.abc.Mapping` could require the membership check to run a caller metaclass's `__hash__` or `__eq__`; the no-caller-code rule wins. A second ruling the same day applies the Mapping test to the actual type of `days`, not to what `days.__class__` reports, and accepts one residual (Residuals).*
+
+*Amended by DEV-cwr-02 to `compose-weight-range-pack/1.2`, on the Operator's ruling of 2026-12-03. The compose units' only caller is Portal code reading the Portal's own store. The classification guarantee covers hooks that `days`, its class, or its metaclass defines. Code reached through other classes, through Python's ABC registry and caches, through a metaclass's own metaclass, or through unusual construction of the class objects themselves is an accepted residual (Residuals).*
 
 Proposed tests: `test_days_may_be_any_other_iterable_read_once`, `test_days_that_are_not_a_list_of_days_are_refused`, `test_items_must_be_exact_range_days`, `test_nested_values_must_be_exact_types`, `test_watermark_times_must_be_exactly_utc`, `test_subclasses_are_refused_without_running_their_code`, `test_publication_conditions_must_be_a_plain_collection`.
 
@@ -453,7 +455,7 @@ The daily summaries are built before the guarded phase.
 
   The two subprocess tests run their scenarios in the test process first, so they fail there with the stub's error.
 
-**Passability.** A throwaway reference implementation, kept outside the repository, passed all 58 tests of `/1` with no skips. Under `/1.1` (DEV-cwr-01), a throwaway copy of the implementation whose `days` check also requires the metaclass to keep `type`'s own `__eq__`, and tests the actual type of `days` rather than `days.__class__`, passes all 58 tests with no skips. Every behavioural fault tried fails the bound suite:
+**Passability.** A throwaway reference implementation, kept outside the repository, passed all 58 tests of `/1` with no skips. Under `/1.1` (DEV-cwr-01), a throwaway copy of the implementation whose `days` check also requires the metaclass to keep `type`'s own `__eq__`, and tests the actual type of `days` rather than `days.__class__`, passes all 58 tests with no skips. `/1.2` (DEV-cwr-02) changes only this spec's text; the suite is unchanged from `/1.1`. Every behavioural fault tried fails the bound suite:
 - the approver's 155 behavioural faults from rounds 3 to 6;
 - 105 of the drafter's 120 faults. Of the other 15, twelve are source-hygiene faults that `tests/governance/test_compose_source_hygiene.py` refuses. The remaining three are residuals: a private name computed at run time, a closure that holds nothing once `del` empties it, and input kept in an `itertools.chain` the walker cannot open.
 
@@ -484,7 +486,7 @@ Not mechanically provable here; the approver confirms these in implementation re
 - `RangeSummary` and the decoder's `WeightPoint` keep their own representations. Printed directly, they show dates and record identities. R13 covers only this unit's classes;
 - no failure's traceback keeps input inside an object the walker cannot open, such as an itertools iterator.
 - a `days` object whose own `__getattribute__` runs caller code. The suite places hostile hooks inside `days`, on `days`' iteration hooks, on its metaclass's `__hash__` and `__eq__`, and on its `__class__` property, never on its general attribute lookup;
-- accepted by the Operator on 2026-12-02 (DEV-cwr-01): when classifying `days` needs a fresh ABC registry lookup, Python may call `__subclasscheck__` on the metaclass of another class registered as, or nominally derived from, a `collections.abc.Mapping`. That runs caller code only if other code in the Portal process defines such a class with a hostile metaclass. The suite does not probe it.
+- accepted by the Operator on 2026-12-02 (DEV-cwr-01) and widened on 2026-12-03 (DEV-cwr-02): classifying `days` may run caller code that `days`, its class, and its metaclass do not define. For example, a fresh ABC registry lookup may call `__subclasscheck__` on the metaclass of another class registered as, or nominally derived from, a `collections.abc.Mapping`; the ABC caches may compare the class of `days` with another cached class through that class's metaclass `__eq__`, so an earlier lookup by other code can change the result; a hook on the metaclass's own metaclass may run; and a metaclass namespace key that is a `str` subclass may have its `__eq__` called. Each runs caller code only if other code in the Portal process defines such a class, and the Portal defines none. The suite does not probe them.
 
 Upgrades:
 - From the first `derive-weight-series@2` summary a caller passes, every Weight range refuses with `weight-range-derivation-unsupported`. That lasts until a `compose-weight-range@2` that reads it is published. `activate-processor-generation` and `refresh-summary-state` should not activate a new Weight derivation before then.
