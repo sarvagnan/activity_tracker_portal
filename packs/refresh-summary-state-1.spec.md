@@ -35,6 +35,7 @@ Its only caller is the `portal-worker`. Its data comes from the Portal's own Ope
 - **Measure:** one of the four pairs in `summary_contract.MEASURES`, with the derive unit that calculates it.
 - **Key:** the store's `SummaryKey`: a measure, record type, and local date.
 - **Span** of a Canonical Revision: every date from the earlier to the later of its start and end local dates. An instant's span is its one date.
+- **Reading a range of dates:** the store compares a record's start and end dates as given, so it can miss a record that crosses the date line backwards (R12). Every read of evidence for a range therefore asks the store for two more dates on each side, within years 1 to 9999, and keeps the records whose last revision's span meets the range.
 - **Version:** the generation's processor version for the measure's record type.
 
 ## Interface
@@ -45,7 +46,7 @@ The module `activity_tracker_portal.refresh_summary_state` provides:
 - `DERIVATIONS`: a read-only mapping from each measure to its derive module.
 - `REFRESH_ATTEMPTS = 50`: the attempt bound for each requested job (Decision 5).
 
-**Retry.** `RetryPolicy(base_seconds=60, max_seconds=900)`, a frozen dataclass. `delay(attempt)` is `min(base_seconds × 2^(attempt − 1), max_seconds)` seconds, for attempt 1 and up.
+**Retry.** `RetryPolicy(base_seconds=60, max_seconds=900)`, a frozen dataclass. `delay(attempt)` is a `timedelta` of `min(base_seconds × 2^(attempt − 1), max_seconds)` seconds, for attempt 1 and up.
 
 **Results.** Frozen dataclasses with no health data.
 - `RequestResult(source, changes, keys, more)`:
@@ -95,8 +96,8 @@ Proposed tests: `test_requests_use_the_newest_policy_horizon`, `test_unusable_ge
 
 `request_refreshes` takes up to `limit` evidence changes. These changes affect no day:
 - one of a record type with no measure;
-- an outcome or failed job under a processor version other than the generation's;
-- a selection of a projection, because its outcome or failed job follows as its own change (Decision 4).
+- an outcome or failed job under a processor version other than the generation's (Decision 13);
+- a selection of a projection. Either it is processed, and its outcome or failed job is a later change, or a retraction or Source Conflict overtakes it, and that selection is a later change (Decision 4).
 
 Every other change affects days through all of its record's Canonical Revisions under the version, old and new, so a corrected record refreshes the day it left as well as the day it joined. For each revision:
 
@@ -104,7 +105,7 @@ Every other change affects days through all of its record's Canonical Revisions 
 |---|---|
 | Steps | each date of the span |
 | Heart Rate, Weight | each date from two before the span to two after it |
-| Sleep | the revision's end date, and the end date of the last revision of every record that the store's evidence read returns from two dates before the span to two after it |
+| Sleep | the revision's end date, and the end date of the last revision of every record in the range from two dates before the span to two after it |
 
 Dates outside years 1 to 9999 are dropped. A record with no revision under the version has no day, and affects none.
 
@@ -121,22 +122,23 @@ Proposed tests: `test_request_and_acknowledgement_are_one_write`, `test_crash_be
 ### R6 — Policies
 
 A pass takes the lowest live policy that has no refresh request yet, before any evidence change, and links it to one request (Decision 9).
-- **Source Selection Policy.** Its dates, and those of each policy it directly supersedes, form its ranges. The pass reads the evidence of its measure and record type across each range, widened by the measure's `WINDOW_DAYS`, and requests every day R4's table gives for the last revision of each record returned.
-- **Fallback Timezone Policy.** It is linked with no key. The store has already queued the reprocessing it causes, and each new outcome is a change that R4 handles.
-- A policy that affects no stored evidence is linked with no key.
+- **Source Selection Policy.** Its dates, and those of every policy it supersedes, directly or through other policies, form its ranges. The whole chain counts because a policy that was replaced before any pass saw it never got a request of its own. The pass reads the evidence of its measure and record type for each range, and requests every day R4's table gives for the last revision of each record.
+- **Fallback Timezone Policy.** It is linked with no key. The store has already queued the reprocessing it causes, and each new outcome is a change that R4 handles. Residuals names one exception.
+- A policy that affects no stored evidence is linked with no key. A day with no evidence keeps its candidate, which may name an earlier policy or none (Decision 9).
 
-Proposed tests: `test_selection_policy_refreshes_the_days_it_covers`, `test_superseding_policy_refreshes_the_old_range`, `test_fallback_policy_is_linked_without_keys`, `test_each_policy_is_requested_once`.
+Proposed tests: `test_selection_policy_refreshes_the_days_it_covers`, `test_superseding_policy_refreshes_the_old_range`, `test_policy_replaced_before_a_pass_is_not_forgotten`, `test_selection_policy_finds_date_line_records`, `test_fallback_policy_is_linked_without_keys`, `test_each_policy_is_requested_once`.
 
 ### R7 — The evidence a derivation gets
 
 In one read view, `execute_summary_refresh` reads the job, the generation, the processed positions, and the evidence:
-1. It reads every page of evidence from two dates before the key's date to two after it.
-2. It calls the derive unit's `evidence_window` with that. If the window reaches further, it reads the evidence of the wider window instead.
-3. It passes the derive unit every record and policy it read, copied field by field with bytes untouched, and the positions unchanged. Heart Rate's `first_date` and `last_date` are the ends of the revision's span.
+1. It reads every page of evidence for the range from two dates before the key's date to two after it.
+2. It calls the derive unit's `evidence_window` with that. If the window reaches further, it reads the evidence for the wider window instead.
+3. It passes the derive unit the records whose span meets that window, each once, copied field by field with bytes untouched. Heart Rate's `first_date` and `last_date` are the ends of the revision's span. The store's positions are copied, value for value, into `summary-contract@1`'s `DeliveryPosition`.
+4. It passes each Source Selection Policy once. Sleep gets every policy live at the target's horizon, because a session that overlaps the day's sleep is admitted by the policy of its own end date, which can lie outside the window. The other measures get the live policies that meet the window.
 
-The result is the same as deriving from the record type's whole history.
+The result is the same as deriving from the record type's whole history, given every live policy.
 
-Proposed tests: `test_each_measure_derives_from_real_evidence`, `test_evidence_is_read_in_pages`, `test_long_sleep_session_widens_the_window`, `test_window_read_equals_whole_history`, `test_evidence_comes_from_one_snapshot`.
+Proposed tests: `test_each_measure_derives_from_real_evidence`, `test_evidence_is_read_in_pages`, `test_long_sleep_session_widens_the_window`, `test_overlapping_session_uses_its_own_policy`, `test_policies_are_passed_once_across_pages`, `test_window_read_equals_whole_history`, `test_evidence_comes_from_one_snapshot`.
 
 ### R8 — What is stored
 
@@ -153,7 +155,11 @@ Two cases are waiting, not faults (Decisions 5 and 6):
 - the derive unit raises its `…-evidence-pending` failure;
 - the store has no processed position for the record type yet, which is `summary-position-pending`. The derive unit is not called.
 
-Each is a transient failure under that name, retried at the write time plus `retry.delay(attempts)`. When attempts run out, the store fails the job with `retries-exhausted`. A record that settles later is a new evidence change, so R4 requests its days again with a new job.
+Each is a transient failure under that name, retried at the write time plus `retry.delay(attempts)`. When attempts run out, the store fails the job with `retries-exhausted`.
+
+A record that settles is a new evidence change, so R4 requests its days again:
+- a job still waiting is kept, with its retry time and used attempts, so the day can lag its evidence by up to `max_seconds`;
+- a job that has failed is followed by a new one.
 
 Proposed tests: `test_pending_record_is_retried`, `test_missing_position_is_retried`, `test_exhausted_day_restarts_when_its_record_settles`, `test_backoff_doubles_and_is_capped`.
 
@@ -161,13 +167,13 @@ Proposed tests: `test_pending_record_is_retried`, `test_missing_position_is_retr
 
 - **Deterministic,** which fail the job under their own name (Decision 7):
   - any other failure a derive unit names: its `…-input-invalid`, `…-processor-unsupported`, or `…-invariant-violated`, and `daily-steps-total-out-of-range`;
-  - `summary-measure-unknown`, when the key is not one of the four measures;
+  - `summary-measure-unknown`, when the key's measure and record type are not one of the four pairs;
   - `summary-entry-invalid` or `summary-contributor-invalid`, when the store refuses the candidate with that name.
 - **Transient,** retried as in R9:
   - `summary-watermark-invalid`, because positions can change between the read and the write;
   - `refresh-unexpected-failure`, for any other exception from the derivation.
 - `KeyboardInterrupt` and other exceptions outside `Exception` propagate and write nothing.
-- If newer evidence arrived during the lease, the store queues the job again whatever the failure (`operational-store@6` R63), and the result is `"retry-scheduled"`.
+- If newer evidence arrived during the lease, the store queues the job again whatever the failure (`operational-store@6` R63), and the result is `"retry-scheduled"` with the time the store will next allow it: the write time after a deterministic failure.
 
 Proposed tests: `test_derive_failures_fail_the_job`, `test_store_refusals_fail_the_job`, `test_moved_watermark_is_retried`, `test_unexpected_error_is_retried`, `test_interrupt_writes_nothing`, `test_failure_with_newer_evidence_runs_again`.
 
@@ -176,7 +182,7 @@ Proposed tests: `test_derive_failures_fail_the_job`, `test_store_refusals_fail_t
 - Every write uses the lease's job and fence. The lease is never renewed. An expired lease that no one reclaimed still completes.
 - One execution commits at most one write.
 - Before reading evidence, and after a `lease-not-held` refusal, the unit resolves the lease from the job's history: a finished attempt is `"already-recorded"`, and a later claim or an expired attempt is `"lease-lost"`. Neither writes.
-- A crash before the write leaves the lease to expire, and the next claim gives the same summary. A crash after it needs no recovery.
+- A crash before the write leaves the lease to expire, and the next claim gives the same summary. If that was the last attempt, the store fails the job instead (`operational-store@6` R58). A crash after it needs no recovery.
 - `store-busy` and `storage-reserve-exhausted` pass through, and nothing is written.
 
 Proposed tests: `test_reclaimed_lease_is_lost`, `test_repeat_is_already_recorded`, `test_expired_but_held_lease_completes`, `test_crash_before_write_recovers_by_reclaim`, `test_one_write_per_execution`, `test_store_retryables_pass_through`.
@@ -184,11 +190,11 @@ Proposed tests: `test_reclaimed_lease_is_lost`, `test_repeat_is_already_recorded
 ### R12 — Records that cross the date line backwards
 
 A record can end on an earlier local date than it starts, for example a night's sleep on an eastward crossing of the Pacific. `operational-store@6` accepts such a record, but its evidence read can miss it and it refuses any summary the record contributes to (Decision 8).
-- R7's wider read finds these records for every measure.
-- Steps leaves the interval unresolved on each date it touches, as its own rules say.
-- For Sleep or Heart Rate, a day the record contributes to fails with `summary-contributor-invalid`. No summary is stored without it, and the other days in its window still derive.
+- Every read finds these records, when choosing days (R4, R6) and when deriving them (R7).
+- Steps and Heart Rate leave such a record unresolved on the days it touches, as their own rules say. The summary is stored.
+- A Sleep day whose summary uses such a record fails with `summary-contributor-invalid`. No summary is stored without it, and other days still derive.
 
-Proposed tests: `test_reversed_steps_interval_is_unresolved`, `test_reversed_contributor_fails_only_its_own_day`.
+Proposed tests: `test_reversed_steps_interval_is_unresolved`, `test_reversed_heart_rate_record_is_unresolved`, `test_reversed_sleep_session_fails_only_its_own_day`.
 
 ### R13 — Time, health data, and scale
 
@@ -200,7 +206,7 @@ Proposed tests: `test_time_comes_only_from_the_clock`, `test_results_and_reasons
 
 ### R14 — The whole path
 
-Through a real `PortalWriter` in the worker role, synthetic batches of all four measures are archived, indexed, reconciled, and processed by the published units. Request passes and leased executions then store one correct candidate per affected day. A correction, a retraction, and a new Source Selection Policy each update exactly the days they affect.
+Through a real `PortalWriter` in the worker role, synthetic batches of all four measures are archived, indexed, reconciled, and processed by the published units. Request passes and leased executions then store one correct candidate per affected day. A correction, a retraction, and a new Source Selection Policy each update the days they affect, and no other day's values change.
 
 Proposed tests: `test_archived_batches_become_daily_summaries`, `test_later_changes_update_their_days`.
 
@@ -212,41 +218,51 @@ Each item is a recommendation for the Operator to approve or change.
    - **Recommended:** both here, as two separate operations.
    - Alternative: put requesting in the `portal-worker`. That is ungoverned code, and a missed day would show an old summary with no sign of it.
 2. **There is one target: the caller's generation and the newest policy.** A new policy refreshes only the days it affects. Other days keep the candidate built before it, which the policy would not change.
-   - **Recommended:** as above. A reader of one day takes the candidate with the highest policy horizon, then the newest.
+   - **Recommended:** as above. Within one generation, a reader of one day takes the candidate with the highest policy horizon, then the newest.
    - Alternative: rebuild every day for every policy. All candidates then share one target, at the cost of rebuilding years of history for a one-day policy.
+   - Consequence: a job still waiting under an older policy keeps running after a newer policy arrives. Its result is never the one a reader takes, but it uses time and may be counted as failed. The store has no way to cancel it.
    - Consequence: `operational-store@7` must decide whether its Candidate Builds reuse these candidates or rebuild them.
 3. **Affected days are chosen a little too widely, never too narrowly.** An extra refresh costs one calculation. A missed one leaves a wrong day.
    - **Recommended:** the table in R4. It follows the reach each derive unit published, and uses every revision the record has had.
    - Alternative: compare the old and new results to find the exact days. That is more precise, and much more logic to get wrong.
 4. **A new projection does not refresh its day until it is processed.** Until then the calculation could only answer "still processing".
-   - **Recommended:** wait for the outcome or failed job, which is always a later change.
+   - **Recommended:** wait for the later change that R4 describes, which always comes.
    - Alternative: refresh at once. Every arriving record then causes a run that cannot succeed.
 5. **Waiting for processing retries for about 11 hours, then shows as failed.** The delays are 1, 2, 4, and 8 minutes, then 15 minutes each, for 50 attempts.
-   - **Recommended:** as above. A failed day restarts by itself when the record it waited for settles, so nothing stays stuck on a slow backlog.
+   - **Recommended:** as above. A failed day restarts by itself when the record it waited for settles, so nothing stays stuck on a slow backlog. A day can lag its evidence by up to 15 minutes.
+   - Consequence: a failed job stays in the store's failed count after a later job fixes the day. That count is history, and must not be shown as "days failing now".
    - Alternative: fail at once and rely on the restart. It is simpler, but ordinary waiting then looks like failure in the counts.
    - Alternative: `execute-processing-job@1`'s cap of one hour. A day could then lag an hour behind its evidence.
 6. **A record type's first batch must finish before its days can be summarized.** `summary-contract@1` requires a processed position, and the store has none until every item in one batch of the type is settled.
-   - **Recommended:** retry as in Decision 5.
+   - **Recommended:** retry as in Decision 5. Only a type's first batch matters, because a position never goes away. The worker gives each processing job three attempts, so a batch normally settles long before 11 hours.
    - Risk: here the restart in Decision 5 does not apply, because the last item to settle may belong to another day. If the first batch takes over 11 hours, its early days stay failed until new evidence or a manual request.
+   - Alternative: request every day of the type again when its first position appears. No day can then stay failed. It costs a full reread and a durable marker that the store does not have today.
    - Alternative: hold back all requests until the type has a position. Nothing can then stay failed, but one stuck batch would stop summaries of every type.
 7. **Named failures are final, and unexpected ones retry.** The same evidence gives the same named failure, so repeating it is pointless. Newer evidence always gets a new run.
    - **Recommended:** as above, as in `execute-processing-job@1` Decisions 5 and 6. Unexpected errors share the one retry policy, so a real defect takes about 11 hours to show as failed.
    - Alternative: a separate, shorter bound for unexpected errors. It shows a defect sooner, and adds a second policy.
-8. **Date-line records fail visibly until the store is fixed.** I confirmed on a temporary store that `operational-store@6` misses a record whose end date is before its start date, and refuses a summary it contributes to. `derive-heart-rate-summary@1` also refuses such a span as given, which would fail five days instead of one.
-   - **Recommended:** find these records, give Heart Rate the span in order, and let the affected day fail with a clear reason. `operational-store@7` corrects its two date checks before anything is published.
+8. **A sleep day that uses a date-line record fails visibly until the store is fixed.** I confirmed on a temporary store that `operational-store@6` misses a record whose end date is before its start date, and refuses a summary it contributes to.
+   - **Recommended:** find these records, and let the affected Sleep day fail with a clear reason. Steps and Heart Rate store the day with the record unresolved. `operational-store@7` corrects its two date checks before anything is published.
    - Alternative: leave the record out. The day then looks complete while missing a night's sleep.
    - Alternative: amend `operational-store@6` now. That reopens a published unit and its dependents.
-9. **Each new policy gets its own request.** A replaced policy's dates are included, because days it used to cover change when it goes.
+9. **Each new policy gets its own request.** The dates of every policy it replaced, however far back, are included, because days they used to cover change when they go.
    - **Recommended:** as above, one policy per pass, before evidence changes.
+   - Consequence: a day whose only records were deleted is not refreshed by a later policy. It is still correctly empty, but may name an earlier policy. Updating it needs a list of stored summaries that the store does not offer.
    - Consequence: a policy with no end dates reads that measure's whole history once. Policies are rare and set by hand.
 10. **A summary is stored again when only its watermark moved.** The watermark is part of the summary's identity (`summary-contract@1` Decision 14), and the store compares whole entries.
     - **Recommended:** accept the extra revision. It happens only when a day was requested.
+    - Consequence: stored summaries are never deleted. In a large import, one Heart Rate record requests at least five days, so refreshing too eagerly stores many copies. Decision 12 limits this.
     - Alternative: compare without the watermark. The store offers no way to finish a job without storing the result.
 11. **Version 1 stops at candidates.** The scope-map row also covers publication, Candidate Builds, and keeping a prior result after a Source Conflict. Those need `operational-store@7`.
-    - **Recommended:** as above, with `refresh-summary-state@2` for the rest, as the delivery flow already plans. After approval, the row's dependencies gain `summary-contract`, whose values this unit builds and decodes.
-12. **The worker is wired separately.** A small enabling task makes the `portal-worker` register its generation, run request passes, and claim refresh jobs. It should favour processing over refreshing, so that a large first import does not recalculate the same days for every record, while still giving refreshes a turn.
-    - **Recommended:** the enabling task, after this unit publishes.
+    - **Recommended:** as above, with `refresh-summary-state@2` for the rest, as the delivery flow already plans. The executable pack's change adds `summary-contract` to the row's dependencies, because this unit builds and decodes its values.
+12. **The worker is wired separately.** A small enabling task makes the `portal-worker` register its generation, run request passes, and claim refresh jobs.
+    - **Recommended:** the enabling task, after this unit publishes, with two requirements:
+      - processing goes first while a backlog exists, so an import does not recalculate and store the same days for every record, but refreshes still get a regular turn;
+      - a refresh lease lasts longer than R13's limit for a dense day, because this unit never renews it.
     - Alternative: change `worker.py` in this unit's branch. It is quicker, and mixes scheduling with summary rules in one review.
+13. **Changes under another processor version are acknowledged and passed over.** The store has one bookmark for all generations. A second generation started later would not see changes already acknowledged.
+    - **Recommended:** accept this. Only one generation runs until `activate-processor-generation`, which must rebuild its days anyway.
+    - Alternative: leave those changes unacknowledged. The bookmark could then never move past the first one.
 
 ## Predecessor and dependents
 
@@ -257,7 +273,8 @@ Each item is a recommendation for the Operator to approve or change.
 
 Known gaps this version leaves:
 - **A silent recovery.** If a processing job fails after its selection already had an outcome, and a later retry succeeds with the same outcome, the store records no evidence change. The day would keep showing `failed`. I confirmed this on a temporary store. Nothing offers a manual retry today, but a later policy can queue one. The unit that adds manual retry must request the affected days, and `operational-store@7` should list the recovery as a change.
-- **Changing generation.** The evidence bookmark is shared by all generations. Moving to a new one does not request days whose records did not change. `activate-processor-generation` owns that rebuild.
+- **A timezone policy that is undone.** If a new Fallback Timezone Policy returns a record to a policy it was processed under before, the store reuses the old outcome, lists no change, and keeps serving the replaced one as evidence. The day stays wrong. I confirmed the store's part of this on a temporary store. It is rare, this unit cannot correct it, and `operational-store@7` should.
+- **Changing generation.** Moving to a new generation does not request days whose records did not change. `activate-processor-generation` owns that rebuild.
 - **Unprocessable first batch.** An item the store can never index leaves its type without a position, so that type's days fail after Decision 5's limit.
 
 Not mechanically provable; the approver confirms these in implementation review:
