@@ -1,0 +1,176 @@
+{
+  "contract_schema": 1,
+  "scope": "refresh-summary-state",
+  "version": "1",
+  "kind": "integration",
+  "purpose": "Keep each day's candidate Health Summary up to date with its evidence. Request: read one bounded page of evidence changes, or one new policy, from the Operational Store, work out which daily summaries it affects, and request their refresh and acknowledge the changes in one transaction. Execute: for one leased Summary Refresh Job, read the day's evidence in one read view, run the measure's derive unit, and commit exactly one result under the lease's fence: a candidate summary, a bounded retry, or a failed job with a health-data-free reason. Newer evidence supersedes the result. Nothing is published: publication, Candidate Builds, and prior-result retention arrive with later versions.",
+  "inputs": [
+    {
+      "name": "processor_generation",
+      "mode": "pure",
+      "description": "The registered Processor Generation the caller refreshes under. It must map all four modeled record types."
+    },
+    {
+      "name": "refresh_lease",
+      "mode": "pure",
+      "description": "One operational-store@6 RefreshLease returned by claim_summary_refresh."
+    },
+    {
+      "name": "operational_store",
+      "mode": "effectful",
+      "description": "The Operational Store through operational-store@6's published operations: policies, evidence changes, processing outcomes, generations, processed positions, summary evidence, and refresh jobs read in one read view per call; and at most one request, completion, or failure written back."
+    },
+    {
+      "name": "derivation_registry",
+      "mode": "pure",
+      "description": "This unit's read-only mapping from each summary-contract@1 measure to the derive unit that calculates it."
+    },
+    {
+      "name": "retry_policy",
+      "mode": "pure",
+      "description": "The backoff for transient failures: a base delay doubled per attempt used and capped. The attempt bound is set when the job is requested and enforced by the store."
+    },
+    {
+      "name": "clock",
+      "mode": "volatile",
+      "description": "The caller's timezone-aware time source, read once per call immediately before its write."
+    },
+    {
+      "name": "free_space",
+      "mode": "volatile",
+      "description": "Free bytes on the store's filesystem, which the store compares with its reserve before each write."
+    }
+  ],
+  "outputs": [
+    {
+      "name": "refresh_request",
+      "description": "One request for every daily summary the page of changes or the policy affects, at the generation and the newest policy horizon, committed with the acknowledgement of exactly the changes read or the link to the policy. It may name no summary."
+    },
+    {
+      "name": "candidate_summary",
+      "description": "One unpublished candidate summary: the derive unit's exact header, evidence, and body bytes, with the indexed fields and contributing outcomes that match them. An identical newest candidate is returned rather than stored again."
+    },
+    {
+      "name": "scheduled_retry",
+      "description": "A transient failure that queues the job again after its backoff, until the store fails it with retries-exhausted. Its reason is one of daily-steps-evidence-pending, heart-rate-summary-evidence-pending, sleep-summary-evidence-pending, weight-series-evidence-pending, summary-position-pending, summary-watermark-invalid, or refresh-unexpected-failure."
+    },
+    {
+      "name": "failed_job",
+      "description": "A deterministic failure that fails the job until newer evidence, a policy, or a manual request refreshes the day. Its reason is any other failure named by the derive unit, or one of summary-measure-unknown, summary-entry-invalid, or summary-contributor-invalid."
+    },
+    {
+      "name": "request_result",
+      "description": "A health-data-free account of one request pass: what it handled, the numbers of changes acknowledged and summaries requested, and whether more may be waiting."
+    },
+    {
+      "name": "refresh_result",
+      "description": "A health-data-free account of one execution: the job and fence, and whether a summary was stored, the result was superseded, a retry was scheduled, the job failed, the lease's result was already recorded, or the lease was lost; with the reason and retry time where they apply."
+    },
+    {
+      "name": "worker_callables",
+      "description": "A requester and a handler built from the worker's PortalWriter and clock, for the portal-worker."
+    },
+    {
+      "name": "refresh_failure",
+      "description": "The store's own named refusal or retryable failure, passed through unchanged when nothing could be written."
+    }
+  ],
+  "named_failures": [
+    {
+      "name": "processor-generation-unknown",
+      "outcome": "invariant-refusal"
+    },
+    {
+      "name": "summary-target-invalid",
+      "outcome": "invariant-refusal"
+    },
+    {
+      "name": "summary-request-invalid",
+      "outcome": "invariant-refusal"
+    },
+    {
+      "name": "summary-refresh-job-unknown",
+      "outcome": "invariant-refusal"
+    },
+    {
+      "name": "timestamp-invalid",
+      "outcome": "invariant-refusal"
+    },
+    {
+      "name": "store-busy",
+      "outcome": "retryable"
+    },
+    {
+      "name": "storage-reserve-exhausted",
+      "outcome": "retryable"
+    }
+  ],
+  "observable_effects": [
+    {
+      "name": "summary-refresh-request-write",
+      "description": "One request committed through request_summary_refresh: the affected summaries' refresh jobs, with the evidence bookmark advanced past exactly the changes read or the policy linked, in one transaction."
+    },
+    {
+      "name": "summary-candidate-write",
+      "description": "One candidate summary committed through complete_summary_refresh under the lease's fence, or the job queued again when newer evidence has arrived."
+    },
+    {
+      "name": "summary-refresh-failure-write",
+      "description": "One transient or deterministic failure committed through fail_summary_refresh under the lease's fence, queuing the job again after its backoff or failing it."
+    }
+  ],
+  "authority": {
+    "owns": [
+      "deciding which daily summaries an evidence change or a policy affects",
+      "requesting those refreshes and acknowledging the changes together",
+      "choosing the refresh target from the caller's generation and the newest recorded policy",
+      "mapping each measure to its derive unit and assembling that unit's evidence from published store reads",
+      "turning one leased Summary Refresh Job into exactly one candidate, retry, failed job, or no write",
+      "classifying refresh failures as transient or deterministic, and the retry backoff and attempt bound"
+    ],
+    "does_not_own": [
+      "summary values, standings, states, conditions, and evidence windows, which the derive units and summary-contract@1 own",
+      "refresh queues, claim order, lease expiry, evidence tokens, policy storage, or summary storage, which operational-store@6 owns",
+      "publication, Cutover Targets, Candidate Builds, or keeping a prior result after a Source Conflict",
+      "registering, choosing, or activating a Processor Generation",
+      "scheduling request passes or claiming leases, which the portal-worker owns",
+      "manual retry, range composition, or presentation"
+    ]
+  },
+  "dependencies": [
+    {
+      "scope": "operational-store",
+      "version": "6"
+    },
+    {
+      "scope": "summary-contract",
+      "version": "1"
+    },
+    {
+      "scope": "derive-daily-steps",
+      "version": "1"
+    },
+    {
+      "scope": "derive-heart-rate-summary",
+      "version": "1"
+    },
+    {
+      "scope": "derive-sleep-summary",
+      "version": "1"
+    },
+    {
+      "scope": "derive-weight-series",
+      "version": "1"
+    }
+  ],
+  "acceptance_oracle": {
+    "specification": "packs/refresh-summary-state-1.spec.md",
+    "executable_tests": {
+      "python": "tests/acceptance/test_refresh_summary_state_1.py"
+    },
+    "runner": "tests/acceptance/run_refresh_summary_state_1.sh",
+    "languages": [
+      "python"
+    ]
+  }
+}
