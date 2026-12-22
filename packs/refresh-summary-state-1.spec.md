@@ -220,7 +220,7 @@ Each item is a recommendation for the Operator to approve or change.
 2. **There is one target: the caller's generation and the newest policy.** A new policy refreshes only the days it affects. Other days keep the candidate built before it, which the policy would not change.
    - **Recommended:** as above. Within one generation, a reader of one day takes the candidate with the highest policy horizon, then the newest.
    - Alternative: rebuild every day for every policy. All candidates then share one target, at the cost of rebuilding years of history for a one-day policy.
-   - Consequence: a job still waiting under an older policy keeps running after a newer policy arrives. Its result is never the one a reader takes, but it uses time and may be counted as failed. The store has no way to cancel it.
+   - Consequence: when a newer policy requests a day again, a job still waiting for that day under an older policy keeps running. A reader takes the newer policy's result, but the old job uses time and may be counted as failed. The store has no way to cancel it.
    - Consequence: `operational-store@7` must decide whether its Candidate Builds reuse these candidates or rebuild them.
 3. **Affected days are chosen a little too widely, never too narrowly.** An extra refresh costs one calculation. A missed one leaves a wrong day.
    - **Recommended:** the table in R4. It follows the reach each derive unit published, and uses every revision the record has had.
