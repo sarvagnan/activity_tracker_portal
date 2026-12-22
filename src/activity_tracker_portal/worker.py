@@ -1,8 +1,9 @@
-"""Supervise published store operations; processing semantics belong to the handler.
+"""Supervise published store operations; job and summary semantics belong to the handlers.
 
 Discovery has a minimum interval even under sustained job load. Every discovery
-stage and the claim queue gets a bounded turn, so no stage drains its backlog
-before another runs. Future summary/export queues must join these bounded turns.
+stage, the claim queue, and the summary refresh queue gets a bounded turn, so no
+stage drains its backlog before another runs. Refresh turns wait for a processing
+backlog, up to an interval. Future export queues must join these bounded turns.
 """
 
 from __future__ import annotations  # noqa: I001  # Preserve the published module import order and import-time behavior.
@@ -21,12 +22,17 @@ import time
 from types import MappingProxyType
 from uuid import uuid4
 
-from activity_tracker_portal import execute_processing_job, operational_store as store_module
+from activity_tracker_portal import (
+    execute_processing_job,
+    operational_store as store_module,
+    refresh_summary_state,
+)
 from activity_tracker_portal.ingress import PortalWriter, PortalWriterBusy
 from activity_tracker_portal.interpret_source_projection import Quarantine, decode_envelope
 from activity_tracker_portal.operational_store import (
     Lease,
     ProjectionEntry,
+    RefreshLease,
     RetractionEntry,
     StoreRefusal,
     StoreRetryable,
@@ -38,6 +44,10 @@ from activity_tracker_portal.reconcile_source_record import (
 )
 
 LOG = logging.getLogger("activity_tracker_portal.worker")
+
+# The most request passes in one refresh turn. A pass reads up to 500 evidence changes
+# or one policy; what is left waits for the next turn.
+MAX_REQUEST_PASSES = 20
 
 
 @dataclass(frozen=True)
@@ -58,6 +68,11 @@ class WorkerSettings:
     max_idle_seconds: float = 30.0
     lease_seconds: int = 60
     max_attempts: int = 3
+    refresh_batch_size: int = 10
+    refresh_interval: float = 300.0
+    # A refresh lease is never renewed, so it must outlast refresh-summary-state@1's
+    # 30-second limit for one dense day (its R13 and Decision 12).
+    refresh_lease_seconds: int = 300
 
     def __post_init__(self) -> None:
         try:
@@ -65,14 +80,16 @@ class WorkerSettings:
                 raise ValueError
             if type(self.reserve_bytes) is not int or self.reserve_bytes < 0:
                 raise ValueError
-            for value, maximum in (
-                (self.batch_size, 1000),
-                (self.claim_batch_size, 1000),
-                (self.lease_seconds, 86400),
-                (self.max_attempts, 100),
-                (self.max_discovery_window, 10000),
+            for value, minimum, maximum in (
+                (self.batch_size, 1, 1000),
+                (self.claim_batch_size, 1, 1000),
+                (self.lease_seconds, 1, 86400),
+                (self.max_attempts, 1, 100),
+                (self.max_discovery_window, 1, 10000),
+                (self.refresh_batch_size, 1, 1000),
+                (self.refresh_lease_seconds, 31, 86400),
             ):
-                if type(value) is not int or not 1 <= value <= maximum:
+                if type(value) is not int or not minimum <= value <= maximum:
                     raise ValueError
             if self.max_discovery_window < self.batch_size:
                 raise ValueError
@@ -81,6 +98,7 @@ class WorkerSettings:
                 self.idle_seconds,
                 self.max_idle_seconds,
                 self.refusal_retry_seconds,
+                self.refresh_interval,
             ):
                 if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
                     raise ValueError
@@ -116,13 +134,15 @@ class WorkerSettings:
 
 
 class Worker:
-    """One synchronous lease loop with injectable time, wait, stop, and handler.
+    """One synchronous lease loop with injectable time, wait, stop, and handlers.
 
-    With no handler, this low-level seam skips claims. The command always builds
-    the governed handler with its own writer and clock. The handler receives a
-    Lease, outside the writer executor and all locks. It owns the lease lifecycle,
-    outcomes, and failure classification. An unexpected handler exception is logged without its text; its lease is left untouched
-    for the governed expiry/recovery path.
+    With no handler, this low-level seam skips claims. Likewise it requests no
+    summary refresh without a refresh_requester, and claims none without a
+    refresh_handler. The command always builds the governed callables with its own
+    writer and clock. Each handler receives its lease outside the writer executor
+    and all locks. It owns the lease lifecycle, outcomes, and failure
+    classification. An unexpected handler exception is logged without its text;
+    its lease is left untouched for the governed expiry/recovery path.
     """
 
     def __init__(
@@ -131,6 +151,8 @@ class Worker:
         settings: WorkerSettings,
         *,
         handler: Callable[[Lease], object] | None = None,
+        refresh_requester: Callable[[], refresh_summary_state.RequestResult] | None = None,
+        refresh_handler: Callable[[RefreshLease], object] | None = None,
         worker_id: str | None = None,
         clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),  # noqa: UP017  # Preserve the published timezone binding and attribute lookup.
         monotonic: Callable[[], float] = time.monotonic,
@@ -138,6 +160,7 @@ class Worker:
         stop: threading.Event | None = None,
     ) -> None:
         self.writer, self.settings, self.handler = writer, settings, handler
+        self.refresh_requester, self.refresh_handler = refresh_requester, refresh_handler
         self.worker_id = worker_id if worker_id is not None else f"portal-worker-{uuid4()}"
         if not isinstance(self.worker_id, str) or not self.worker_id:
             raise ValueError("invalid worker identity")
@@ -151,6 +174,13 @@ class Worker:
         }
         self._retry_first: set[str] = set()
         self._saturation_logged: set[str] = set()
+        # A discovery stage has a backlog when its latest read found a full batch of
+        # untried items, and the last batch that tried any of those made progress.
+        self._plentiful: dict[str, bool] = {}
+        self._moving: dict[str, bool] = {}
+        self._request_due = False
+        self._request_not_before = float("-inf")
+        self._next_refresh = float("-inf")
 
     def _attempt(self, stage, operation):
         try:
@@ -185,6 +215,7 @@ class Worker:
             if identity not in by_key:
                 del remembered[identity]
         fresh = [item for identity, item in by_key.items() if identity not in remembered]
+        self._plentiful[stage] = len(fresh) >= self.settings.batch_size
         now = self.monotonic()
         due = [by_key[identity] for identity, retry_at in remembered.items() if retry_at <= now]
         # Alternate priority when both kinds exist: neither sustained arrivals
@@ -197,6 +228,7 @@ class Worker:
     def _batch(self, stage, items, key, operation, *, discovery_stage) -> None:
         remembered = self._refusers[discovery_stage]
         capacity = self.settings.max_discovery_window - self.settings.batch_size
+        tried_fresh = progressed = False
         for item in items[: self.settings.batch_size]:
             if self.stop.is_set():
                 break
@@ -206,7 +238,9 @@ class Worker:
             succeeded = self._attempt(stage, lambda: (operation(item), True)[1])  # noqa: B023  # _attempt invokes this callback synchronously before the loop advances.
             was_remembered = identity in remembered
             remembered.pop(identity, None)
+            tried_fresh = tried_fresh or not was_remembered
             if succeeded:
+                progressed = True
                 continue
             if was_remembered or len(remembered) < capacity:
                 # Reinsert at the end so due retries rotate fairly too.
@@ -214,6 +248,9 @@ class Worker:
             elif discovery_stage not in self._saturation_logged:
                 LOG.warning("worker %s discovery window saturated", stage)
                 self._saturation_logged.add(discovery_stage)
+        # A batch spent on due retries alone says nothing about the work behind them.
+        if tried_fresh:
+            self._moving[discovery_stage] = progressed
 
     def _read(self, operation):
         with self.writer.store.read() as view:
@@ -251,8 +288,62 @@ class Worker:
                 self._retry_records.append(record_id)
             raise
 
+    def _run_jobs(self, stages, limit, claim, handle) -> int:
+        """Claim and run up to limit jobs, one lease at a time; return leases dispatched."""
+        claim_stage, handler_stage = stages
+        claimed = 0
+        while claimed < limit and not self.stop.is_set():
+            lease = self._attempt(claim_stage, lambda: self.writer.run(claim))
+            if lease is None:
+                break
+            claimed += 1
+            self._attempt(handler_stage, lambda: handle(lease))  # noqa: B023  # _attempt invokes this callback synchronously before the loop advances.
+        return claimed
+
+    def _request(self) -> bool:
+        """Run one request pass; return whether it found any change or policy."""
+        try:
+            result = self.refresh_requester()  # ty: ignore[not-callable]  # Called only when a requester was given.
+            self._request_due, found = result.more, result.source != "none"
+        except StoreRetryable:
+            raise
+        except Exception:
+            # The same policy or page fails again, so it waits like any other refuser.
+            self._request_not_before = self.monotonic() + self.settings.refusal_retry_seconds
+            raise
+        return found
+
+    def _refresh(self) -> int:
+        """Request refreshes, then run some; return the passes and jobs that found work.
+
+        Requesting first lets the store combine repeated requests for one day.
+        """
+        work = 0
+        if self.refresh_requester is not None:
+            while (
+                work < MAX_REQUEST_PASSES
+                and self._request_due
+                and self.monotonic() >= self._request_not_before
+                and not self.stop.is_set()
+                and self._attempt("refresh-request", self._request)
+            ):
+                work += 1
+        if self.refresh_handler is not None:
+            work += self._run_jobs(
+                ("refresh-claim", "refresh-handler"),
+                self.settings.refresh_batch_size,
+                lambda store: store.claim_summary_refresh(
+                    self.worker_id, self.settings.refresh_lease_seconds, self.clock()
+                ),
+                lambda lease: self.refresh_handler(lease),  # ty: ignore[not-callable]  # The outer guard applies.
+            )
+        return work
+
     def cycle(self, *, discover: bool) -> int:
-        """Give each available stage a bounded turn; return leases dispatched."""
+        """Give each available stage a bounded turn; return how much work was found.
+
+        Work is each lease dispatched, and each request pass that found something.
+        """
         self._retryable = False
         limit = self.settings.batch_size
         if discover and not self.stop.is_set():
@@ -312,22 +403,31 @@ class Worker:
 
         claimed = 0
         if self.handler is not None:
-            for _ in range(self.settings.claim_batch_size):
-                if self.stop.is_set():
-                    break
-                lease = self._attempt(
-                    "claim",
-                    lambda: self.writer.run(
-                        lambda store: store.claim_processing_job(
-                            self.worker_id, self.settings.lease_seconds, self.clock()
-                        )
-                    ),
-                )
-                if lease is None:
-                    break
-                claimed += 1
-                self._attempt("handler", lambda: self.handler(lease))  # noqa: B023  # ty: ignore[not-callable]  # _attempt invokes this callback synchronously before the loop advances. The outer handler guard applies; preserve handler lookup inside _attempt.
-        return claimed
+            claimed = self._run_jobs(
+                ("claim", "handler"),
+                self.settings.claim_batch_size,
+                lambda store: store.claim_processing_job(
+                    self.worker_id, self.settings.lease_seconds, self.clock()
+                ),
+                lambda lease: self.handler(lease),  # ty: ignore[not-callable]  # The outer handler guard applies; preserve handler lookup inside _attempt.
+            )
+
+        # Anything above can record an evidence change, and other processes record
+        # policies, so each discovery pass looks for those too. Idle cycles do not.
+        if discover or records or claimed:
+            self._request_due = True
+        # The claim queue runs dry between discovery passes of an import, so a stage
+        # with more work waiting is a backlog as well.
+        backlog = claimed == self.settings.claim_batch_size or any(
+            plentiful and self._moving.get(stage, False)
+            for stage, plentiful in self._plentiful.items()
+        )
+        refreshed = 0
+        if not backlog or self.monotonic() >= self._next_refresh:
+            refreshed = self._refresh()
+            # Counted from the end, so a slow turn still leaves processing a full interval.
+            self._next_refresh = self.monotonic() + self.settings.refresh_interval
+        return claimed + refreshed
 
     def run(self, *, max_cycles: int | None = None) -> None:
         """Run until stopped; max_cycles is a bounded synthetic/supervision seam."""
@@ -340,11 +440,11 @@ class Worker:
             discover = self.monotonic() >= next_discovery
             if discover:
                 next_discovery = self.monotonic() + self.settings.discovery_interval
-            claimed = self.cycle(discover=discover)
+            worked = self.cycle(discover=discover)
             cycles += 1
             if self.stop.is_set() or (max_cycles is not None and cycles >= max_cycles):
                 break
-            if not claimed or self._retryable:
+            if not worked or self._retryable:
                 # Retry backoff remains positive even when a slow cycle has
                 # passed the discovery deadline. Only idle waits are capped.
                 delay = (
@@ -382,28 +482,45 @@ def main(
         sig: signal.signal(sig, lambda *_: stop.set()) for sig in (signal.SIGINT, signal.SIGTERM)
     }
     try:
-        # Startup retryables back off too, without disclosing filesystem errors.
-        while not stop.is_set():
-            try:
-                writer = PortalWriter(
-                    settings.store_path, reserve_bytes=settings.reserve_bytes, role="worker"
-                )
-                break
-            except StoreRetryable:
-                LOG.warning("worker startup retryable")
-                stop.wait(settings.idle_seconds)
-            except StoreRefusal, PortalWriterBusy, OSError:
-                LOG.error("worker startup refused")
-                return 1
-        else:
-            return 0
+        writer = generation = None
         try:
-            handler = execute_processing_job.make_job_handler(writer, clock=clock)
-            Worker(writer, settings, handler=handler, clock=clock, stop=stop).run(
-                max_cycles=args.max_cycles
-            )
+            # Startup retryables back off too, without disclosing filesystem errors.
+            while generation is None:
+                if stop.is_set():
+                    return 0
+                try:
+                    if writer is None:
+                        writer = PortalWriter(
+                            settings.store_path, reserve_bytes=settings.reserve_bytes, role="worker"
+                        )
+                    else:
+                        # The whole published map, whatever processor_versions discovers:
+                        # summaries need every modeled type. Repeating it changes nothing.
+                        generation = writer.run(
+                            lambda store: store.register_processor_generation(
+                                execute_processing_job.PROCESSOR_VERSIONS, clock()
+                            )
+                        )
+                except StoreRetryable:
+                    LOG.warning("worker startup retryable")
+                    stop.wait(settings.idle_seconds)
+                except StoreRefusal, PortalWriterBusy, OSError:
+                    LOG.error("worker startup refused")
+                    return 1
+            Worker(
+                writer,  # ty: ignore[invalid-argument-type]  # A generation is registered only through an open writer.
+                settings,
+                handler=execute_processing_job.make_job_handler(writer, clock=clock),
+                refresh_requester=refresh_summary_state.make_refresh_requester(
+                    writer, generation.generation_id, clock=clock
+                ),
+                refresh_handler=refresh_summary_state.make_refresh_handler(writer, clock=clock),
+                clock=clock,
+                stop=stop,
+            ).run(max_cycles=args.max_cycles)
         finally:
-            writer.close()
+            if writer is not None:
+                writer.close()
     finally:
         for sig, handler in previous.items():
             signal.signal(sig, handler)

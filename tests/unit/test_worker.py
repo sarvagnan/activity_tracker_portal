@@ -22,7 +22,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from activity_tracker_portal import execute_processing_job as execution
-from activity_tracker_portal import ingress, worker
+from activity_tracker_portal import ingress, refresh_summary_state, worker
 from activity_tracker_portal import operational_store as store_module
 from activity_tracker_portal.interpret_source_projection import Envelope
 from activity_tracker_portal.operational_store import (
@@ -1002,6 +1002,8 @@ class ProcessTests(WorkerCase):
             patch.object(worker, "PortalWriter") as writer,
             patch.object(worker, "Worker") as loop,
             patch.object(execution, "make_job_handler") as factory,
+            patch.object(refresh_summary_state, "make_refresh_requester") as requesters,
+            patch.object(refresh_summary_state, "make_refresh_handler") as refreshers,
         ):
             self.assertEqual(
                 worker.main(
@@ -1015,6 +1017,11 @@ class ProcessTests(WorkerCase):
         self.assertIs(args[0], writer.return_value)
         self.assertEqual(args[1].processor_versions, execution.PROCESSOR_VERSIONS)
         self.assertIs(options["handler"], factory.return_value)
+        generation = writer.return_value.run.return_value.generation_id
+        requesters.assert_called_once_with(writer.return_value, generation, clock=self.time.clock)
+        self.assertIs(options["refresh_requester"], requesters.return_value)
+        refreshers.assert_called_once_with(writer.return_value, clock=self.time.clock)
+        self.assertIs(options["refresh_handler"], refreshers.return_value)
         self.assertEqual(options["clock"], self.time.clock)
         loop.return_value.run.assert_called_once_with(max_cycles=1)
         writer.return_value.close.assert_called_once_with()
