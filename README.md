@@ -4,7 +4,7 @@
 
 **Why it exists.** So that a person can inspect and analyse their own health data in a portal they own. It is a wellness and self-analysis tool, not a medical record system, diagnostic system, or medical device.
 
-**How it was built.** Each piece is a [Vouch mk2](https://github.com/sarvagnan/vouch_mk2) unit: acceptance tests frozen first, implemented by GPT 6.1 Sol, approved by a separate approver agent (GPT Astra until December 2026, Claude Fable since), and anchored in CI. As of November 2026 the Sender-to-Portal delivery pipeline is published. Interpretation, summaries, the Portal pages, and export are not built yet; see [Development status](#development-status).
+**How it was built.** Each piece is a [Vouch mk2](https://github.com/sarvagnan/vouch_mk2) unit: acceptance tests frozen first, implemented by a separate implementer agent (GPT 6.1 Sol until December 2026, Claude Opus since), approved by a separate approver agent (GPT Astra until December 2026, Claude Fable since), and anchored in CI. As of November 2026 the Sender-to-Portal delivery pipeline is published. Interpretation, summaries, the Portal pages, and export are not built yet; see [Development status](#development-status).
 
 The system is local-first and single-person: the Subject and Operator are exactly the same person.
 
@@ -41,7 +41,7 @@ Manual health entry, generic file import, advanced cross-metric analysis, iOS de
 
 [Vouch mk2](https://github.com/sarvagnan/vouch_mk2) governs every forward behavioral or architectural change at the `standard` assurance tier with CI anchoring. Beads tracks tasks and dependencies; Vouch binds acceptance packs, evidence, lifecycle, and publication gates.
 
-Each Vouch unit is the lifecycle carrier for one project-owned Governed Scope contract. The Operator approves what each unit does at draft review. Claude drafts packs and records Vouch transitions, GPT 6.1 Sol implements only against the frozen pack, and Claude Fable, a separate approver agent, approves each freeze, implementation, merge, and publication. A mismatch becomes a recorded deviation rather than an unreviewed change to the goalposts.
+Each Vouch unit is the lifecycle carrier for one project-owned Governed Scope contract. The Operator approves what each unit does at draft review. Claude drafts packs and records Vouch transitions, Claude Opus, as a separate implementer agent, implements only against the frozen pack, and Claude Fable, a separate approver agent, approves each freeze, implementation, merge, and publication. A mismatch becomes a recorded deviation rather than an unreviewed change to the goalposts.
 
 [docs/governance/delivery-flow.md](docs/governance/delivery-flow.md) sequences the units in phases 0 to 9. Every governed unit in phases 0 to 3 is published; phase 4, reconciliation and interpretation, is next.
 

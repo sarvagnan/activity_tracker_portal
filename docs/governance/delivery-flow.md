@@ -10,7 +10,7 @@ Each role is a separate agent with its own context, as Vouch's method requires: 
 |---|---|---|
 | Operator | the Operator | Gate A for each unit's semantics, and every escalation |
 | Drafter and lifecycle | Claude | contracts, packs, Beads, every Vouch transition, commits, pushes, and merges |
-| Implementer | GPT 6.1 Sol, delegated through T3 | frozen packs and enabling tasks, editing only unbound files |
+| Implementer | Claude Opus, delegated through T3 as an agent separate from the drafter and the approver (GPT 6.1 Sol until 2026-12-22) | frozen packs and enabling tasks, editing only unbound files |
 | Recommendation reviewers | GPT 6.2 Astra, Claude Fable, and Gemini Neon, each delegated through T3 | independent, read-only takes on every drafter recommendation before Gate A |
 | Approver | Claude Fable, delegated as an agent separate from the drafter (GPT 6 Astra until 2026-12-01, GPT 6.2 Astra until 2026-12-22) | Gate B freeze approval, implementation review, merge approval, and Gate C acceptance |
 
