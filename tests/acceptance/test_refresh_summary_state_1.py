@@ -531,6 +531,7 @@ class StoreCase(unittest.TestCase):
         version: str,
         header: bytes = b'{"synthetic-header":1}',
         body: bytes = b'{"synthetic-body":1}',
+        policy_identity: str = "none",
     ) -> int:
         """Record a hand-written Canonical Revision for the record's current selection."""
         lease = self.claimed(record_id, version)
@@ -548,9 +549,19 @@ class StoreCase(unittest.TestCase):
         return self.store.complete_processing_job(
             lease.job_id,
             lease.fence,
-            OutcomeEntry("revision", version, "none", None, None, None, revision),
+            OutcomeEntry("revision", version, policy_identity, None, None, None, revision),
             self.tick(),
         ).outcome_id
+
+    def hand_settle(self, record_id: int, version: str, kind: Any) -> None:
+        """Record an outcome of the given kind, without a revision, for the current selection."""
+        lease = self.claimed(record_id, version)
+        self.store.complete_processing_job(
+            lease.job_id,
+            lease.fence,
+            OutcomeEntry(kind, version, "none", "synthetic-reason", "/synthetic", None, None),
+            self.tick(),
+        )
 
     def add(
         self,
@@ -781,12 +792,14 @@ class StoreCase(unittest.TestCase):
         with self.store.read() as view:
             return view.summaries(self.key(measure, day))
 
-    def derived(self, measure: str, day: date) -> summary_contract.HealthSummary:
+    def derived(
+        self, measure: str, day: date, target: SummaryTarget | None = None
+    ) -> summary_contract.HealthSummary:
         """The published derive unit over the record type's whole history and every live policy."""
         module, record_type = MODULES[measure], TYPES[measure]
         with self.store.read() as view:
             whole = view.summary_evidence(
-                measure, record_type, date.min, date.max, self.target(), 0, 1_000_000
+                measure, record_type, date.min, date.max, target or self.target(), 0, 1_000_000
             )
             positions = view.processed_positions(record_type, VERSIONS[record_type])
         window = module.evidence_window(
@@ -832,11 +845,17 @@ class StoreCase(unittest.TestCase):
         )
 
     def assertStores(
-        self, measure: str, day: date, state: str | None = None, store: Any = None
+        self,
+        measure: str,
+        day: date,
+        state: str | None = None,
+        store: Any = None,
+        lease: RefreshLease | None = None,
     ) -> StoredSummary:
-        """Refreshing the day stores exactly the whole-history derivation."""
-        expected = self.derived(measure, day)
-        self.assertOutcome(self.refresh(measure, day, store), "summary-stored")
+        """Refreshing the day, or executing its lease, stores exactly the whole-history derivation."""
+        lease = lease or self.lease(self.key(measure, day))
+        expected = self.derived(measure, day, lease.target)
+        self.assertOutcome(self.execute(lease, store), "summary-stored")
         summary = self.stored(measure, day)[-1]
         self.assertEqual(
             (summary.header_bytes, summary.evidence_bytes, summary.body_bytes),
@@ -1430,6 +1449,64 @@ class R7Evidence(StoreCase):
                 summary = self.assertStores(measure, d(28), "missing")
                 self.assertEqual((summary.body_bytes, summary.contributors), (None, ()))
 
+    def test_every_kind_of_evidence_reaches_the_derivation(self) -> None:
+        def correct(measure: str, **changes: Any) -> int:
+            """A processed record, then a second version of it that is not processed."""
+            self.add(measure, "a", t(10, "08:00"), t(10, "09:00"), modified=changes.get("modified"))
+            changes = {"end": t(10, "09:30"), **changes}
+            if measure == WEIGHT:
+                changes["weight_grams"] = 71000
+            return self.add(measure, "a", t(10, "08:00"), process=False, **changes)
+
+        for measure in TYPES:
+            with self.subTest(measure, evidence="failed job"):
+                self.fail_processing(correct(measure), VERSIONS[TYPES[measure]])
+                self.assertStores(measure, d(10), "failed")
+            with self.subTest(measure, evidence="source conflict"):
+                correct(measure, modified=self.modified())
+                self.assertStores(measure, d(10), "unresolved")
+            with self.subTest(measure, evidence="policy-pending outcome"):
+                self.process(correct(measure, offsets=(None, None)), "policy-pending")
+                self.assertStores(measure, d(10), "policy-pending")
+            for kind, state in (("quarantine", "quarantined"), ("unmodeled", "unresolved")):
+                with self.subTest(measure, evidence=f"{kind} outcome"):
+                    self.hand_settle(correct(measure), VERSIONS[TYPES[measure]], kind)
+                    self.assertStores(measure, d(10), state)
+
+    def test_policy_identity_of_an_outcome_reaches_the_derivation(self) -> None:
+        for measure in TYPES:
+            with self.subTest(measure):
+                version = VERSIONS[TYPES[measure]]
+                record = self.add(measure, "a", t(10, "08:00"), t(10, "09:00"))
+                with self.store.read() as view:
+                    real = view.processing_outcomes(record)[-1].revision
+                assert real is not None
+                before = self.selection(record)
+                # A second version, as a processor that used a timezone policy would record it.
+                self.add(measure, "a", t(10, "08:00"), t(10, "09:00"), process=False)
+                named = b'"policy_identity":"synthetic-policy"'
+                header = real.header_bytes
+                for old, new in (
+                    (b'"policy_identity":"none"', named),
+                    (
+                        b'"selection_id":"%d"' % before,
+                        b'"selection_id":"%d"' % self.selection(record),
+                    ),
+                ):
+                    self.assertEqual(header.count(old), 1)
+                    header = header.replace(old, new)
+                self.hand_write(
+                    record,
+                    real.start_local_date,
+                    real.end_local_date,
+                    version,
+                    header,
+                    real.body_bytes,
+                    "synthetic-policy",
+                )
+                summary = self.assertStores(measure, d(10), "measured")
+                self.assertIn(named, summary.evidence_bytes)
+
     def test_evidence_is_read_in_pages(self) -> None:
         for measure in TYPES:
             for origin in (A, B):
@@ -1504,8 +1581,33 @@ class R7Evidence(StoreCase):
         self.add(SLEEP, "days", t(6, "04:00"), t(9, "08:00"), origin=B)
         self.assertStores(SLEEP, d(6), "unresolved")
         # The overlapping session wakes three dates later, under a policy that excludes it.
-        self.select_origins(SLEEP, d(9), d(9), OA)
+        policy = self.select_origins(SLEEP, d(9), d(9), OA)
         self.assertStores(SLEEP, d(6), "measured")
+        # A policy that replaces it admits the session again, and only the new one applies.
+        self.introduce(SLEEP, B)
+        self.select_origins(SLEEP, d(9), d(9), OA, OB, supersedes=(policy,))
+        self.assertStores(SLEEP, d(6), "unresolved")
+
+    def test_policies_are_those_live_at_the_target_horizon(self) -> None:
+        for measure in TYPES:
+            self.introduce(measure, B)
+            self.add(measure, "a", t(10, "08:00"), t(10, "09:00"))
+            self.add(measure, "b", t(10, "12:00"), t(10, "13:00"), origin=B)
+            # A policy recorded after the claim does not apply to the claimed job.
+            lease = self.lease(self.key(measure, d(10)))
+            first = self.select_origins(measure, d(10), d(10), OA)
+            with self.subTest(measure, horizon="before any policy"):
+                summary = self.assertStores(measure, d(10), lease=lease)
+                self.assertIsNone(summary.source_selection_policy)
+            # Nor does a later policy hide the one it supersedes.
+            lease = self.lease(self.key(measure, d(10)))
+            second = self.select_origins(measure, d(10), d(10), OB, supersedes=(first,))
+            with self.subTest(measure, horizon="before the policy was superseded"):
+                summary = self.assertStores(measure, d(10), lease=lease)
+                self.assertEqual(summary.source_selection_policy, first)
+            with self.subTest(measure, horizon="after the policy was superseded"):
+                summary = self.assertStores(measure, d(10))
+                self.assertEqual(summary.source_selection_policy, second)
 
     def test_pending_date_line_record_is_seen_at_the_window_edge(self) -> None:
         self.add(HEART, "day", t(10, "08:00"), t(10, "09:00"))

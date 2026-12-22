@@ -116,7 +116,7 @@ Tests: `test_steps_change_refreshes_its_dates`, `test_heart_rate_and_weight_refr
 - One pass makes at most one write: a single `request_summary_refresh` that names every affected key once and acknowledges exactly the changes it read. With no affected key, it still acknowledges them.
 - A crash before the write leaves the bookmark where it was, and the next pass finds the same changes. A crash after it repeats nothing.
 - Repeated passes reach every change, whatever `limit` is. A pass with nothing to do reads no time, writes nothing, and returns `"none"`.
-- A `limit` or `max_attempts` that the store does not accept is its `summary-request-invalid`.
+- When a pass uses a `limit` or `max_attempts` that the store does not accept, that is the store's `summary-request-invalid`.
 
 Tests: `test_request_and_acknowledgement_are_one_write`, `test_crash_before_the_request_loses_no_change`, `test_each_pass_reads_one_snapshot`, `test_paging_reaches_every_change`, `test_idle_pass_writes_nothing`, `test_invalid_configuration_is_refused`.
 
@@ -135,11 +135,11 @@ In one read view, `execute_summary_refresh` reads the job, the generation, the p
 1. It reads every page of evidence for the range from two dates before the key's date to two after it.
 2. It calls the derive unit's `evidence_window` with that. If the window reaches further, it reads the evidence for the wider window instead.
 3. It passes the derive unit the records whose span meets that window, each once, copied field by field with bytes untouched. Heart Rate's `first_date` and `last_date` are the ends of the revision's span. The store's positions are copied, value for value, into `summary-contract@1`'s `DeliveryPosition`.
-4. It passes each Source Selection Policy once. Sleep gets every policy live at the target's horizon, because a session that overlaps the day's sleep is admitted by the policy of its own end date, which can lie outside the window. The other measures get the live policies that meet the window.
+4. It passes each Source Selection Policy once. Sleep gets every policy live at the target's horizon, because a session that overlaps the day's sleep is admitted by the policy of its own end date, which can lie outside the window. The other measures get the policies live at that horizon that meet the window. A policy recorded after the job's target is not passed, and does not hide one it supersedes.
 
 The result is the same as deriving from the record type's whole history, given every live policy.
 
-Tests: `test_each_measure_derives_from_real_evidence`, `test_evidence_is_read_in_pages`, `test_policies_are_passed_once_across_pages`, `test_long_sleep_session_widens_the_window`, `test_overlapping_session_uses_its_own_policy`, `test_pending_date_line_record_is_seen_at_the_window_edge`, `test_window_read_equals_whole_history`, `test_first_and_last_calendar_dates_are_stored`, `test_evidence_comes_from_one_snapshot`.
+Tests: `test_each_measure_derives_from_real_evidence`, `test_every_kind_of_evidence_reaches_the_derivation`, `test_policy_identity_of_an_outcome_reaches_the_derivation`, `test_evidence_is_read_in_pages`, `test_policies_are_passed_once_across_pages`, `test_long_sleep_session_widens_the_window`, `test_overlapping_session_uses_its_own_policy`, `test_policies_are_those_live_at_the_target_horizon`, `test_pending_date_line_record_is_seen_at_the_window_edge`, `test_window_read_equals_whole_history`, `test_first_and_last_calendar_dates_are_stored`, `test_evidence_comes_from_one_snapshot`.
 
 ### R8 — What is stored
 
@@ -275,12 +275,13 @@ The executable pack pins these details. None changes an approved decision.
 ## How the suite tests it
 
 - **Stand-ins.** The suite replaces `derive_…` and `evidence_window` on the derive modules, to raise a chosen failure or record what was passed. The unit must therefore call them through the module at each call, and not keep its own reference to the function.
-- **Delegating stores.** The suite passes a store that records the unit's writes, runs a step just before or after a write or a read, and may return smaller evidence pages than asked, with a correct `next_after`. The step may be another handle's commit, so it proves the snapshot rules in R5 and R7.
+- **Delegating stores.** The suite passes a store that records the unit's writes, runs a step just before or after a write or a read, and may return smaller evidence pages than asked, with a correct `next_after`. The step may be another handle's commit, so it checks the snapshot rules in R5 and R7.
 - **Expected values.** Expected days are literal dates. Expected summaries come from the published derive unit over the record type's whole history, converted by the suite itself, and from literal values.
-- **Hand-written outcomes** stand for shapes no published processor gives: broken bytes, another processor version, the calendar's last dates, and a reprocessed timezone outcome.
+- **Hand-written outcomes** stand for shapes no published processor gives: broken bytes, another processor version, the calendar's first and last dates, a quarantined or unmodeled correction, and an outcome that names a timezone policy.
 - **Time limit.** The dense Heart Rate day must refresh within 30 seconds. The drafter's throwaway reference took about one second, including building the evidence.
-- **Checked before freeze.** The reference passes all 69 tests. Against the stub, 65 fail, every one with the stub's `NotImplementedError`; the other four check the contract, effects, and scope-map files and the measure mapping. Of 83 altered references, the suite rejects 80. The other three behave the same as the reference.
-- **Implementer's review before freeze.** GPT 6.1 Sol found nothing to fix. Its own throwaway implementation, written from this specification, passed all 69 tests on the first attempt, and again in shuffled order. It noted two dependences on the machine, both kept: the 30-second limit above, and one test that brackets the default clock with real wall-clock readings.
+- **Checked before freeze.** The reference passes all 72 tests. Against the stub, 68 fail, every one with the stub's `NotImplementedError`; the other four check the contract, effects, and scope-map files and the measure mapping. Of 108 altered references, the suite rejects 105. The other three behave the same as the reference.
+- **Implementer's review before freeze.** GPT 6.1 Sol found nothing to fix. Its own throwaway implementation, written from this specification, passed all 69 tests the suite had then on the first attempt, and again in shuffled order. It noted two dependences on the machine, both kept: the 30-second limit above, and one test that brackets the default clock with real wall-clock readings.
+- **First Gate B round.** Claude Fable objected that no test covered a failed job, a Source Conflict, or a correction without a revision as evidence, nor a job whose target is older than the newest policy, nor a superseded Sleep policy. The suite now covers each for every measure. No requirement changed.
 
 ## Predecessor and dependents
 
@@ -297,6 +298,7 @@ Known gaps this version leaves:
 
 Not mechanically provable; the approver confirms these in implementation review:
 - evidence, positions, and generation come from one read view;
+- the changes, the policies, and the evidence that chooses keys come from one read view (R3);
 - no store read or write happens outside `operational-store@6`'s published operations.
 
 Left to other units:
