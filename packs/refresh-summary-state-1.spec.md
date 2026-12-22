@@ -280,6 +280,7 @@ The executable pack pins these details. None changes an approved decision.
 - **Hand-written outcomes** stand for shapes no published processor gives: broken bytes, another processor version, the calendar's last dates, and a reprocessed timezone outcome.
 - **Time limit.** The dense Heart Rate day must refresh within 30 seconds. The drafter's throwaway reference took about one second, including building the evidence.
 - **Checked before freeze.** The reference passes all 69 tests. Against the stub, 65 fail, every one with the stub's `NotImplementedError`; the other four check the contract, effects, and scope-map files and the measure mapping. Of 83 altered references, the suite rejects 80. The other three behave the same as the reference.
+- **Implementer's review before freeze.** GPT 6.1 Sol found nothing to fix. Its own throwaway implementation, written from this specification, passed all 69 tests on the first attempt, and again in shuffled order. It noted two dependences on the machine, both kept: the 30-second limit above, and one test that brackets the default clock with real wall-clock readings.
 
 ## Predecessor and dependents
 
