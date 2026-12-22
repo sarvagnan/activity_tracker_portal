@@ -1,6 +1,6 @@
 # Draft acceptance pack — `refresh-summary-state@1`
 
-**Status:** Draft for Operator review at Gate A. Nothing here is approved yet. Lifecycle state is recorded by Vouch (`python3 vouch.lock status --root .vouch`), not in this file.
+**Status:** Draft approved by the Operator on 2026-12-22, including the 13 decisions below as recommended; the executable pack adds the refinements its tests pin down (see "Refinements since Gate A"). Freeze and later lifecycle state are recorded by Vouch (`python3 vouch.lock status --root .vouch`), not in this file.
 
 **Acceptance owner:** Operator, who approves the draft semantics. **Pack drafter:** Claude. **Implementer after freeze:** GPT 6.1 Sol through a T3 delegated task. **Approver for freeze, implementation review, merge, and publication:** Claude Fable, as a separate agent from the drafter and implementer.
 
@@ -35,7 +35,7 @@ Its only caller is the `portal-worker`. Its data comes from the Portal's own Ope
 - **Measure:** one of the four pairs in `summary_contract.MEASURES`, with the derive unit that calculates it.
 - **Key:** the store's `SummaryKey`: a measure, record type, and local date.
 - **Span** of a Canonical Revision: every date from the earlier to the later of its start and end local dates. An instant's span is its one date.
-- **Reading a range of dates:** the store compares a record's start and end dates as given, so it can miss a record that crosses the date line backwards (R12). Every read of evidence for a range therefore asks the store for two more dates on each side, within years 1 to 9999, and keeps the records whose last revision's span meets the range.
+- **Reading a range of dates:** the store compares a record's start and end dates as given, so it can miss a record that crosses the date line backwards (R12), by up to two dates. Every read of evidence for a range therefore asks the store for two more dates on each side, within years 1 to 9999, follows `next_after` until it is `None`, and keeps the records whose last revision's span meets the range.
 - **Version:** the generation's processor version for the measure's record type.
 
 ## Interface
@@ -52,12 +52,12 @@ The module `activity_tracker_portal.refresh_summary_state` provides:
 - `RequestResult(source, changes, keys, more)`:
   - `source` is `"policy"`, `"evidence"`, or `"none"`;
   - `changes` counts the evidence changes acknowledged, and `keys` the summaries requested;
-  - `more` is whether another pass may find work now.
+  - `more` is whether another pass may find work now: true after a policy pass, and after an evidence pass that read a full page of `limit` changes.
 - `RefreshResult(job_id, fence, disposition, reason, retry_at)`. `disposition` is:
   - `"summary-stored"`: the candidate was stored, or an identical one already was;
   - `"superseded"`: newer evidence arrived during the lease, so nothing was stored and the store queued the job again;
   - `"retry-scheduled"`: the attempt failed and the job will run again at `retry_at`;
-  - `"job-failed"`: the job failed, with its `reason`;
+  - `"job-failed"`: the job failed, with the failure the store recorded as its `reason`, which is `retries-exhausted` when attempts ran out;
   - `"already-recorded"`: this lease's result was committed earlier;
   - `"lease-lost"`: a later claim holds the job, and nothing was written.
 
@@ -68,7 +68,7 @@ The module `activity_tracker_portal.refresh_summary_state` provides:
 - `execute_summary_refresh(store, lease, clock, *, retry=RetryPolicy()) -> RefreshResult`.
 - `make_refresh_requester(writer, generation_id, *, clock=<UTC wall clock>) -> Callable[[], RequestResult]` and `make_refresh_handler(writer, *, clock=<UTC wall clock>) -> Callable[[RefreshLease], RefreshResult]`: the same operations run through `writer.run`, for the worker.
 
-**Failures.** The unit defines no exception of its own. When nothing can be written, the store's `StoreRefusal` or `StoreRetryable` passes through unchanged.
+**Failures.** The unit defines no exception of its own. When nothing can be written, it raises the store's `StoreRefusal` or `StoreRetryable`: the store's own, passed through unchanged, or a `StoreRefusal` under one of the contract's named failures where the unit finds the problem first.
 
 ## Requirements
 
@@ -76,21 +76,21 @@ The module `activity_tracker_portal.refresh_summary_state` provides:
 
 The contract has the shared shape, kind `integration`, and version 1. Its dependencies are the six above. Its named failures and effects are those in the contract file, and the effects match the effects declaration. It does not contradict the scope-map row.
 
-Proposed tests: `test_contract_shape_and_dependencies`, `test_effects_declaration_matches_contract`, `test_scope_map_row_does_not_contradict_contract`.
+Tests: `test_contract_shape_and_dependencies`, `test_effects_declaration_matches_contract`, `test_scope_map_row_does_not_contradict_contract`.
 
 ### R2 — Every measure has its derive unit
 
 `DERIVATIONS` holds exactly the measures of `summary_contract.MEASURES`. Each module's `MEASURE` and `RECORD_TYPE` match its key and pair. The mapping cannot be changed.
 
-Proposed tests: `test_each_measure_has_its_derive_unit`.
+Tests: `test_each_measure_has_its_derive_unit`.
 
 ### R3 — One target
 
 - Every request uses one target: the caller's generation and the highest policy identity recorded so far, of either kind, or 0 for none (Decision 2).
 - The policies, the changes, and the evidence used to choose keys are read in one read view.
-- A generation that is not registered is `processor-generation-unknown`. One that does not map all four record types is `summary-target-invalid`. Neither writes anything.
+- A generation that is not registered is `processor-generation-unknown`. One that does not map all four record types is `summary-target-invalid`. Neither writes anything, and both are refused whether or not work is waiting.
 
-Proposed tests: `test_requests_use_the_newest_policy_horizon`, `test_unusable_generation_is_refused`.
+Tests: `test_requests_use_the_newest_policy_horizon`, `test_unusable_generation_is_refused`.
 
 ### R4 — Days a change affects
 
@@ -109,15 +109,16 @@ Every other change affects days through all of its record's Canonical Revisions 
 
 Dates outside years 1 to 9999 are dropped. A record with no revision under the version has no day, and affects none.
 
-Proposed tests: `test_steps_change_refreshes_its_dates`, `test_heart_rate_and_weight_refresh_two_dates_either_side`, `test_sleep_change_refreshes_overlapping_wake_dates`, `test_corrected_record_refreshes_old_and_new_dates`, `test_retraction_and_conflict_refresh_their_dates`, `test_failed_job_refreshes_its_dates`, `test_changes_that_affect_no_day`.
+Tests: `test_steps_change_refreshes_its_dates`, `test_heart_rate_and_weight_refresh_two_dates_either_side`, `test_sleep_change_refreshes_overlapping_wake_dates`, `test_corrected_record_refreshes_old_and_new_dates`, `test_retraction_and_conflict_refresh_their_dates`, `test_failed_job_refreshes_its_dates`, `test_changes_that_affect_no_day`, `test_dates_outside_the_calendar_are_dropped`.
 
 ### R5 — A change is never lost
 
 - One pass makes at most one write: a single `request_summary_refresh` that names every affected key once and acknowledges exactly the changes it read. With no affected key, it still acknowledges them.
 - A crash before the write leaves the bookmark where it was, and the next pass finds the same changes. A crash after it repeats nothing.
-- Repeated passes reach every change, whatever `limit` is. A pass with nothing to do writes nothing and returns `"none"`.
+- Repeated passes reach every change, whatever `limit` is. A pass with nothing to do reads no time, writes nothing, and returns `"none"`.
+- A `limit` or `max_attempts` that the store does not accept is its `summary-request-invalid`.
 
-Proposed tests: `test_request_and_acknowledgement_are_one_write`, `test_crash_before_the_request_loses_no_change`, `test_paging_reaches_every_change`, `test_idle_pass_writes_nothing`.
+Tests: `test_request_and_acknowledgement_are_one_write`, `test_crash_before_the_request_loses_no_change`, `test_each_pass_reads_one_snapshot`, `test_paging_reaches_every_change`, `test_idle_pass_writes_nothing`, `test_invalid_configuration_is_refused`.
 
 ### R6 — Policies
 
@@ -126,7 +127,7 @@ A pass takes the lowest live policy that has no refresh request yet, before any 
 - **Fallback Timezone Policy.** It is linked with no key. The store has already queued the reprocessing it causes, and each new outcome is a change that R4 handles. Residuals names one exception.
 - A policy that affects no stored evidence is linked with no key. A day with no evidence keeps its candidate, which may name an earlier policy or none (Decision 9).
 
-Proposed tests: `test_selection_policy_refreshes_the_days_it_covers`, `test_superseding_policy_refreshes_the_old_range`, `test_policy_replaced_before_a_pass_is_not_forgotten`, `test_selection_policy_finds_date_line_records`, `test_fallback_policy_is_linked_without_keys`, `test_each_policy_is_requested_once`.
+Tests: `test_selection_policy_refreshes_the_days_it_covers`, `test_superseding_policy_refreshes_the_old_range`, `test_policy_replaced_before_a_pass_is_not_forgotten`, `test_selection_policy_finds_date_line_records`, `test_policy_reads_every_page`, `test_fallback_policy_is_linked_without_keys`, `test_each_policy_is_requested_once`.
 
 ### R7 — The evidence a derivation gets
 
@@ -138,7 +139,7 @@ In one read view, `execute_summary_refresh` reads the job, the generation, the p
 
 The result is the same as deriving from the record type's whole history, given every live policy.
 
-Proposed tests: `test_each_measure_derives_from_real_evidence`, `test_evidence_is_read_in_pages`, `test_long_sleep_session_widens_the_window`, `test_overlapping_session_uses_its_own_policy`, `test_policies_are_passed_once_across_pages`, `test_window_read_equals_whole_history`, `test_evidence_comes_from_one_snapshot`.
+Tests: `test_each_measure_derives_from_real_evidence`, `test_evidence_is_read_in_pages`, `test_policies_are_passed_once_across_pages`, `test_long_sleep_session_widens_the_window`, `test_overlapping_session_uses_its_own_policy`, `test_pending_date_line_record_is_seen_at_the_window_edge`, `test_window_read_equals_whole_history`, `test_first_and_last_calendar_dates_are_stored`, `test_evidence_comes_from_one_snapshot`.
 
 ### R8 — What is stored
 
@@ -147,7 +148,7 @@ Proposed tests: `test_each_measure_derives_from_real_evidence`, `test_evidence_i
 - If the store reports newer evidence, nothing is kept and the result is `"superseded"`.
 - A summary whose only change is its watermark is stored as a new revision (Decision 10).
 
-Proposed tests: `test_stored_fields_match_the_decoded_bytes`, `test_contributors_are_the_contributing_outcomes`, `test_newer_evidence_supersedes_the_result`, `test_identical_result_is_not_stored_twice`.
+Tests: `test_stored_fields_match_the_decoded_bytes`, `test_contributors_are_the_contributing_outcomes`, `test_newer_evidence_supersedes_the_result`, `test_identical_result_is_not_stored_twice`.
 
 ### R9 — Evidence that is still being processed
 
@@ -161,7 +162,7 @@ A record that settles is a new evidence change, so R4 requests its days again:
 - a job still waiting is kept, with its retry time and used attempts, so the day can lag its evidence by up to `max_seconds`;
 - a job that has failed is followed by a new one.
 
-Proposed tests: `test_pending_record_is_retried`, `test_missing_position_is_retried`, `test_exhausted_day_restarts_when_its_record_settles`, `test_backoff_doubles_and_is_capped`.
+Tests: `test_pending_record_is_retried`, `test_missing_position_is_retried`, `test_exhausted_day_restarts_when_its_record_settles`, `test_backoff_doubles_and_is_capped`.
 
 ### R10 — Faults
 
@@ -171,11 +172,11 @@ Proposed tests: `test_pending_record_is_retried`, `test_missing_position_is_retr
   - `summary-entry-invalid` or `summary-contributor-invalid`, when the store refuses the candidate with that name.
 - **Transient,** retried as in R9:
   - `summary-watermark-invalid`, because positions can change between the read and the write;
-  - `refresh-unexpected-failure`, for any other exception from the derivation.
+  - `refresh-unexpected-failure`, for any other exception from the derive unit's functions.
 - `KeyboardInterrupt` and other exceptions outside `Exception` propagate and write nothing.
 - If newer evidence arrived during the lease, the store queues the job again whatever the failure (`operational-store@6` R63), and the result is `"retry-scheduled"` with the time the store will next allow it: the write time after a deterministic failure.
 
-Proposed tests: `test_derive_failures_fail_the_job`, `test_store_refusals_fail_the_job`, `test_moved_watermark_is_retried`, `test_unexpected_error_is_retried`, `test_interrupt_writes_nothing`, `test_failure_with_newer_evidence_runs_again`.
+Tests: `test_derive_failures_fail_the_job`, `test_unsupported_processor_version_fails_the_job`, `test_unknown_measure_fails_the_job`, `test_store_refusals_fail_the_job`, `test_moved_watermark_is_retried`, `test_unexpected_error_is_retried`, `test_interrupt_writes_nothing`, `test_failure_with_newer_evidence_runs_again`.
 
 ### R11 — Leases, repeats, and crashes
 
@@ -185,16 +186,16 @@ Proposed tests: `test_derive_failures_fail_the_job`, `test_store_refusals_fail_t
 - A crash before the write leaves the lease to expire, and the next claim gives the same summary. If that was the last attempt, the store fails the job instead (`operational-store@6` R58). A crash after it needs no recovery.
 - `store-busy` and `storage-reserve-exhausted` pass through, and nothing is written.
 
-Proposed tests: `test_reclaimed_lease_is_lost`, `test_repeat_is_already_recorded`, `test_expired_but_held_lease_completes`, `test_crash_before_write_recovers_by_reclaim`, `test_one_write_per_execution`, `test_store_retryables_pass_through`.
+Tests: `test_reclaimed_lease_is_lost`, `test_repeat_is_already_recorded`, `test_unknown_job_is_refused`, `test_expired_but_held_lease_completes`, `test_crash_before_write_recovers_by_reclaim`, `test_one_write_per_execution`, `test_store_retryables_pass_through`.
 
 ### R12 — Records that cross the date line backwards
 
 A record can end on an earlier local date than it starts, for example a night's sleep on an eastward crossing of the Pacific. `operational-store@6` accepts such a record, but its evidence read can miss it and it refuses any summary the record contributes to (Decision 8).
-- Every read finds these records, when choosing days (R4, R6) and when deriving them (R7).
+- The end date can be up to two dates before the start date. Every read finds these records, when choosing days (R4, R6) and when deriving them (R7).
 - Steps and Heart Rate leave such a record unresolved on the days it touches, as their own rules say. The summary is stored.
 - A Sleep day whose summary uses such a record fails with `summary-contributor-invalid`. No summary is stored without it, and other days still derive.
 
-Proposed tests: `test_reversed_steps_interval_is_unresolved`, `test_reversed_heart_rate_record_is_unresolved`, `test_reversed_sleep_session_fails_only_its_own_day`.
+Tests: `test_widest_crossing_is_found_on_every_date`, `test_reversed_steps_interval_is_unresolved`, `test_reversed_heart_rate_record_is_unresolved`, `test_reversed_sleep_session_fails_only_its_own_day`.
 
 ### R13 — Time, health data, and scale
 
@@ -202,13 +203,13 @@ Proposed tests: `test_reversed_steps_interval_is_unresolved`, `test_reversed_hea
 - Results, recorded reasons, and raised failures carry no value, date, origin, Source Identity, or stored bytes. The unit writes no logs.
 - A Heart Rate day with one sample a minute from two devices across its five-date window refreshes within a generous limit that the executable pack sets.
 
-Proposed tests: `test_time_comes_only_from_the_clock`, `test_results_and_reasons_are_health_data_free`, `test_dense_heart_rate_day_refreshes`.
+Tests: `test_time_comes_only_from_the_clock`, `test_results_and_reasons_are_health_data_free`, `test_dense_heart_rate_day_refreshes`.
 
 ### R14 — The whole path
 
 Through a real `PortalWriter` in the worker role, synthetic batches of all four measures are archived, indexed, reconciled, and processed by the published units. Request passes and leased executions then store one correct candidate per affected day. A correction, a retraction, and a new Source Selection Policy each update the days they affect, and no other day's values change.
 
-Proposed tests: `test_archived_batches_become_daily_summaries`, `test_later_changes_update_their_days`.
+Tests: `test_archived_batches_become_daily_summaries`, `test_later_changes_update_their_days`, `test_worker_callables_run_through_the_writer`.
 
 ## Decisions for the Operator
 
@@ -263,6 +264,22 @@ Each item is a recommendation for the Operator to approve or change.
 13. **Changes under another processor version are acknowledged and passed over.** The store has one bookmark for all generations. A second generation started later would not see changes already acknowledged.
     - **Recommended:** accept this. Only one generation runs until `activate-processor-generation`, which must rebuild its days anyway.
     - Alternative: leave those changes unacknowledged. The bookmark could then never move past the first one.
+
+## Refinements since Gate A
+
+The executable pack pins these details. None changes an approved decision.
+- `more`, the `reason` of an exhausted job, and which failures the unit raises itself (Interface).
+- An unusable generation is refused even when nothing waits (R3), and an idle pass reads no time (R5).
+- Every read of a range follows the store's `next_after`, and allows for a crossing of two dates (Terms, R12).
+
+## How the suite tests it
+
+- **Stand-ins.** The suite replaces `derive_…` and `evidence_window` on the derive modules, to raise a chosen failure or record what was passed. The unit must therefore call them through the module at each call, and not keep its own reference to the function.
+- **Delegating stores.** The suite passes a store that records the unit's writes, runs a step just before or after a write or a read, and may return smaller evidence pages than asked, with a correct `next_after`. The step may be another handle's commit, so it proves the snapshot rules in R5 and R7.
+- **Expected values.** Expected days are literal dates. Expected summaries come from the published derive unit over the record type's whole history, converted by the suite itself, and from literal values.
+- **Hand-written outcomes** stand for shapes no published processor gives: broken bytes, another processor version, the calendar's last dates, and a reprocessed timezone outcome.
+- **Time limit.** The dense Heart Rate day must refresh within 30 seconds. The drafter's throwaway reference took about one second, including building the evidence.
+- **Checked before freeze.** The reference passes all 69 tests. Against the stub, 65 fail, every one with the stub's `NotImplementedError`; the other four check the contract, effects, and scope-map files and the measure mapping. Of 83 altered references, the suite rejects 80. The other three behave the same as the reference.
 
 ## Predecessor and dependents
 
